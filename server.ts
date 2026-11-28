@@ -37,9 +37,9 @@ import {
   wipeAllData,
 } from './server/db.ts';
 import {
+  getEffectiveMaxBotUsername,
   isMaxEnabled,
   isTelegramEnabled,
-  MAX_BOT_USERNAME,
   notifyParticipant,
   startMaxPolling,
   startTelegramPolling,
@@ -55,6 +55,20 @@ const activeAdminTokens = new Set<string>();
 
 function normalizeNick(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ');
+}
+
+async function runInBatches<T, R>(
+  items: T[],
+  batchSize: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = [];
+  for (let i = 0; i < items.length; i += batchSize) {
+    const chunk = items.slice(i, i + batchSize);
+    const chunkResults = await Promise.all(chunk.map(fn));
+    results.push(...chunkResults);
+  }
+  return results;
 }
 
 function shuffle<T>(arr: T[]): T[] {
@@ -91,7 +105,7 @@ async function buildAdminState(): Promise<AdminStateResponse & { dbEngine: 'post
     telegramBotEnabled: isTelegramEnabled(),
     telegramBotUsername: TELEGRAM_BOT_USERNAME,
     maxBotEnabled: isMaxEnabled(),
-    maxBotUsername: MAX_BOT_USERNAME,
+    maxBotUsername: getEffectiveMaxBotUsername(),
     usingDefaultPassword: USING_DEFAULT_PASSWORD,
     dbEngine: DB_ENGINE,
   };
@@ -116,7 +130,7 @@ async function buildPublicStats(): Promise<PublicStatsResponse> {
     totalReserveSantas: reserve.length,
     telegramBotUsername: TELEGRAM_BOT_USERNAME,
     telegramBotEnabled: isTelegramEnabled(),
-    maxBotUsername: MAX_BOT_USERNAME,
+    maxBotUsername: getEffectiveMaxBotUsername(),
     maxBotEnabled: isMaxEnabled(),
   };
 }
@@ -225,7 +239,7 @@ async function startServer() {
       preferredMessenger: messenger,
       linkToken,
       telegramBotUsername: TELEGRAM_BOT_USERNAME,
-      maxBotUsername: MAX_BOT_USERNAME,
+      maxBotUsername: getEffectiveMaxBotUsername(),
       stats: await buildPublicStats(),
     });
   });
@@ -286,7 +300,7 @@ async function startServer() {
         pvzAnnouncedAt: settings.pvzAnnouncedAt,
         telegramBotUsername: TELEGRAM_BOT_USERNAME,
         telegramBotEnabled: isTelegramEnabled(),
-        maxBotUsername: MAX_BOT_USERNAME,
+        maxBotUsername: getEffectiveMaxBotUsername(),
         maxBotEnabled: isMaxEnabled(),
       },
     };
@@ -451,10 +465,10 @@ async function startServer() {
     await saveSettings(settings);
 
     const byId = new Map(mainParticipants.map((p) => [p.id, p]));
-    for (const santa of mainParticipants) {
+    await runInBatches(mainParticipants, 8, async (santa) => {
       const recId = assignment.get(santa.id);
       const rec = recId ? byId.get(recId) : undefined;
-      if (!rec) continue;
+      if (!rec) return;
       const recCode = codeById.get(rec.id) ?? '';
       const santaCode = codeById.get(santa.id) ?? '';
       const recHouse = getHouseName(rec.building);
@@ -470,7 +484,7 @@ async function startServer() {
           `Сдать подарок до 24 декабря: ${settings.pickupLocation} (скажите «Тайный Санта»).\n\n` +
           `Ваш личный код для получения своего подарка 25–27 дек: ${santaCode}`,
       });
-    }
+    });
 
     res.json(await buildAdminState());
   });
@@ -489,24 +503,23 @@ async function startServer() {
 
     await markAllGiftsReadyForPickup();
 
-    let tgSent = 0;
-    let maxSent = 0;
-    for (const p of main) {
+    const results = await runInBatches(main, 8, async (p) => {
       const body =
         `Подарки «Тайного Санты» уже ждут вас в ${settings.pickupLocation} (${settings.pickupHours})!\n\n` +
         `Ваш личный код выдачи: ${p.pickupCode ?? ''}\n` +
         `Приходите 25–27 декабря, назовите сотруднику «Тайный Санта» и ваш код.\n` +
         (customNote ? `\n${customNote}\n` : '') +
-        `\nЕсли коробка не нашлась — нажмите «Не получил подарок» в кабинете на santa.cuddle.su, сразу подключим резерв.`;
+        `\nЕсли коробка не нашлась — нажмите «Не получил подарок» в боте или на сайте santa.cuddle.su, сразу подключим резерв.`;
 
-      const result = await notifyParticipant({
+      return notifyParticipant({
         participantId: p.id,
         title: 'Подарок уже в ПВЗ ВБ — можно забирать!',
         body,
       });
-      if (result.deliveredTelegram) tgSent += 1;
-      if (result.deliveredMax) maxSent += 1;
-    }
+    });
+
+    const tgSent = results.filter((r) => r.deliveredTelegram).length;
+    const maxSent = results.filter((r) => r.deliveredMax).length;
 
     settings.pvzAnnouncedAt = new Date().toISOString();
     await saveSettings(settings);
@@ -611,17 +624,15 @@ async function startServer() {
     const cleanMessage = message.trim().slice(0, 1200);
     const title = templateTitle || 'Сообщение организатора';
 
-    let telegramSentCount = 0;
-    let maxSentCount = 0;
-    for (const p of recipients) {
-      const result = await notifyParticipant({
+    const broadcastResults = await runInBatches(recipients, 8, (p) =>
+      notifyParticipant({
         participantId: p.id,
         title,
         body: cleanMessage,
-      });
-      if (result.deliveredTelegram) telegramSentCount += 1;
-      if (result.deliveredMax) maxSentCount += 1;
-    }
+      }),
+    );
+    const telegramSentCount = broadcastResults.filter((r) => r.deliveredTelegram).length;
+    const maxSentCount = broadcastResults.filter((r) => r.deliveredMax).length;
 
     await insertBroadcast({
       id: `br-${Date.now()}`,

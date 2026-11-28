@@ -3,6 +3,7 @@ import {
   createNotificationRecord,
   getAllParticipants,
   getParticipantRowById,
+  getParticipantRowByMaxChatId,
   getParticipantRowByTelegramChatId,
   getSettings,
   linkMaxByNick,
@@ -20,10 +21,13 @@ const TELEGRAM_INTERFACE = process.env.TELEGRAM_INTERFACE?.trim() || '';
 
 const MAX_BOT_TOKEN = process.env.MAX_BOT_TOKEN?.trim() || '';
 export const MAX_BOT_USERNAME = process.env.MAX_BOT_USERNAME?.trim() || null;
-const MAX_API_BASE = (process.env.MAX_API_BASE?.trim() || 'https://platform-api2.max.ru').replace(
-  /\/+$/,
-  '',
-);
+const CONFIGURED_MAX_API_BASE = (process.env.MAX_API_BASE?.trim() || '').replace(/\/+$/, '');
+let activeMaxApiBase = CONFIGURED_MAX_API_BASE || 'https://platform-api.max.ru';
+let detectedMaxUsername: string | null = MAX_BOT_USERNAME;
+
+export function getEffectiveMaxBotUsername(): string | null {
+  return detectedMaxUsername || MAX_BOT_USERNAME;
+}
 
 interface TgResponse {
   ok: boolean;
@@ -151,27 +155,74 @@ async function answerTelegramCallback(callbackQueryId: string, text?: string): P
   }
 }
 
-export async function sendMaxText(chatOrUserId: string, text: string): Promise<boolean> {
+const MAX_INLINE_ATTACHMENTS = [
+  {
+    type: 'inline_keyboard',
+    payload: {
+      buttons: [
+        [
+          { type: 'callback', text: '🎁 Кому я дарю', payload: 'santa_target' },
+          { type: 'callback', text: '🔑 Мой код ПВЗ', payload: 'santa_code' },
+        ],
+        [{ type: 'callback', text: '🆘 Не получил подарок', payload: 'santa_issue' }],
+      ],
+    },
+  },
+];
+
+export async function sendMaxText(
+  chatOrUserId: string,
+  text: string,
+  withButtons = true,
+): Promise<boolean> {
   if (!isMaxEnabled()) return false;
   try {
     const isUserTarget = chatOrUserId.startsWith('u:');
     const rawId = isUserTarget ? chatOrUserId.slice(2) : chatOrUserId;
     const paramName = isUserTarget ? 'user_id' : 'chat_id';
 
+    const payload: Record<string, unknown> = { text };
+    if (withButtons) {
+      payload.attachments = MAX_INLINE_ATTACHMENTS;
+    }
+
     const res = await fetch(
-      `${MAX_API_BASE}/messages?${paramName}=${encodeURIComponent(rawId)}`,
+      `${activeMaxApiBase}/messages?${paramName}=${encodeURIComponent(rawId)}`,
       {
         method: 'POST',
         headers: {
           Authorization: MAX_BOT_TOKEN,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
       },
     );
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      console.error(`[MAX Bot] sendMessage HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+    }
     return res.ok;
-  } catch {
+  } catch (err) {
+    console.error('[MAX Bot] sendMessage error:', err);
     return false;
+  }
+}
+
+async function answerMaxCallback(callbackId: string): Promise<void> {
+  if (!isMaxEnabled()) return;
+  try {
+    await fetch(`${activeMaxApiBase}/answers?callback_id=${encodeURIComponent(callbackId)}`, {
+      method: 'POST',
+      headers: {
+        Authorization: MAX_BOT_TOKEN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch {
+    // Ignore
   }
 }
 
@@ -192,7 +243,7 @@ export async function notifyParticipant(params: {
   const preferMax = row.preferred_messenger === 'max';
 
   if (preferMax && row.max_chat_id && isMaxEnabled()) {
-    deliveredMax = await sendMaxText(row.max_chat_id, fullText);
+    deliveredMax = await sendMaxText(row.max_chat_id, fullText, true);
     await createNotificationRecord({
       participantId: params.participantId,
       channel: 'max',
@@ -210,7 +261,7 @@ export async function notifyParticipant(params: {
       deliveryStatus: deliveredTelegram ? 'sent' : 'failed',
     });
   } else if (row.max_chat_id && isMaxEnabled()) {
-    deliveredMax = await sendMaxText(row.max_chat_id, fullText);
+    deliveredMax = await sendMaxText(row.max_chat_id, fullText, true);
     await createNotificationRecord({
       participantId: params.participantId,
       channel: 'max',
@@ -435,7 +486,7 @@ export function startTelegramPolling(): void {
             if (row) {
               await sendTelegramText(
                 chatId,
-                `Готово! Уведомления подключены для ${row.nick}.\n\n` +
+                `Готово! Уведомления подключены для ${row.nick} (ваш PIN для сайта: ${row.pin_code}).\n\n` +
                   `11 декабря сюда придёт анкета вашего получателя, а перед 25 декабря — сигнал с кодом, что подарки в ПВЗ ВБ.\n\n` +
                   `Управлять можно кнопками ниже:`,
                 TG_MAIN_KEYBOARD,
@@ -486,6 +537,83 @@ export function startTelegramPolling(): void {
   initBot().then(poll);
 }
 
+async function handleMaxActionForChat(rawChatId: string, action: string): Promise<void> {
+  const me = await getParticipantRowByMaxChatId(rawChatId);
+  if (!me) {
+    await sendMaxText(
+      rawChatId,
+      'Ваш MAX пока не привязан к заявке. Запишитесь на santa.cuddle.su и нажмите «Подключить MAX» — или отправьте сюда код привязки (snt_...).',
+      false,
+    );
+    return;
+  }
+
+  const settings = await getSettings();
+
+  if (action === 'santa_target') {
+    if (me.is_reserve_santa) {
+      await sendMaxText(
+        rawChatId,
+        'Вы записаны как запасной Санта. Организатор напишет, если понадобится подстраховать соседа 25–27 декабря.',
+      );
+      return;
+    }
+    if (!me.assigned_recipient_id) {
+      await sendMaxText(
+        rawChatId,
+        'Жеребьёвка ещё впереди — 11 декабря сюда придёт ваш сосед и его пожелания!',
+      );
+      return;
+    }
+    const rec = await getParticipantRowById(me.assigned_recipient_id);
+    if (!rec) {
+      await sendMaxText(rawChatId, 'Получатель пока не назначен.');
+      return;
+    }
+    await sendMaxText(
+      rawChatId,
+      `Вы дарите подарок соседу: ${rec.nick} (${getHouseName(Number(rec.building))}, подъезд ${rec.entrance})\n` +
+        `Интересы: ${rec.interests}\n` +
+        `Пожелания: ${rec.wishes}\n\n` +
+        `Подпишите на коробке: ${rec.nick} · ${rec.pickup_code ?? ''}\n` +
+        `Занести до 24 декабря: ${settings.pickupLocation}`,
+    );
+  } else if (action === 'santa_code') {
+    if (me.is_reserve_santa) {
+      await sendMaxText(
+        rawChatId,
+        'У запасных Сант нет личного кода получения — вы помогаете с подстраховкой.',
+      );
+      return;
+    }
+    if (!me.pickup_code) {
+      await sendMaxText(
+        rawChatId,
+        'Личный код выдачи появится здесь сразу после жеребьёвки 11 декабря.',
+      );
+      return;
+    }
+    await sendMaxText(
+      rawChatId,
+      `Ваш код для получения подарка: ${me.pickup_code}\n` +
+        `Пункт выдачи: ${settings.pickupLocation} (${settings.pickupHours})\n` +
+        `Выдача: 25–27 декабря по кодовому слову «Тайный Санта».`,
+    );
+  } else if (action === 'santa_issue') {
+    await reportIssueById(me.id, 'Сосед нажал кнопку «Не получил подарок» в MAX');
+    await sendMaxText(
+      rawChatId,
+      'Передали организатору @mondarink! Подключим запасного Санту и свяжемся с вами.',
+    );
+    if (TELEGRAM_ADMIN_CHAT_ID && isTelegramEnabled()) {
+      await sendTelegramText(
+        TELEGRAM_ADMIN_CHAT_ID,
+        `Проблема с подарком (MAX): ${me.nick} (${getHouseName(Number(me.building))}, код ${me.pickup_code ?? '—'}) нажал «Не получил подарок».`,
+      );
+    }
+  }
+}
+
 let maxPollingStarted = false;
 let maxMarker: number | null = null;
 
@@ -493,11 +621,42 @@ export function startMaxPolling(): void {
   if (!isMaxEnabled() || maxPollingStarted) return;
   maxPollingStarted = true;
 
+  const initMaxBot = async () => {
+    const candidates = CONFIGURED_MAX_API_BASE
+      ? [CONFIGURED_MAX_API_BASE]
+      : ['https://platform-api.max.ru', 'https://platform-api2.max.ru'];
+
+    for (const base of candidates) {
+      try {
+        const res = await fetch(`${base}/me`, {
+          headers: { Authorization: MAX_BOT_TOKEN },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (res.ok) {
+          const meData = (await res.json()) as { username?: string; name?: string };
+          activeMaxApiBase = base;
+          if (!detectedMaxUsername && meData.username) {
+            detectedMaxUsername = meData.username.replace(/^@/, '');
+          }
+          console.log(
+            `[MAX Bot] Polling started (@${detectedMaxUsername || meData.name || 'bot'}, api=${activeMaxApiBase})`,
+          );
+          return;
+        }
+        const errBody = await res.text().catch(() => '');
+        console.error(`[MAX Bot] /me on ${base} HTTP ${res.status}: ${errBody.slice(0, 160)}`);
+      } catch (err) {
+        console.error(`[MAX Bot] /me on ${base} error:`, err);
+      }
+    }
+  };
+
   const poll = async () => {
     try {
       const markerParam = maxMarker !== null ? `&marker=${maxMarker}` : '';
-      const res = await fetch(`${MAX_API_BASE}/updates?timeout=25${markerParam}`, {
+      const res = await fetch(`${activeMaxApiBase}/updates?timeout=25${markerParam}`, {
         headers: { Authorization: MAX_BOT_TOKEN },
+        signal: AbortSignal.timeout(35000),
       });
 
       if (res.ok) {
@@ -508,6 +667,11 @@ export function startMaxPolling(): void {
             payload?: string | null;
             chat_id?: number;
             user?: { user_id?: number; id?: number; username?: string };
+            callback?: {
+              callback_id?: string;
+              payload?: string;
+              user?: { user_id?: number; id?: number };
+            };
             message?: {
               recipient?: { chat_id?: number };
               sender?: { user_id?: number; id?: number; username?: string };
@@ -521,6 +685,21 @@ export function startMaxPolling(): void {
         }
 
         for (const upd of data.updates ?? []) {
+          if (upd.update_type === 'message_callback' && upd.callback) {
+            if (upd.callback.callback_id) {
+              await answerMaxCallback(upd.callback.callback_id);
+            }
+            const rawChatId = upd.message?.recipient?.chat_id
+              ? String(upd.message.recipient.chat_id)
+              : upd.callback.user?.user_id || upd.callback.user?.id
+                ? `u:${upd.callback.user.user_id ?? upd.callback.user.id}`
+                : '';
+            if (rawChatId && upd.callback.payload) {
+              await handleMaxActionForChat(rawChatId, upd.callback.payload);
+            }
+            continue;
+          }
+
           if (upd.update_type === 'bot_started') {
             const rawChatId = upd.chat_id
               ? String(upd.chat_id)
@@ -535,10 +714,20 @@ export function startMaxPolling(): void {
               if (row) {
                 await sendMaxText(
                   rawChatId,
-                  `Уведомления в MAX подключены для ${row.nick}!\n11 декабря сюда придёт ваш получатель, а 25 декабря — код для ПВЗ ВБ.`,
+                  `Готово! Уведомления в MAX подключены для ${row.nick} (PIN для сайта: ${row.pin_code}).\n\n` +
+                    `11 декабря сюда придёт ваш получатель, а 25 декабря — код для ПВЗ ВБ.\n\nУправлять можно кнопками ниже:`,
                 );
                 continue;
               }
+            }
+
+            const existing = await getParticipantRowByMaxChatId(rawChatId);
+            if (existing) {
+              await sendMaxText(
+                rawChatId,
+                `С возвращением, ${existing.nick}! Уведомления в MAX подключены. Выберите действие кнопками ниже:`,
+              );
+              continue;
             }
 
             const username = upd.user?.username ? `@${upd.user.username}` : null;
@@ -547,7 +736,7 @@ export function startMaxPolling(): void {
               if (row) {
                 await sendMaxText(
                   rawChatId,
-                  `Привет, ${row.nick}! Ваш MAX автоматически привязан к анкете «Тайного Санты».`,
+                  `Привет, ${row.nick}! Ваш MAX привязан к «Тайному Санте» (PIN для сайта: ${row.pin_code}).`,
                 );
                 continue;
               }
@@ -555,7 +744,8 @@ export function startMaxPolling(): void {
 
             await sendMaxText(
               rawChatId,
-              'Привет! Это бот «Тайного Санты» двора на Подзолкова.\nЗаполните анкету на santa.cuddle.su и нажмите «Подключить MAX» — или отправьте сюда ваш код привязки (snt_...).',
+              'Привет! Это бот «Тайного Санты» на Подзолкова.\nЗапишитесь на сайте santa.cuddle.su и нажмите «Подключить MAX» — или отправьте сюда код привязки (snt_...).',
+              false,
             );
           } else if (upd.update_type === 'message_created') {
             const text = upd.message?.body?.text?.trim() || '';
@@ -566,29 +756,47 @@ export function startMaxPolling(): void {
                 : '';
             if (!rawChatId || !text) continue;
 
+            const lower = text.toLowerCase();
+            if (lower === '/target' || lower.includes('кому я дарю')) {
+              await handleMaxActionForChat(rawChatId, 'santa_target');
+              continue;
+            }
+            if (lower === '/code' || lower.includes('мой код')) {
+              await handleMaxActionForChat(rawChatId, 'santa_code');
+              continue;
+            }
+            if (lower === '/issue' || lower.includes('не получил')) {
+              await handleMaxActionForChat(rawChatId, 'santa_issue');
+              continue;
+            }
+
             const cleanToken = text.startsWith('/start ') ? text.slice(7).trim() : text;
             if (cleanToken.startsWith('snt_') || cleanToken.startsWith('tg_')) {
               const row = await linkMaxByToken(cleanToken, rawChatId);
               if (row) {
                 await sendMaxText(
                   rawChatId,
-                  `Готово! Уведомления в MAX подключены для ${row.nick}. Ждите жеребьёвку 11 декабря!`,
+                  `Готово! Уведомления в MAX подключены для ${row.nick} (PIN: ${row.pin_code}). Ждите жеребьёвку 11 декабря!`,
                 );
               } else {
                 await sendMaxText(
                   rawChatId,
                   'Код привязки не найден. Проверьте код на сайте santa.cuddle.su.',
+                  false,
                 );
               }
             }
           }
         }
+      } else {
+        const errBody = await res.text().catch(() => '');
+        console.error(`[MAX Bot] updates HTTP ${res.status}: ${errBody.slice(0, 200)}`);
       }
-    } catch {
-      // Retry silently
+    } catch (err) {
+      console.error('[MAX Bot] Poll error:', err);
     }
     setTimeout(poll, 1500);
   };
 
-  poll();
+  initMaxBot().then(poll);
 }

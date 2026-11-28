@@ -590,21 +590,35 @@ export async function reportIssueById(id: string, note: string): Promise<void> {
   }
 }
 
+export async function getParticipantRowByMaxChatId(
+  chatId: string,
+): Promise<ParticipantRow | undefined> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query('SELECT * FROM participants WHERE max_chat_id = $1 LIMIT 1', [
+      chatId,
+    ]);
+    return res.rows[0] as ParticipantRow | undefined;
+  }
+  return getSqlite()
+    .prepare('SELECT * FROM participants WHERE max_chat_id = ? LIMIT 1')
+    .get(chatId) as unknown as ParticipantRow | undefined;
+}
+
 export async function linkTelegramByToken(
   token: string,
   chatId: string,
-): Promise<{ id: string; nick: string } | null> {
+): Promise<{ id: string; nick: string; pin_code: string } | null> {
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query(
-      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram' WHERE telegram_link_token = $2 RETURNING id, nick",
+      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram' WHERE telegram_link_token = $2 RETURNING id, nick, pin_code",
       [chatId, token],
     );
-    return (res.rows[0] as { id: string; nick: string }) ?? null;
+    return (res.rows[0] as { id: string; nick: string; pin_code: string }) ?? null;
   }
   const sdb = getSqlite();
   const row = sdb
-    .prepare('SELECT id, nick FROM participants WHERE telegram_link_token = ?')
-    .get(token) as { id: string; nick: string } | undefined;
+    .prepare('SELECT id, nick, pin_code FROM participants WHERE telegram_link_token = ?')
+    .get(token) as { id: string; nick: string; pin_code: string } | undefined;
   if (!row) return null;
   sdb
     .prepare("UPDATE participants SET telegram_chat_id = ?, preferred_messenger = 'telegram' WHERE id = ?")
@@ -615,18 +629,18 @@ export async function linkTelegramByToken(
 export async function linkTelegramByNick(
   nick: string,
   chatId: string,
-): Promise<{ id: string; nick: string } | null> {
+): Promise<{ id: string; nick: string; pin_code: string } | null> {
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query(
-      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram' WHERE LOWER(nick) = LOWER($2) RETURNING id, nick",
+      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram' WHERE LOWER(nick) = LOWER($2) RETURNING id, nick, pin_code",
       [chatId, nick],
     );
-    return (res.rows[0] as { id: string; nick: string }) ?? null;
+    return (res.rows[0] as { id: string; nick: string; pin_code: string }) ?? null;
   }
   const sdb = getSqlite();
   const row = sdb
-    .prepare('SELECT id, nick FROM participants WHERE nick = ? COLLATE NOCASE')
-    .get(nick) as { id: string; nick: string } | undefined;
+    .prepare('SELECT id, nick, pin_code FROM participants WHERE nick = ? COLLATE NOCASE')
+    .get(nick) as { id: string; nick: string; pin_code: string } | undefined;
   if (!row) return null;
   sdb
     .prepare("UPDATE participants SET telegram_chat_id = ?, preferred_messenger = 'telegram' WHERE id = ?")
@@ -637,18 +651,18 @@ export async function linkTelegramByNick(
 export async function linkMaxByToken(
   token: string,
   chatId: string,
-): Promise<{ id: string; nick: string } | null> {
+): Promise<{ id: string; nick: string; pin_code: string } | null> {
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query(
-      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max' WHERE telegram_link_token = $2 RETURNING id, nick",
+      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max' WHERE telegram_link_token = $2 RETURNING id, nick, pin_code",
       [chatId, token],
     );
-    return (res.rows[0] as { id: string; nick: string }) ?? null;
+    return (res.rows[0] as { id: string; nick: string; pin_code: string }) ?? null;
   }
   const sdb = getSqlite();
   const row = sdb
-    .prepare('SELECT id, nick FROM participants WHERE telegram_link_token = ?')
-    .get(token) as { id: string; nick: string } | undefined;
+    .prepare('SELECT id, nick, pin_code FROM participants WHERE telegram_link_token = ?')
+    .get(token) as { id: string; nick: string; pin_code: string } | undefined;
   if (!row) return null;
   sdb
     .prepare("UPDATE participants SET max_chat_id = ?, preferred_messenger = 'max' WHERE id = ?")
@@ -659,18 +673,18 @@ export async function linkMaxByToken(
 export async function linkMaxByNick(
   nick: string,
   chatId: string,
-): Promise<{ id: string; nick: string } | null> {
+): Promise<{ id: string; nick: string; pin_code: string } | null> {
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query(
-      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max' WHERE LOWER(nick) = LOWER($2) RETURNING id, nick",
+      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max' WHERE LOWER(nick) = LOWER($2) RETURNING id, nick, pin_code",
       [chatId, nick],
     );
-    return (res.rows[0] as { id: string; nick: string }) ?? null;
+    return (res.rows[0] as { id: string; nick: string; pin_code: string }) ?? null;
   }
   const sdb = getSqlite();
   const row = sdb
-    .prepare('SELECT id, nick FROM participants WHERE nick = ? COLLATE NOCASE')
-    .get(nick) as { id: string; nick: string } | undefined;
+    .prepare('SELECT id, nick, pin_code FROM participants WHERE nick = ? COLLATE NOCASE')
+    .get(nick) as { id: string; nick: string; pin_code: string } | undefined;
   if (!row) return null;
   sdb
     .prepare("UPDATE participants SET max_chat_id = ?, preferred_messenger = 'max' WHERE id = ?")
