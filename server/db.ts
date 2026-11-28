@@ -369,15 +369,23 @@ export async function getParticipantRowById(id: string): Promise<ParticipantRow 
 }
 
 export async function getParticipantRowByNick(nick: string): Promise<ParticipantRow | undefined> {
+  const clean = nick.trim().replace(/\s+/g, ' ');
+  if (!clean) return undefined;
+  const bare = clean.startsWith('@') ? clean.slice(1) : clean;
+  const withAt = `@${bare}`;
+
   if (DB_ENGINE === 'postgres') {
-    const res = await getPg().query('SELECT * FROM participants WHERE LOWER(nick) = LOWER($1)', [
-      nick,
-    ]);
+    const res = await getPg().query(
+      'SELECT * FROM participants WHERE LOWER(nick) = LOWER($1) OR LOWER(nick) = LOWER($2) OR LOWER(nick) = LOWER($3) LIMIT 1',
+      [clean, bare, withAt],
+    );
     return res.rows[0] as ParticipantRow | undefined;
   }
   return getSqlite()
-    .prepare('SELECT * FROM participants WHERE nick = ? COLLATE NOCASE')
-    .get(nick) as unknown as ParticipantRow | undefined;
+    .prepare(
+      'SELECT * FROM participants WHERE nick = ? COLLATE NOCASE OR nick = ? COLLATE NOCASE OR nick = ? COLLATE NOCASE LIMIT 1',
+    )
+    .get(clean, bare, withAt) as unknown as ParticipantRow | undefined;
 }
 
 export async function getParticipantRowByTelegramChatId(

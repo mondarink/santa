@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import {
   createNotificationRecord,
   getAllParticipants,
@@ -15,6 +16,7 @@ import { getHouseName } from '../src/lib/houses.ts';
 const TG_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
 export const TELEGRAM_BOT_USERNAME = process.env.TELEGRAM_BOT_USERNAME?.trim() || null;
 const TELEGRAM_ADMIN_CHAT_ID = process.env.TELEGRAM_ADMIN_CHAT_ID?.trim() || '';
+const TELEGRAM_INTERFACE = process.env.TELEGRAM_INTERFACE?.trim() || '';
 
 const MAX_BOT_TOKEN = process.env.MAX_BOT_TOKEN?.trim() || '';
 export const MAX_BOT_USERNAME = process.env.MAX_BOT_USERNAME?.trim() || null;
@@ -22,6 +24,71 @@ const MAX_API_BASE = (process.env.MAX_API_BASE?.trim() || 'https://platform-api2
   /\/+$/,
   '',
 );
+
+interface TgResponse {
+  ok: boolean;
+  status: number;
+  text: string;
+}
+
+async function tgApiRequest(
+  pathAndQuery: string,
+  body?: unknown,
+  timeoutSec = 15,
+): Promise<TgResponse> {
+  const url = `https://api.telegram.org/bot${TG_BOT_TOKEN}/${pathAndQuery}`;
+
+  if (!TELEGRAM_INTERFACE) {
+    const res = await fetch(url, {
+      method: body !== undefined ? 'POST' : 'GET',
+      ...(body !== undefined
+        ? {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }
+        : {}),
+      signal: AbortSignal.timeout(timeoutSec * 1000),
+    });
+    const text = await res.text();
+    return { ok: res.ok, status: res.status, text };
+  }
+
+  return new Promise<TgResponse>((resolve, reject) => {
+    const args = ['-sS', '-4', '--interface', TELEGRAM_INTERFACE, '-K', '-', '-w', '\n%{http_code}'];
+    if (body !== undefined) {
+      args.push('-X', 'POST', '-H', 'Content-Type: application/json', '--data-binary', JSON.stringify(body));
+    }
+
+    const child = spawn('curl', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(`curl exited ${code}: ${stderr.trim() || 'network error'}`));
+        return;
+      }
+      const idx = stdout.lastIndexOf('\n');
+      const bodyText = idx >= 0 ? stdout.slice(0, idx) : stdout;
+      const status = idx >= 0 ? Number(stdout.slice(idx + 1).trim()) || 0 : 0;
+      resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        text: bodyText,
+      });
+    });
+
+    const safeUrl = url.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    child.stdin.write(`url = "${safeUrl}"\nmax-time = "${timeoutSec}"\n`);
+    child.stdin.end();
+  });
+}
 
 export function isTelegramEnabled(): boolean {
   return TG_BOT_TOKEN.length > 10;
@@ -52,17 +119,18 @@ export async function sendTelegramText(
 ): Promise<boolean> {
   if (!isTelegramEnabled()) return false;
   try {
-    const res = await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const res = await tgApiRequest(
+      'sendMessage',
+      {
         chat_id: chatId,
         text,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-      }),
-    });
+      },
+      15,
+    );
     return res.ok;
-  } catch {
+  } catch (err) {
+    console.error('[Telegram Bot] sendMessage error:', err);
     return false;
   }
 }
@@ -70,14 +138,14 @@ export async function sendTelegramText(
 async function answerTelegramCallback(callbackQueryId: string, text?: string): Promise<void> {
   if (!isTelegramEnabled()) return;
   try {
-    await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/answerCallbackQuery`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    await tgApiRequest(
+      'answerCallbackQuery',
+      {
         callback_query_id: callbackQueryId,
         ...(text ? { text } : {}),
-      }),
-    });
+      },
+      10,
+    );
   } catch {
     // Ignore
   }
@@ -258,13 +326,10 @@ export function startTelegramPolling(): void {
 
   const initBot = async () => {
     try {
-      await fetch(
-        `https://api.telegram.org/bot${TG_BOT_TOKEN}/deleteWebhook?drop_pending_updates=false`,
-      );
-      await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/setMyCommands`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      await tgApiRequest('deleteWebhook?drop_pending_updates=false', undefined, 15);
+      await tgApiRequest(
+        'setMyCommands',
+        {
           commands: [
             { command: 'start', description: 'Привязать анкету или открыть меню' },
             { command: 'target', description: 'Кому я дарю подарок' },
@@ -272,9 +337,12 @@ export function startTelegramPolling(): void {
             { command: 'issue', description: 'Сообщить, что подарок не получен' },
             { command: 'stats', description: 'Статистика (для организатора)' },
           ],
-        }),
-      });
-      console.log(`[Telegram Bot] Polling started (@${TELEGRAM_BOT_USERNAME || 'bot'})`);
+        },
+        15,
+      );
+      console.log(
+        `[Telegram Bot] Polling started (@${TELEGRAM_BOT_USERNAME || 'bot'}, iface=${TELEGRAM_INTERFACE || 'default'})`,
+      );
     } catch (err) {
       console.error('[Telegram Bot] Init error:', err);
     }
@@ -282,11 +350,13 @@ export function startTelegramPolling(): void {
 
   const poll = async () => {
     try {
-      const res = await fetch(
-        `https://api.telegram.org/bot${TG_BOT_TOKEN}/getUpdates?timeout=25&offset=${tgOffset}&allowed_updates=${allowedUpdates}`,
+      const res = await tgApiRequest(
+        `getUpdates?timeout=25&offset=${tgOffset}&allowed_updates=${allowedUpdates}`,
+        undefined,
+        35,
       );
       if (res.ok) {
-        const data = (await res.json()) as {
+        const data = JSON.parse(res.text) as {
           ok: boolean;
           result?: Array<{
             update_id: number;
@@ -405,8 +475,7 @@ export function startTelegramPolling(): void {
           }
         }
       } else {
-        const errBody = await res.text().catch(() => '');
-        console.error(`[Telegram Bot] getUpdates HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+        console.error(`[Telegram Bot] getUpdates HTTP ${res.status}: ${res.text.slice(0, 200)}`);
       }
     } catch (err) {
       console.error('[Telegram Bot] Poll error:', err);

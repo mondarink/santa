@@ -54,9 +54,7 @@ const USING_DEFAULT_PASSWORD = !process.env.ADMIN_PASSWORD?.trim();
 const activeAdminTokens = new Set<string>();
 
 function normalizeNick(raw: string): string {
-  const trimmed = raw.trim().replace(/\s+/g, '');
-  if (!trimmed) return '';
-  return trimmed.startsWith('@') ? trimmed : `@${trimmed}`;
+  return raw.trim().replace(/\s+/g, ' ');
 }
 
 function shuffle<T>(arr: T[]): T[] {
@@ -175,8 +173,8 @@ async function startServer() {
     } = req.body ?? {};
 
     const cleanNick = normalizeNick(String(nick ?? ''));
-    if (!cleanNick || cleanNick.length < 3) {
-      res.status(400).json({ error: 'Укажите корректный ник в чате (например, @username).' });
+    if (!cleanNick || cleanNick.length < 2) {
+      res.status(400).json({ error: 'Укажите имя или @ник (минимум 2 символа).' });
       return;
     }
     if (!consentGiven) {
@@ -366,8 +364,8 @@ async function startServer() {
     } = req.body ?? {};
 
     const cleanNick = normalizeNick(String(nick ?? ''));
-    if (!cleanNick || cleanNick.length < 3) {
-      res.status(400).json({ error: 'Укажите корректный ник (например, @username).' });
+    if (!cleanNick || cleanNick.length < 2) {
+      res.status(400).json({ error: 'Укажите имя или @ник (минимум 2 символа).' });
       return;
     }
     if (!consentGiven) {

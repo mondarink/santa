@@ -95,13 +95,13 @@ export function NewParticipantModal({ open, onClose, onSubmit }: NewParticipantM
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Ник в чате</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Имя или @ник</label>
               <input
                 type="text"
                 required
                 value={nick}
                 onChange={(e) => setNick(e.target.value)}
-                placeholder="@sosed"
+                placeholder="Анна Ивановна или @nick"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
               />
             </div>

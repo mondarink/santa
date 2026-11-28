@@ -460,16 +460,19 @@ export function PublicResidentSite({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-[#1C1917] mb-1">
-                        Ваш @ник
+                        Имя или @ник
                       </label>
                       <input
                         type="text"
                         required
                         value={nick}
                         onChange={(e) => setNick(e.target.value)}
-                        placeholder="@vash_nik"
+                        placeholder="Анна И. или @ivan"
                         className="w-full px-3 py-2.5 text-sm bg-[#F2F1EC]/50 border border-stone-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#E54B5E]"
                       />
+                      <p className="text-[11px] text-[#57534E] mt-1">
+                        Ник в ТГ не обязателен — можно просто имя
+                      </p>
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-[#1C1917] mb-1">
@@ -638,14 +641,14 @@ export function PublicResidentSite({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-semibold text-[#1C1917] mb-1">
-                          Ваш @ник
+                          Имя или @ник
                         </label>
                         <input
                           type="text"
                           required
                           value={loginNick}
                           onChange={(e) => setLoginNick(e.target.value)}
-                          placeholder="@vash_nik"
+                          placeholder="Анна И. или @ivan"
                           className="w-full px-3 py-2.5 text-sm bg-[#F2F1EC]/50 border border-stone-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#E54B5E]"
                         />
                       </div>
@@ -754,7 +757,7 @@ export function PublicResidentSite({
                         </span>
                       )}
 
-                      {cabinet.settings.maxBotUsername && (
+                      {cabinet.settings.maxBotUsername ? (
                         <a
                           href={`https://max.ru/${cabinet.settings.maxBotUsername}?start=${cabinet.participant.linkToken}`}
                           target="_blank"
@@ -764,7 +767,11 @@ export function PublicResidentSite({
                           <MessageCircle className="w-3.5 h-3.5" />
                           {cabinet.participant.maxConnected ? 'Открыть MAX' : 'Подключить MAX'}
                         </a>
-                      )}
+                      ) : cabinet.participant.preferredMessenger === 'max' ? (
+                        <span className="px-3 py-1.5 text-xs bg-white/80 border border-black/10 rounded-xl text-[#57534E]">
+                          MAX-бот скоро подключится (код: {cabinet.participant.linkToken})
+                        </span>
+                      ) : null}
                     </div>
 
                     {cabinet.participant.telegramConnected && cabinet.participant.maxConnected && (
