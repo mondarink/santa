@@ -1,0 +1,379 @@
+import { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Download,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+  UserCheck,
+} from 'lucide-react';
+import type { GiftStatus, Participant } from '../types';
+import { getHouseName, YARD_HOUSES } from '../lib/houses';
+
+interface ParticipantsViewProps {
+  participants: Participant[];
+  adminToken: string;
+  onOpenNewModal: () => void;
+  onDeleteParticipant: (id: string) => Promise<void>;
+  onSeedDemo: () => Promise<void>;
+  onWipeAll: () => Promise<void>;
+}
+
+const STATUS_LABEL: Record<GiftStatus, string> = {
+  pending: 'Ожидает выдачи',
+  ready_for_pickup: 'Рассылка ПВЗ ушла',
+  picked_up: 'Получен',
+  issue: 'Проблема / жалоба',
+};
+
+const STATUS_TEXT_CLASS: Record<GiftStatus, string> = {
+  pending: 'text-slate-600',
+  ready_for_pickup: 'text-emerald-700 font-medium',
+  picked_up: 'text-slate-600',
+  issue: 'text-red-700 font-semibold',
+};
+
+export function ParticipantsView({
+  participants,
+  adminToken,
+  onOpenNewModal,
+  onDeleteParticipant,
+  onSeedDemo,
+  onWipeAll,
+}: ParticipantsViewProps) {
+  const [search, setSearch] = useState('');
+  const [buildingFilter, setBuildingFilter] = useState<number | 'all'>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'main' | 'reserve' | 'unlinked'>('all');
+  const [confirmWipe, setConfirmWipe] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const byId = useMemo(
+    () => new Map(participants.map((p) => [p.id, p])),
+    [participants],
+  );
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return participants.filter((p) => {
+      if (buildingFilter !== 'all' && p.building !== buildingFilter) return false;
+      if (roleFilter === 'main' && p.isReserveSanta) return false;
+      if (roleFilter === 'reserve' && !p.isReserveSanta) return false;
+      if (roleFilter === 'unlinked' && (p.telegramConnected || p.maxConnected)) return false;
+      if (!q) return true;
+      return (
+        p.nick.toLowerCase().includes(q) ||
+        getHouseName(p.building).toLowerCase().includes(q) ||
+        p.interests.toLowerCase().includes(q) ||
+        p.wishes.toLowerCase().includes(q) ||
+        (p.pickupCode ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [participants, search, buildingFilter, roleFilter]);
+
+  const handleExportCsv = async () => {
+    const res = await fetch('/api/admin/export/csv', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'santa-cuddle-export.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleWipe = async () => {
+    setBusy(true);
+    try {
+      await onWipeAll();
+      setConfirmWipe(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSeed = async () => {
+    setBusy(true);
+    try {
+      await onSeedDemo();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Toolbar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="relative flex-1 min-w-[220px] max-w-sm">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Поиск по @нику, дому, коду..."
+              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Экспорт CSV (/export)
+            </button>
+
+            <button
+              onClick={onOpenNewModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Добавить анкету
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+            <button
+              onClick={() => setBuildingFilter('all')}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                buildingFilter === 'all'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Все 7 домов
+            </button>
+            {YARD_HOUSES.map((h) => (
+              <button
+                key={h.id}
+                onClick={() => setBuildingFilter(h.id)}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  buildingFilter === h.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {h.shortName}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            {(
+              [
+                ['all', 'Все'],
+                ['main', 'Основной круг'],
+                ['reserve', 'Резерв'],
+                ['unlinked', 'Без бота'],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                onClick={() => setRoleFilter(val)}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  roleFilter === val
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Participants Table */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {filtered.length === 0 ? (
+          <div className="p-12 text-center">
+            <UserCheck className="w-8 h-8 text-slate-300 mx-auto mb-3" />
+            <h3 className="text-sm font-bold text-slate-900">Анкеты не найдены</h3>
+            <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+              {participants.length === 0
+                ? 'База участников очищена или пока пуста. Вы можете добавить первую анкету вручную или загрузить демонстрационный набор на 7 домов ул. Подзолкова.'
+                : 'Попробуйте сбросить фильтры поиска или выбрать другой дом.'}
+            </p>
+            <div className="mt-4 flex items-center justify-center gap-2">
+              <button
+                onClick={onOpenNewModal}
+                className="px-4 py-2 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-lg transition-colors"
+              >
+                Добавить анкету
+              </button>
+              {participants.length === 0 && (
+                <button
+                  onClick={handleSeed}
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Загрузить демо-двор (21 чел.)
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                  <th className="py-3 px-4">Участник и дом</th>
+                  <th className="py-3 px-4">Интересы и пожелания</th>
+                  <th className="py-3 px-4">PIN и мессенджер</th>
+                  <th className="py-3 px-4">Код выдачи</th>
+                  <th className="py-3 px-4">Кому дарит</th>
+                  <th className="py-3 px-4">Статус</th>
+                  <th className="py-3 px-4 text-right">Действие</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filtered.map((p) => {
+                  const recipient = p.assignedRecipientId
+                    ? byId.get(p.assignedRecipientId)
+                    : undefined;
+                  const linked = p.telegramConnected || p.maxConnected;
+                  return (
+                    <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="py-3 px-4 align-top">
+                        <div className="font-semibold text-slate-900">{p.nick}</div>
+                        <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                          {getHouseName(p.building)} · Подъезд {p.entrance}
+                          {p.isReserveSanta && (
+                            <span className="text-orange-700 font-semibold"> · Резерв</span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 align-top max-w-xs">
+                        <div className="text-xs font-medium text-slate-800">{p.interests}</div>
+                        <div className="text-xs text-slate-500 mt-0.5 line-clamp-2">{p.wishes}</div>
+                      </td>
+                      <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
+                        <div className="font-mono text-slate-800 tabular-nums">PIN {p.pinCode}</div>
+                        {linked ? (
+                          <div className="text-emerald-700 font-medium">
+                            {p.telegramConnected && p.maxConnected
+                              ? 'ТГ + MAX подключены'
+                              : p.telegramConnected
+                                ? 'Telegram подключён'
+                                : 'MAX подключён'}
+                          </div>
+                        ) : (
+                          <div className="text-amber-700 font-medium">
+                            {p.preferredMessenger === 'max' ? 'Ждёт MAX' : 'Ждёт Telegram'} (не
+                            привязан)
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 align-top font-mono text-xs tabular-nums text-slate-800 whitespace-nowrap">
+                        {p.pickupCode ?? '—'}
+                      </td>
+                      <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">
+                        {recipient ? (
+                          <div>
+                            <div className="font-medium text-slate-900">{recipient.nick}</div>
+                            <div className="text-slate-500 tabular-nums">
+                              {getHouseName(recipient.building)} · {recipient.pickupCode}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">
+                            {p.isReserveSanta ? 'В резерве' : 'Не распределён'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
+                        {p.isReserveSanta ? (
+                          <span className="text-slate-500">Готов к подстраховке</span>
+                        ) : (
+                          <span className={STATUS_TEXT_CLASS[p.giftStatus]}>
+                            {STATUS_LABEL[p.giftStatus]}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 align-top text-right whitespace-nowrap">
+                        <button
+                          onClick={() => onDeleteParticipant(p.id)}
+                          aria-label={`Удалить анкету ${p.nick}`}
+                          className="p-1.5 text-slate-400 hover:text-red-600 rounded transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Data hygiene / post-event deletion control */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-slate-500 shrink-0 mt-0.5" />
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Удаление данных после раздачи (28+ декабря)
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              По правилам игры после завершения выдачи подарков организатор удаляет все анкеты,
+              связки пар и историю уведомлений из базы данных.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {!confirmWipe ? (
+            <>
+              <button
+                onClick={handleSeed}
+                disabled={busy}
+                className="px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+              >
+                Сбросить к демо-базе
+              </button>
+              <button
+                onClick={() => setConfirmWipe(true)}
+                disabled={participants.length === 0}
+                className="px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg transition-colors disabled:opacity-40 whitespace-nowrap"
+              >
+                Удалить все данные
+              </button>
+            </>
+          ) : (
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-red-700">
+                Удалить {participants.length} анкет?
+              </span>
+              <button
+                onClick={handleWipe}
+                disabled={busy}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors"
+              >
+                Да, очистить
+              </button>
+              <button
+                onClick={() => setConfirmWipe(false)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+              >
+                Отмена
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

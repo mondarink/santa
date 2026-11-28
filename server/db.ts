@@ -1,0 +1,838 @@
+import fs from 'fs';
+import path from 'path';
+import { DatabaseSync } from 'node:sqlite';
+import pg from 'pg';
+import { fileURLToPath } from 'url';
+import type {
+  BroadcastAudience,
+  BroadcastLog,
+  ChecklistItem,
+  EventSettings,
+  GiftStatus,
+  HelperMember,
+  MessengerChannel,
+  Participant,
+} from '../src/types.ts';
+import { YARD_HOUSES } from '../src/lib/houses.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+const DATA_DIR = path.join(ROOT_DIR, 'data');
+const DB_FILE = path.join(DATA_DIR, 'santa.db');
+
+export interface ParticipantRow {
+  id: string;
+  nick: string;
+  building: number;
+  entrance: number;
+  interests: string;
+  wishes: string;
+  is_reserve_santa: number | boolean;
+  consent_given: number | boolean;
+  pin_code: string;
+  preferred_messenger: string | null;
+  telegram_link_token: string;
+  telegram_chat_id: string | null;
+  max_chat_id: string | null;
+  pickup_code: string | null;
+  assigned_recipient_id: string | null;
+  gift_status: string;
+  issue_note: string | null;
+  covered_by_reserve_id: string | null;
+  registered_at: string;
+  is_demo: number | boolean;
+}
+
+function defaultSettings(): EventSettings {
+  return {
+    eventName: 'Тайный Санта',
+    chatSize: 605,
+    buildingsCount: YARD_HOUSES.length,
+    budget: '500 ₽ (можно хендмейд + открытка)',
+    pickupLocation: 'ПВЗ Wildberries (ВБ) в нашем дворе — у сотрудника-соседа',
+    pickupHours: 'Ежедневно 09:00–21:00',
+    registrationOpen: true,
+    pairedAt: null,
+    pvzAnnouncedAt: null,
+    helpers: [
+      { id: 'h-1', nick: '@mondarink', building: 1, role: 'Главный организатор' },
+      { id: 'h-2', nick: '@anna_helper', building: 5, role: 'Приём коробок в ПВЗ ВБ' },
+      { id: 'h-3', nick: '@igor_reserve', building: 4, role: 'Резервный Санта и разбор проблем' },
+    ],
+    checklist: [
+      { id: 'c-1', label: 'Написать анонс в дворовый чат (605 участников)', deadline: 'Сегодня', done: true },
+      { id: 'c-2', label: 'Собрать 2–3 резервных Сант', deadline: 'До 3 дек', done: true },
+      { id: 'c-3', label: 'Согласовать полку для коробок в ПВЗ ВБ с другом двора', deadline: 'До 5 дек', done: false },
+      { id: 'c-4', label: 'Запустить santa.cuddle.su и подключить ботов Telegram и MAX', deadline: 'До 10 дек', done: false },
+      { id: 'c-5', label: 'Закрыть запись 10 дек и провести жеребьёвку 11 дек', deadline: '10–11 дек', done: false },
+      { id: 'c-6', label: 'В день выдачи нажать массовую рассылку «Подарки в ПВЗ ВБ»', deadline: '25 дек', done: false },
+      { id: 'c-7', label: 'Удалить анкеты и личные данные после раздачи', deadline: '28+ дек', done: false },
+    ],
+  };
+}
+
+function mapParticipant(row: ParticipantRow): Participant {
+  const preferred: MessengerChannel =
+    row.preferred_messenger === 'max' ? 'max' : 'telegram';
+  return {
+    id: row.id,
+    nick: row.nick,
+    building: Number(row.building),
+    entrance: Number(row.entrance),
+    interests: row.interests,
+    wishes: row.wishes,
+    isReserveSanta: Boolean(row.is_reserve_santa),
+    consentGiven: Boolean(row.consent_given),
+    pinCode: row.pin_code,
+    preferredMessenger: preferred,
+    linkToken: row.telegram_link_token,
+    telegramConnected: Boolean(row.telegram_chat_id),
+    maxConnected: Boolean(row.max_chat_id),
+    pickupCode: row.pickup_code,
+    assignedRecipientId: row.assigned_recipient_id,
+    giftStatus: row.gift_status as GiftStatus,
+    issueNote: row.issue_note,
+    coveredByReserveId: row.covered_by_reserve_id,
+    registeredAt: row.registered_at,
+    isDemo: Boolean(row.is_demo),
+  };
+}
+
+// 18 participants across all 7 real Podzolkova houses + 3 Reserve Santas
+const DEMO_LIST: Array<{
+  id: string;
+  nick: string;
+  building: number;
+  entrance: number;
+  interests: string;
+  wishes: string;
+  pin: string;
+  preferred: MessengerChannel;
+  isReserveSanta: boolean;
+}> = [
+  { id: 'p-1', nick: '@olga_3a', building: 1, entrance: 2, interests: 'Травяные чаи, свечи с ароматом хвои, тёплые носки', wishes: 'Что-нибудь уютное к зимнему вечеру. Без шоколада (аллергия).', pin: '1111', preferred: 'telegram', isReserveSanta: false },
+  { id: 'p-2', nick: '@denis_auto', building: 1, entrance: 1, interests: 'Авто, кофе в зёрнах, походные термосы', wishes: 'Буду рад хорошему молотому кофе или полезной мелочи в машину.', pin: '2222', preferred: 'telegram', isReserveSanta: false },
+  { id: 'p-3', nick: '@marina_books', building: 1, entrance: 3, interests: 'Детективы, закладки для книг, какао и зефир', wishes: 'Книжный блокнот, красивая кружка или хороший какао.', pin: '3333', preferred: 'max', isReserveSanta: false },
+  { id: 'p-4', nick: '@artem_3b', building: 2, entrance: 1, interests: 'Бег зимой, баффы, настольные игры', wishes: 'Тёплый бафф на шею или компактная настолка.', pin: '4444', preferred: 'telegram', isReserveSanta: false },
+  { id: 'p-5', nick: '@sveta_3b', building: 2, entrance: 1, interests: 'Домашняя выпечка, формочки, специи для глинтвейна', wishes: 'Красивые формочки для печенья или набор пряностей.', pin: '5555', preferred: 'max', isReserveSanta: false },
+  { id: 'p-6', nick: '@ilya_3v', building: 3, entrance: 1, interests: 'Головоломки, зелёный чай улун, минимализм', wishes: 'Интересная головоломка или пачка хорошего листового чая.', pin: '6666', preferred: 'telegram', isReserveSanta: false },
+  { id: 'p-7', nick: '@katya_3v', building: 3, entrance: 1, interests: 'Комнатные растения, керамика, мёд', wishes: 'Маленькое кашпо или баночка необычного мёда.', pin: '7777', preferred: 'telegram', isReserveSanta: false },
+  { id: 'p-8', nick: '@pavel_5', building: 4, entrance: 2, interests: 'Музыка, винил, крафтовый шоколад с морской солью', wishes: 'Плитка тёмного шоколада и тёплая открытка от соседа.', pin: '8888', preferred: 'telegram', isReserveSanta: false },
+  { id: 'p-9', nick: '@nina_5', building: 4, entrance: 3, interests: 'Вязание, травяные сборы, деревянный декор', wishes: 'Ёлочная игрушка из дерева или ароматный чай.', pin: '9999', preferred: 'max', isReserveSanta: false },
+  { id: 'p-10', nick: '@maxim_5a', building: 5, entrance: 1, interests: 'Фотография, чёрный чай бергамот, пряники', wishes: 'Эрл Грей и вкусные имбирные пряники.', pin: '1010', preferred: 'telegram', isReserveSanta: false },
+  { id: 'p-11', nick: '@elena_5a', building: 5, entrance: 4, interests: 'Йога, эфирные масла, соль для ванны', wishes: 'Ароматическая соль для ванны или свеча с цитрусом.', pin: '1212', preferred: 'telegram', isReserveSanta: false },
+  { id: 'p-12', nick: '@roman_cat', building: 5, entrance: 5, interests: 'Кот Барсик, настолки, вкусный кофе', wishes: 'Вкусняшка для кота (без курицы) или дрип-пакеты кофе.', pin: '1313', preferred: 'max', isReserveSanta: false },
+  { id: 'p-13', nick: '@tanya_5a', building: 5, entrance: 2, interests: 'Скетчинг, акварель, марципан', wishes: 'Хороший линер или карманный скетчбук.', pin: '1414', preferred: 'telegram', isReserveSanta: false },
+  { id: 'p-14', nick: '@sergey_5b', building: 6, entrance: 1, interests: 'Механические клавиатуры, матэ, тёмный шоколад', wishes: 'Пачка матэ или подставка под кружку.', pin: '1515', preferred: 'telegram', isReserveSanta: false },
+  { id: 'p-15', nick: '@vika_5b', building: 6, entrance: 1, interests: 'Пуэр, уютные пледы, мандарины', wishes: 'Мини-точа пуэра и новогодние носки.', pin: '1616', preferred: 'max', isReserveSanta: false },
+  { id: 'p-16', nick: '@alex_5v', building: 7, entrance: 1, interests: 'Велопрогулки, мультитулы, ореховая паста', wishes: 'Баночка арахисовой пасты без сахара или термокружка.', pin: '1717', preferred: 'telegram', isReserveSanta: false },
+  { id: 'p-17', nick: '@julia_5v', building: 7, entrance: 1, interests: 'Специи, кухонные полотенца, оливковое масло', wishes: 'Красивое вафельное полотенце или мельница со специями.', pin: '1818', preferred: 'telegram', isReserveSanta: false },
+  { id: 'p-18', nick: '@dmitry_5a', building: 5, entrance: 3, interests: 'Столярка, мёд, тёплые варежки', wishes: 'Хорошие рабочие перчатки или вкусный иван-чай.', pin: '1919', preferred: 'telegram', isReserveSanta: false },
+  { id: 'p-res-1', nick: '@mondarink', building: 1, entrance: 1, interests: 'Организация дворовых праздников', wishes: 'Подстраховка на случай нехватки подарка', pin: '0001', preferred: 'telegram', isReserveSanta: true },
+  { id: 'p-res-2', nick: '@anna_helper', building: 5, entrance: 2, interests: 'Помощь соседям, упаковка подарков', wishes: 'Готова закрыть любой дом на подхвате', pin: '0002', preferred: 'telegram', isReserveSanta: true },
+  { id: 'p-res-3', nick: '@igor_reserve', building: 4, entrance: 1, interests: 'Чай, кофе, сладости', wishes: 'Держу 2 универсальных подарочных набора в запасе', pin: '0003', preferred: 'max', isReserveSanta: true },
+];
+
+const DATABASE_URL = process.env.DATABASE_URL?.trim() || '';
+export const DB_ENGINE: 'postgres' | 'sqlite' = DATABASE_URL ? 'postgres' : 'sqlite';
+
+let pgPool: pg.Pool | null = null;
+let sqliteDb: DatabaseSync | null = null;
+
+function getSqlite(): DatabaseSync {
+  if (!sqliteDb) {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    sqliteDb = new DatabaseSync(DB_FILE);
+  }
+  return sqliteDb;
+}
+
+function getPg(): pg.Pool {
+  if (!pgPool) {
+    pgPool = new pg.Pool({ connectionString: DATABASE_URL });
+  }
+  return pgPool;
+}
+
+export async function initDatabase(): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    const pool = getPg();
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS participants (
+        id TEXT PRIMARY KEY,
+        nick TEXT NOT NULL UNIQUE,
+        building INTEGER NOT NULL,
+        entrance INTEGER NOT NULL,
+        interests TEXT NOT NULL,
+        wishes TEXT NOT NULL,
+        is_reserve_santa INTEGER NOT NULL DEFAULT 0,
+        consent_given INTEGER NOT NULL DEFAULT 1,
+        pin_code TEXT NOT NULL,
+        preferred_messenger TEXT NOT NULL DEFAULT 'telegram',
+        telegram_link_token TEXT NOT NULL UNIQUE,
+        telegram_chat_id TEXT,
+        max_chat_id TEXT,
+        pickup_code TEXT,
+        assigned_recipient_id TEXT,
+        gift_status TEXT NOT NULL DEFAULT 'pending',
+        issue_note TEXT,
+        covered_by_reserve_id TEXT,
+        registered_at TEXT NOT NULL,
+        is_demo INTEGER NOT NULL DEFAULT 0
+      );
+
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS preferred_messenger TEXT NOT NULL DEFAULT 'telegram';
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS max_chat_id TEXT;
+
+      CREATE TABLE IF NOT EXISTS notifications (
+        id TEXT PRIMARY KEY,
+        participant_id TEXT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+        channel TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        delivery_status TEXT NOT NULL,
+        is_read INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS broadcasts (
+        id TEXT PRIMARY KEY,
+        audience TEXT NOT NULL,
+        template_title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        recipient_count INTEGER NOT NULL,
+        telegram_sent_count INTEGER NOT NULL DEFAULT 0,
+        max_sent_count INTEGER NOT NULL DEFAULT 0,
+        sent_at TEXT NOT NULL
+      );
+
+      ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS max_sent_count INTEGER NOT NULL DEFAULT 0;
+    `);
+  } else {
+    const sdb = getSqlite();
+    sdb.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA foreign_keys = ON;
+
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS participants (
+        id TEXT PRIMARY KEY,
+        nick TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        building INTEGER NOT NULL,
+        entrance INTEGER NOT NULL,
+        interests TEXT NOT NULL,
+        wishes TEXT NOT NULL,
+        is_reserve_santa INTEGER NOT NULL DEFAULT 0,
+        consent_given INTEGER NOT NULL DEFAULT 1,
+        pin_code TEXT NOT NULL,
+        preferred_messenger TEXT NOT NULL DEFAULT 'telegram',
+        telegram_link_token TEXT NOT NULL UNIQUE,
+        telegram_chat_id TEXT,
+        max_chat_id TEXT,
+        pickup_code TEXT,
+        assigned_recipient_id TEXT,
+        gift_status TEXT NOT NULL DEFAULT 'pending',
+        issue_note TEXT,
+        covered_by_reserve_id TEXT,
+        registered_at TEXT NOT NULL,
+        is_demo INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS notifications (
+        id TEXT PRIMARY KEY,
+        participant_id TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        delivery_status TEXT NOT NULL,
+        is_read INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (participant_id) REFERENCES participants(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS broadcasts (
+        id TEXT PRIMARY KEY,
+        audience TEXT NOT NULL,
+        template_title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        recipient_count INTEGER NOT NULL,
+        telegram_sent_count INTEGER NOT NULL DEFAULT 0,
+        max_sent_count INTEGER NOT NULL DEFAULT 0,
+        sent_at TEXT NOT NULL
+      );
+    `);
+
+    // Safe column additions for existing SQLite files
+    const pCols = sdb.prepare('PRAGMA table_info(participants)').all() as Array<{ name: string }>;
+    const pColNames = new Set(pCols.map((c) => c.name));
+    if (!pColNames.has('preferred_messenger')) {
+      sdb.exec("ALTER TABLE participants ADD COLUMN preferred_messenger TEXT NOT NULL DEFAULT 'telegram'");
+    }
+    if (!pColNames.has('max_chat_id')) {
+      sdb.exec('ALTER TABLE participants ADD COLUMN max_chat_id TEXT');
+    }
+
+    const bCols = sdb.prepare('PRAGMA table_info(broadcasts)').all() as Array<{ name: string }>;
+    if (!bCols.some((c) => c.name === 'max_sent_count')) {
+      sdb.exec('ALTER TABLE broadcasts ADD COLUMN max_sent_count INTEGER NOT NULL DEFAULT 0');
+    }
+  }
+
+  await seedDemoParticipants();
+}
+
+export async function getSettings(): Promise<EventSettings> {
+  let rawValue: string | undefined;
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query('SELECT value FROM settings WHERE key = $1', ['event']);
+    rawValue = res.rows[0]?.value as string | undefined;
+  } else {
+    const row = getSqlite().prepare('SELECT value FROM settings WHERE key = ?').get('event') as
+      | { value: string }
+      | undefined;
+    rawValue = row?.value;
+  }
+
+  if (!rawValue) {
+    const initial = defaultSettings();
+    await saveSettings(initial);
+    return initial;
+  }
+
+  const parsed = JSON.parse(rawValue) as EventSettings;
+  let changed = false;
+  if (parsed.eventName === 'Тайный Мандарин') {
+    parsed.eventName = 'Тайный Санта';
+    changed = true;
+  }
+  if (parsed.buildingsCount !== YARD_HOUSES.length) {
+    parsed.buildingsCount = YARD_HOUSES.length;
+    changed = true;
+  }
+  if (parsed.pvzAnnouncedAt === undefined) {
+    parsed.pvzAnnouncedAt = null;
+    changed = true;
+  }
+  if (changed) {
+    await saveSettings(parsed);
+  }
+  return parsed;
+}
+
+export async function saveSettings(settings: EventSettings): Promise<void> {
+  const json = JSON.stringify(settings);
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      'INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value',
+      ['event', json],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      )
+      .run('event', json);
+  }
+}
+
+export async function getAllParticipants(): Promise<Participant[]> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query('SELECT * FROM participants ORDER BY registered_at DESC');
+    return (res.rows as ParticipantRow[]).map(mapParticipant);
+  }
+  const rows = getSqlite()
+    .prepare('SELECT * FROM participants ORDER BY registered_at DESC')
+    .all() as unknown as ParticipantRow[];
+  return rows.map(mapParticipant);
+}
+
+export async function getParticipantRowById(id: string): Promise<ParticipantRow | undefined> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query('SELECT * FROM participants WHERE id = $1', [id]);
+    return res.rows[0] as ParticipantRow | undefined;
+  }
+  return getSqlite().prepare('SELECT * FROM participants WHERE id = ?').get(id) as unknown as
+    | ParticipantRow
+    | undefined;
+}
+
+export async function getParticipantRowByNick(nick: string): Promise<ParticipantRow | undefined> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query('SELECT * FROM participants WHERE LOWER(nick) = LOWER($1)', [
+      nick,
+    ]);
+    return res.rows[0] as ParticipantRow | undefined;
+  }
+  return getSqlite()
+    .prepare('SELECT * FROM participants WHERE nick = ? COLLATE NOCASE')
+    .get(nick) as unknown as ParticipantRow | undefined;
+}
+
+export async function insertParticipant(params: {
+  id: string;
+  nick: string;
+  building: number;
+  entrance: number;
+  interests: string;
+  wishes: string;
+  isReserveSanta: boolean;
+  preferredMessenger: MessengerChannel;
+  pinCode: string;
+  linkToken: string;
+  registeredAt: string;
+  isDemo?: boolean;
+}): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `INSERT INTO participants (
+        id, nick, building, entrance, interests, wishes,
+        is_reserve_santa, consent_given, pin_code, preferred_messenger,
+        telegram_link_token, telegram_chat_id, max_chat_id, pickup_code,
+        assigned_recipient_id, gift_status, issue_note, covered_by_reserve_id,
+        registered_at, is_demo
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, NULL, NULL, NULL, NULL, 'pending', NULL, NULL, $11, $12)`,
+      [
+        params.id,
+        params.nick,
+        params.building,
+        params.entrance,
+        params.interests,
+        params.wishes,
+        params.isReserveSanta ? 1 : 0,
+        params.pinCode,
+        params.preferredMessenger,
+        params.linkToken,
+        params.registeredAt,
+        params.isDemo ? 1 : 0,
+      ],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `INSERT INTO participants (
+          id, nick, building, entrance, interests, wishes,
+          is_reserve_santa, consent_given, pin_code, preferred_messenger,
+          telegram_link_token, telegram_chat_id, max_chat_id, pickup_code,
+          assigned_recipient_id, gift_status, issue_note, covered_by_reserve_id,
+          registered_at, is_demo
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, NULL, NULL, NULL, 'pending', NULL, NULL, ?, ?)`,
+      )
+      .run(
+        params.id,
+        params.nick,
+        params.building,
+        params.entrance,
+        params.interests,
+        params.wishes,
+        params.isReserveSanta ? 1 : 0,
+        params.pinCode,
+        params.preferredMessenger,
+        params.linkToken,
+        params.registeredAt,
+        params.isDemo ? 1 : 0,
+      );
+  }
+}
+
+export async function updatePreferredMessenger(
+  id: string,
+  messenger: MessengerChannel,
+): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET preferred_messenger = $1 WHERE id = $2', [
+      messenger,
+      id,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET preferred_messenger = ? WHERE id = ?')
+      .run(messenger, id);
+  }
+}
+
+export async function deleteParticipantById(targetId: string): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    const pool = getPg();
+    const refRes = await pool.query(
+      'SELECT COUNT(*)::int as cnt FROM participants WHERE assigned_recipient_id = $1',
+      [targetId],
+    );
+    await pool.query('DELETE FROM participants WHERE id = $1', [targetId]);
+    if (Number(refRes.rows[0]?.cnt || 0) > 0) {
+      await pool.query(
+        "UPDATE participants SET assigned_recipient_id = NULL, pickup_code = NULL, gift_status = 'pending', issue_note = NULL, covered_by_reserve_id = NULL",
+      );
+      const settings = await getSettings();
+      settings.pairedAt = null;
+      settings.pvzAnnouncedAt = null;
+      await saveSettings(settings);
+    }
+  } else {
+    const sdb = getSqlite();
+    const hadRef = sdb
+      .prepare('SELECT COUNT(*) as cnt FROM participants WHERE assigned_recipient_id = ?')
+      .get(targetId) as { cnt: number };
+    sdb.prepare('DELETE FROM participants WHERE id = ?').run(targetId);
+    if (hadRef.cnt > 0) {
+      sdb.exec(
+        "UPDATE participants SET assigned_recipient_id = NULL, pickup_code = NULL, gift_status = 'pending', issue_note = NULL, covered_by_reserve_id = NULL",
+      );
+      const settings = await getSettings();
+      settings.pairedAt = null;
+      settings.pvzAnnouncedAt = null;
+      await saveSettings(settings);
+    }
+  }
+}
+
+export async function updatePairingAssignments(
+  updates: Array<{ id: string; pickupCode: string | null; assignedRecipientId: string | null }>,
+): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    const pool = getPg();
+    for (const u of updates) {
+      await pool.query(
+        `UPDATE participants
+         SET pickup_code = $1, assigned_recipient_id = $2, gift_status = 'pending', issue_note = NULL, covered_by_reserve_id = NULL
+         WHERE id = $3`,
+        [u.pickupCode, u.assignedRecipientId, u.id],
+      );
+    }
+  } else {
+    const stmt = getSqlite().prepare(
+      `UPDATE participants
+       SET pickup_code = ?, assigned_recipient_id = ?, gift_status = 'pending', issue_note = NULL, covered_by_reserve_id = NULL
+       WHERE id = ?`,
+    );
+    for (const u of updates) {
+      stmt.run(u.pickupCode, u.assignedRecipientId, u.id);
+    }
+  }
+}
+
+export async function markAllGiftsReadyForPickup(): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      "UPDATE participants SET gift_status = 'ready_for_pickup' WHERE is_reserve_santa = 0 AND gift_status = 'pending'",
+    );
+  } else {
+    getSqlite().exec(
+      "UPDATE participants SET gift_status = 'ready_for_pickup' WHERE is_reserve_santa = 0 AND gift_status = 'pending'",
+    );
+  }
+}
+
+export async function updateParticipantGiftStatus(
+  id: string,
+  giftStatus: string,
+  issueNote: string | null,
+  coveredByReserveId: string | null,
+): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      'UPDATE participants SET gift_status = $1, issue_note = $2, covered_by_reserve_id = $3 WHERE id = $4',
+      [giftStatus, issueNote, coveredByReserveId, id],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        'UPDATE participants SET gift_status = ?, issue_note = ?, covered_by_reserve_id = ? WHERE id = ?',
+      )
+      .run(giftStatus, issueNote, coveredByReserveId, id);
+  }
+}
+
+export async function reportIssueById(id: string, note: string): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET gift_status = $1, issue_note = $2 WHERE id = $3', [
+      'issue',
+      note,
+      id,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET gift_status = ?, issue_note = ? WHERE id = ?')
+      .run('issue', note, id);
+  }
+}
+
+export async function linkTelegramByToken(
+  token: string,
+  chatId: string,
+): Promise<{ id: string; nick: string } | null> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram' WHERE telegram_link_token = $2 RETURNING id, nick",
+      [chatId, token],
+    );
+    return (res.rows[0] as { id: string; nick: string }) ?? null;
+  }
+  const sdb = getSqlite();
+  const row = sdb
+    .prepare('SELECT id, nick FROM participants WHERE telegram_link_token = ?')
+    .get(token) as { id: string; nick: string } | undefined;
+  if (!row) return null;
+  sdb
+    .prepare("UPDATE participants SET telegram_chat_id = ?, preferred_messenger = 'telegram' WHERE id = ?")
+    .run(chatId, row.id);
+  return row;
+}
+
+export async function linkTelegramByNick(
+  nick: string,
+  chatId: string,
+): Promise<{ id: string; nick: string } | null> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram' WHERE LOWER(nick) = LOWER($2) RETURNING id, nick",
+      [chatId, nick],
+    );
+    return (res.rows[0] as { id: string; nick: string }) ?? null;
+  }
+  const sdb = getSqlite();
+  const row = sdb
+    .prepare('SELECT id, nick FROM participants WHERE nick = ? COLLATE NOCASE')
+    .get(nick) as { id: string; nick: string } | undefined;
+  if (!row) return null;
+  sdb
+    .prepare("UPDATE participants SET telegram_chat_id = ?, preferred_messenger = 'telegram' WHERE id = ?")
+    .run(chatId, row.id);
+  return row;
+}
+
+export async function linkMaxByToken(
+  token: string,
+  chatId: string,
+): Promise<{ id: string; nick: string } | null> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max' WHERE telegram_link_token = $2 RETURNING id, nick",
+      [chatId, token],
+    );
+    return (res.rows[0] as { id: string; nick: string }) ?? null;
+  }
+  const sdb = getSqlite();
+  const row = sdb
+    .prepare('SELECT id, nick FROM participants WHERE telegram_link_token = ?')
+    .get(token) as { id: string; nick: string } | undefined;
+  if (!row) return null;
+  sdb
+    .prepare("UPDATE participants SET max_chat_id = ?, preferred_messenger = 'max' WHERE id = ?")
+    .run(chatId, row.id);
+  return row;
+}
+
+export async function linkMaxByNick(
+  nick: string,
+  chatId: string,
+): Promise<{ id: string; nick: string } | null> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max' WHERE LOWER(nick) = LOWER($2) RETURNING id, nick",
+      [chatId, nick],
+    );
+    return (res.rows[0] as { id: string; nick: string }) ?? null;
+  }
+  const sdb = getSqlite();
+  const row = sdb
+    .prepare('SELECT id, nick FROM participants WHERE nick = ? COLLATE NOCASE')
+    .get(nick) as { id: string; nick: string } | undefined;
+  if (!row) return null;
+  sdb
+    .prepare("UPDATE participants SET max_chat_id = ?, preferred_messenger = 'max' WHERE id = ?")
+    .run(chatId, row.id);
+  return row;
+}
+
+export async function wipeAllData(): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('DELETE FROM notifications; DELETE FROM broadcasts; DELETE FROM participants;');
+  } else {
+    getSqlite().exec('DELETE FROM notifications; DELETE FROM broadcasts; DELETE FROM participants;');
+  }
+}
+
+export async function seedDemoParticipants(): Promise<void> {
+  let count = 0;
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query('SELECT COUNT(*)::int as cnt FROM participants');
+    count = Number(res.rows[0]?.cnt || 0);
+  } else {
+    count = (
+      getSqlite().prepare('SELECT COUNT(*) as cnt FROM participants').get() as { cnt: number }
+    ).cnt;
+  }
+  if (count > 0) return;
+
+  await insertDemoDataset();
+}
+
+export async function resetToDemoDataset(): Promise<void> {
+  await wipeAllData();
+  await saveSettings(defaultSettings());
+  await insertDemoDataset();
+}
+
+async function insertDemoDataset(): Promise<void> {
+  const now = new Date('2026-11-28T10:00:00Z').toISOString();
+  for (const item of DEMO_LIST) {
+    await insertParticipant({
+      id: item.id,
+      nick: item.nick,
+      building: item.building,
+      entrance: item.entrance,
+      interests: item.interests,
+      wishes: item.wishes,
+      isReserveSanta: item.isReserveSanta,
+      preferredMessenger: item.preferred,
+      pinCode: item.pin,
+      linkToken: `snt_${item.id.replace(/[^a-z0-9]/gi, '')}`,
+      registeredAt: now,
+      isDemo: true,
+    });
+  }
+}
+
+export async function createNotificationRecord(params: {
+  participantId: string;
+  channel: 'telegram' | 'max';
+  title: string;
+  body: string;
+  deliveryStatus: 'sent' | 'failed' | 'unlinked';
+}): Promise<void> {
+  const id = `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const now = new Date().toISOString();
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `INSERT INTO notifications (id, participant_id, channel, title, body, delivery_status, is_read, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, 0, $7)`,
+      [id, params.participantId, params.channel, params.title, params.body, params.deliveryStatus, now],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `INSERT INTO notifications (id, participant_id, channel, title, body, delivery_status, is_read, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+      )
+      .run(
+        id,
+        params.participantId,
+        params.channel,
+        params.title,
+        params.body,
+        params.deliveryStatus,
+        now,
+      );
+  }
+}
+
+export async function insertBroadcast(params: {
+  id: string;
+  audience: BroadcastAudience;
+  templateTitle: string;
+  message: string;
+  recipientCount: number;
+  telegramSentCount: number;
+  maxSentCount: number;
+  sentAt: string;
+}): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `INSERT INTO broadcasts (id, audience, template_title, message, recipient_count, telegram_sent_count, max_sent_count, sent_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        params.id,
+        params.audience,
+        params.templateTitle,
+        params.message,
+        params.recipientCount,
+        params.telegramSentCount,
+        params.maxSentCount,
+        params.sentAt,
+      ],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `INSERT INTO broadcasts (id, audience, template_title, message, recipient_count, telegram_sent_count, max_sent_count, sent_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        params.id,
+        params.audience,
+        params.templateTitle,
+        params.message,
+        params.recipientCount,
+        params.telegramSentCount,
+        params.maxSentCount,
+        params.sentAt,
+      );
+  }
+}
+
+export async function getBroadcasts(): Promise<BroadcastLog[]> {
+  let rows: Array<{
+    id: string;
+    audience: string;
+    template_title: string;
+    message: string;
+    recipient_count: number;
+    telegram_sent_count: number;
+    max_sent_count: number;
+    sent_at: string;
+  }>;
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query('SELECT * FROM broadcasts ORDER BY sent_at DESC LIMIT 50');
+    rows = res.rows;
+  } else {
+    rows = getSqlite()
+      .prepare('SELECT * FROM broadcasts ORDER BY sent_at DESC LIMIT 50')
+      .all() as typeof rows;
+  }
+
+  return rows.map((r) => ({
+    id: r.id,
+    audience: r.audience as BroadcastAudience,
+    templateTitle: r.template_title,
+    message: r.message,
+    recipientCount: Number(r.recipient_count),
+    telegramSentCount: Number(r.telegram_sent_count),
+    maxSentCount: Number(r.max_sent_count || 0),
+    sentAt: r.sent_at,
+  }));
+}
+
+export async function getNotificationsCount(): Promise<number> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      "SELECT COUNT(*)::int as cnt FROM notifications WHERE delivery_status = 'sent'",
+    );
+    return Number(res.rows[0]?.cnt || 0);
+  }
+  const row = getSqlite()
+    .prepare("SELECT COUNT(*) as cnt FROM notifications WHERE delivery_status = 'sent'")
+    .get() as { cnt: number };
+  return row.cnt;
+}
+
+export function createPinCode(): string {
+  return String(Math.floor(1000 + Math.random() * 9000));
+}
+
+export function createLinkToken(): string {
+  return `snt_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
+}
+
+export type { ChecklistItem, HelperMember };

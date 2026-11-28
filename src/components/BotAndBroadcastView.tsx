@@ -1,0 +1,532 @@
+import { useMemo, useState } from 'react';
+import { Bell, Bot, Check, Code2, Copy, Send } from 'lucide-react';
+import type {
+  BroadcastAudience,
+  BroadcastLog,
+  EventSettings,
+  MessengerChannel,
+  Participant,
+} from '../types';
+import { PYTHON_AIOGRAM_BOT_CODE } from '../lib/botCode';
+import { getHouseName, getMaxEntrances, YARD_HOUSES } from '../lib/houses';
+
+interface BotAndBroadcastViewProps {
+  settings: EventSettings;
+  participants: Participant[];
+  broadcasts: BroadcastLog[];
+  telegramBotEnabled: boolean;
+  telegramBotUsername: string | null;
+  maxBotEnabled: boolean;
+  maxBotUsername: string | null;
+  notificationsCount: number;
+  onSendBroadcast: (payload: {
+    audience: BroadcastAudience;
+    templateTitle: string;
+    message: string;
+  }) => Promise<void>;
+  onRegisterViaSimulator: (payload: {
+    nick: string;
+    building: number;
+    entrance: number;
+    interests: string;
+    wishes: string;
+    isReserveSanta: boolean;
+    preferredMessenger: MessengerChannel;
+    consentGiven: boolean;
+  }) => Promise<void>;
+}
+
+const TEMPLATES: Array<{
+  id: string;
+  title: string;
+  audience: BroadcastAudience;
+  text: string;
+}> = [
+  {
+    id: 'remind-drop',
+    title: 'Напоминание: сдай подарок до 24 декабря',
+    audience: 'main',
+    text: 'Напоминание от «Тайного Санты»: пожалуйста, принесите подарок в наш ПВЗ ВБ до 24 декабря включительно. На бирке напишите @ник_получателя и его код SNT-XXXX!',
+  },
+  {
+    id: 'pickup-ready',
+    title: 'Подарки в ПВЗ ВБ: можно забирать 25–27 дек',
+    audience: 'main',
+    text: 'Подарки «Тайного Санты» уже ждут в нашем ПВЗ ВБ! Приходите 25–27 декабря, скажите сотруднику «Тайный Санта» и ваш личный код SNT-XXXX (он есть в сообщении от бота).',
+  },
+  {
+    id: 'reserve-alert',
+    title: 'Сигнал резервным Сантам по проблемам',
+    audience: 'reserve',
+    text: 'Привет, команда резервных Сант! У нас есть участники, чей подарок ещё не доехал до ПВЗ ВБ. Свяжитесь с @mondarink, чтобы подстраховать соседей.',
+  },
+];
+
+export function BotAndBroadcastView({
+  settings,
+  participants,
+  broadcasts,
+  telegramBotEnabled,
+  telegramBotUsername,
+  maxBotEnabled,
+  maxBotUsername,
+  notificationsCount,
+  onSendBroadcast,
+  onRegisterViaSimulator,
+}: BotAndBroadcastViewProps) {
+  const [audience, setAudience] = useState<BroadcastAudience>('main');
+  const [templateTitle, setTemplateTitle] = useState(TEMPLATES[0].title);
+  const [message, setMessage] = useState(TEMPLATES[0].text);
+  const [sending, setSending] = useState(false);
+
+  const [rightTab, setRightTab] = useState<'simulator' | 'code'>('simulator');
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  // Interactive Bot Simulator State
+  const [simStep, setSimStep] = useState<
+    'idle' | 'consent' | 'nick' | 'building' | 'entrance' | 'interests' | 'wishes' | 'done'
+  >('idle');
+  const [simNick, setSimNick] = useState('');
+  const [simBuilding, setSimBuilding] = useState(1);
+  const [simEntrance, setSimEntrance] = useState(1);
+  const [simInterests, setSimInterests] = useState('');
+  const [simWishes, setSimWishes] = useState('');
+  const [simMessages, setSimMessages] = useState<
+    Array<{ from: 'bot' | 'user'; text: string }>
+  >([
+    {
+      from: 'bot',
+      text: 'Нажмите /start ниже, чтобы пройти сценарий анкеты соседа или проверить команду /stats.',
+    },
+  ]);
+
+  const audienceCount = useMemo(() => {
+    return participants.filter((p) => {
+      if (audience === 'all') return true;
+      if (audience === 'main') return !p.isReserveSanta;
+      if (audience === 'reserve') return p.isReserveSanta;
+      if (audience === 'issues') return p.giftStatus === 'issue';
+      if (audience === 'unlinked') return !p.telegramConnected && !p.maxConnected;
+      return false;
+    }).length;
+  }, [participants, audience]);
+
+  const telegramConnectedCount = useMemo(
+    () => participants.filter((p) => p.telegramConnected).length,
+    [participants],
+  );
+  const maxConnectedCount = useMemo(
+    () => participants.filter((p) => p.maxConnected).length,
+    [participants],
+  );
+
+  const handleBroadcastSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!message.trim()) return;
+    setSending(true);
+    try {
+      await onSendBroadcast({ audience, templateTitle, message });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(PYTHON_AIOGRAM_BOT_CODE);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const pushBot = (text: string) =>
+    setSimMessages((prev) => [...prev, { from: 'bot', text }]);
+  const pushUser = (text: string) =>
+    setSimMessages((prev) => [...prev, { from: 'user', text }]);
+
+  const startBotSim = () => {
+    pushUser('/start');
+    pushBot(
+      'Привет! Это «Тайный Санта» нашего двора (ул. Подзолкова 3а–5в). Бюджет 500 ₽, без квартир, ФИО и телефонов. После раздачи все данные удаляются. Согласны участвовать?',
+    );
+    setSimStep('consent');
+  };
+
+  const runStatsSim = () => {
+    const mainCount = participants.filter((p) => !p.isReserveSanta).length;
+    const resCount = participants.filter((p) => p.isReserveSanta).length;
+    pushUser('/stats');
+    pushBot(
+      `Статистика (/stats): всего ${participants.length} анкет (основных: ${mainCount}, резервных: ${resCount}). Telegram привязан у ${telegramConnectedCount} чел., MAX — у ${maxConnectedCount} чел.`,
+    );
+  };
+
+  const handleSimFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (simStep === 'nick' && simNick.trim()) {
+      pushUser(simNick.trim());
+      pushBot('Выберите ваш дом на ул. Подзолкова:');
+      setSimStep('building');
+    } else if (simStep === 'interests' && simInterests.trim()) {
+      pushUser(simInterests.trim());
+      pushBot('Пожелания к подарку или что не дарить (аллергии)?');
+      setSimStep('wishes');
+    } else if (simStep === 'wishes' && simWishes.trim()) {
+      pushUser(simWishes.trim());
+      try {
+        await onRegisterViaSimulator({
+          nick: simNick.trim(),
+          building: simBuilding,
+          entrance: simEntrance,
+          interests: simInterests.trim(),
+          wishes: simWishes.trim(),
+          isReserveSanta: false,
+          preferredMessenger: 'telegram',
+          consentGiven: true,
+        });
+        pushBot(
+          `Анкета сохранена в базу! 11 декабря сюда придёт получатель и код выдачи. Сдать подарок нужно до 24 декабря в ${settings.pickupLocation}.`,
+        );
+        setSimStep('done');
+      } catch (err) {
+        pushBot(err instanceof Error ? err.message : 'Ошибка сохранения анкеты');
+      }
+    }
+  };
+
+  const simMaxEntrances = getMaxEntrances(simBuilding);
+
+  return (
+    <div className="space-y-6">
+      {/* Notification Transport Status */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
+        <div className="flex items-start gap-3">
+          <Bell className="w-5 h-5 text-orange-600 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <h2 className="text-sm font-bold text-slate-900">
+              Уведомления только в Telegram и MAX (привязка с сайта)
+            </h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Доставлено в мессенджеры:{' '}
+              <span className="font-mono font-semibold tabular-nums">{notificationsCount}</span>{' '}
+              сообщений. Привязаны: Telegram —{' '}
+              <span className="font-mono font-semibold">{telegramConnectedCount}</span> чел., MAX —{' '}
+              <span className="font-mono font-semibold">{maxConnectedCount}</span> чел.
+            </p>
+            <div className="flex flex-wrap gap-3 pt-1 text-xs">
+              <span className={telegramBotEnabled ? 'text-emerald-700 font-semibold' : 'text-amber-700'}>
+                Telegram: {telegramBotEnabled ? `подключён (@${telegramBotUsername || 'бот'})` : 'нужен TELEGRAM_BOT_TOKEN в .env'}
+              </span>
+              <span className={maxBotEnabled ? 'text-emerald-700 font-semibold' : 'text-amber-700'}>
+                MAX (max.ru): {maxBotEnabled ? `подключён (${maxBotUsername || 'бот'})` : 'нужен MAX_BOT_TOKEN в .env'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left 6 cols: Broadcast composer & history */}
+        <div className="lg:col-span-6 space-y-6">
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Рассылки в Telegram и MAX (/broadcast)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Отправляется напрямую в привязанный мессенджер (Telegram или MAX)
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-slate-600">Быстрые шаблоны:</div>
+              <div className="flex flex-wrap gap-2">
+                {TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => {
+                      setAudience(tpl.audience);
+                      setTemplateTitle(tpl.title);
+                      setMessage(tpl.text);
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors text-left"
+                  >
+                    {tpl.title}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <form onSubmit={handleBroadcastSubmit} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Аудитория получателей ({audienceCount} чел.)
+                </label>
+                <select
+                  value={audience}
+                  onChange={(e) => setAudience(e.target.value as BroadcastAudience)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                  <option value="main">Все основные участники</option>
+                  <option value="all">Все (включая резервных Сант)</option>
+                  <option value="reserve">Только резервные Санты</option>
+                  <option value="issues">Только обращения с проблемами</option>
+                  <option value="unlinked">Кто ещё не привязал бота (только счётчик)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Текст сообщения
+                </label>
+                <textarea
+                  rows={4}
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-slate-500 tabular-nums">
+                  В выборке: {audienceCount} чел.
+                </span>
+                <button
+                  type="submit"
+                  disabled={sending || audienceCount === 0}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 disabled:opacity-50 rounded-lg transition-colors"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {sending ? 'Отправка...' : 'Отправить в Telegram / MAX'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* Broadcast Log */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6">
+            <h3 className="text-sm font-bold text-slate-900 mb-3">Журнал рассылок</h3>
+            {broadcasts.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                Рассылки ещё не отправлялись. Для дня выдачи используйте также кнопку во вкладке
+                «Выдача в ПВЗ» — она автоматически подставляет каждому свой код SNT-XXXX.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {broadcasts.map((b) => (
+                  <div key={b.id} className="py-3 first:pt-0 last:pb-0">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-slate-900">{b.templateTitle}</span>
+                      <span className="text-slate-500 font-mono tabular-nums">
+                        tg: {b.telegramSentCount} · max: {b.maxSentCount} (из {b.recipientCount})
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1">{b.message}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Right 6 cols: Interactive Bot Simulator + Ready Python Script */}
+        <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Bot className="w-4 h-4 text-orange-600" />
+              <h2 className="text-sm font-bold text-slate-900">Бот: тест и резервный скрипт</h2>
+            </div>
+
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              <button
+                onClick={() => setRightTab('simulator')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                  rightTab === 'simulator'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Симулятор /start
+              </button>
+              <button
+                onClick={() => setRightTab('code')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                  rightTab === 'code'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Code2 className="w-3.5 h-3.5" />
+                Отдельный bot.py
+              </button>
+            </div>
+          </div>
+
+          {rightTab === 'simulator' ? (
+            <div className="p-5 space-y-4">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={startBotSim}
+                  className="px-3 py-1.5 text-xs font-mono font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 rounded-lg transition-colors"
+                >
+                  /start (Анкета)
+                </button>
+                <button
+                  onClick={runStatsSim}
+                  className="px-3 py-1.5 text-xs font-mono font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                >
+                  /stats
+                </button>
+                <button
+                  onClick={() => {
+                    setSimMessages([
+                      {
+                        from: 'bot',
+                        text: 'Чат сброшен. Нажмите /start для проверки сценария регистрации.',
+                      },
+                    ]);
+                    setSimStep('idle');
+                  }}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800"
+                >
+                  Сбросить чат
+                </button>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 h-72 overflow-y-auto space-y-2.5">
+                {simMessages.map((m, idx) => (
+                  <div
+                    key={idx}
+                    className={`max-w-[85%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                      m.from === 'bot'
+                        ? 'bg-white border border-slate-200 text-slate-800 mr-auto'
+                        : 'bg-orange-600 text-white ml-auto'
+                    }`}
+                  >
+                    {m.text}
+                  </div>
+                ))}
+              </div>
+
+              {simStep === 'consent' && (
+                <button
+                  onClick={() => {
+                    pushUser('Согласен(на), заполнить анкету');
+                    pushBot('Укажите ваш @ник (без ФИО и телефона):');
+                    setSimStep('nick');
+                  }}
+                  className="w-full py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg"
+                >
+                  Согласен(на), заполнить анкету
+                </button>
+              )}
+
+              {simStep === 'building' && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {YARD_HOUSES.map((h) => (
+                    <button
+                      key={h.id}
+                      onClick={() => {
+                        setSimBuilding(h.id);
+                        pushUser(h.name);
+                        pushBot('Выберите номер подъезда:');
+                        setSimStep('entrance');
+                      }}
+                      className="py-2 px-2 text-xs font-medium bg-slate-100 hover:bg-orange-100 hover:text-orange-800 rounded-lg"
+                    >
+                      {h.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {simStep === 'entrance' && (
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                  {Array.from({ length: simMaxEntrances }, (_, idx) => idx + 1).map((ent) => (
+                    <button
+                      key={ent}
+                      onClick={() => {
+                        setSimEntrance(ent);
+                        pushUser(`Подъезд ${ent}`);
+                        pushBot('Напишите ваши интересы (чай, книги, уют, спорт и т.п.):');
+                        setSimStep('interests');
+                      }}
+                      className="py-2 text-xs font-medium bg-slate-100 hover:bg-orange-100 hover:text-orange-800 rounded-lg"
+                    >
+                      Под. {ent}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {(simStep === 'nick' || simStep === 'interests' || simStep === 'wishes') && (
+                <form onSubmit={handleSimFormSubmit} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={
+                      simStep === 'nick'
+                        ? simNick
+                        : simStep === 'interests'
+                          ? simInterests
+                          : simWishes
+                    }
+                    onChange={(e) => {
+                      if (simStep === 'nick') setSimNick(e.target.value);
+                      else if (simStep === 'interests') setSimInterests(e.target.value);
+                      else setSimWishes(e.target.value);
+                    }}
+                    placeholder={
+                      simStep === 'nick'
+                        ? '@vash_nik'
+                        : simStep === 'interests'
+                          ? 'Например: кофе, книги, свечи'
+                          : `Например: ${getHouseName(simBuilding)}, без орехов`
+                    }
+                    className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-lg"
+                  >
+                    Отправить
+                  </button>
+                </form>
+              )}
+            </div>
+          ) : (
+            <div className="p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-slate-600">
+                  Встроенные боты для Telegram и MAX уже работают в <span className="font-mono">server.ts</span> при
+                  указании токенов в <span className="font-mono">.env</span>.
+                </p>
+                <button
+                  onClick={handleCopyCode}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors"
+                >
+                  {copiedCode ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      Скопировано
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      Копировать bot.py
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="p-4 bg-slate-900 text-slate-100 rounded-xl text-[11px] font-mono overflow-x-auto max-h-[420px] leading-relaxed">
+                {PYTHON_AIOGRAM_BOT_CODE}
+              </pre>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
