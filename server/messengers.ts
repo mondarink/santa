@@ -697,7 +697,7 @@ export function startMaxPolling(): void {
   const initMaxBot = async () => {
     const candidates = CONFIGURED_MAX_API_BASE
       ? [CONFIGURED_MAX_API_BASE]
-      : ['https://platform-api.max.ru', 'https://platform-api2.max.ru'];
+      : ['https://platform-api.max.ru', 'https://botapi.max.ru', 'https://platform-api2.max.ru'];
 
     for (const base of candidates) {
       try {
