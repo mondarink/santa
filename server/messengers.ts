@@ -2,6 +2,7 @@ import {
   createNotificationRecord,
   getAllParticipants,
   getParticipantRowById,
+  getParticipantRowByTelegramChatId,
   getSettings,
   linkMaxByNick,
   linkMaxByToken,
@@ -163,10 +164,7 @@ export async function notifyParticipant(params: {
 }
 
 async function handleTelegramActionForChat(chatId: string, action: string): Promise<void> {
-  const all = await getAllParticipants();
-  // Find participant linked to this Telegram chat_id
-  const rows = await Promise.all(all.map((p) => getParticipantRowById(p.id)));
-  const me = rows.find((r) => r && r.telegram_chat_id === chatId);
+  const me = await getParticipantRowByTelegramChatId(chatId);
 
   if (!me) {
     await sendTelegramText(
@@ -256,10 +254,36 @@ export function startTelegramPolling(): void {
   if (!isTelegramEnabled() || tgPollingStarted) return;
   tgPollingStarted = true;
 
+  const allowedUpdates = encodeURIComponent(JSON.stringify(['message', 'callback_query']));
+
+  const initBot = async () => {
+    try {
+      await fetch(
+        `https://api.telegram.org/bot${TG_BOT_TOKEN}/deleteWebhook?drop_pending_updates=false`,
+      );
+      await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/setMyCommands`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          commands: [
+            { command: 'start', description: 'Привязать анкету или открыть меню' },
+            { command: 'target', description: 'Кому я дарю подарок' },
+            { command: 'code', description: 'Мой код выдачи в ПВЗ ВБ' },
+            { command: 'issue', description: 'Сообщить, что подарок не получен' },
+            { command: 'stats', description: 'Статистика (для организатора)' },
+          ],
+        }),
+      });
+      console.log(`[Telegram Bot] Polling started (@${TELEGRAM_BOT_USERNAME || 'bot'})`);
+    } catch (err) {
+      console.error('[Telegram Bot] Init error:', err);
+    }
+  };
+
   const poll = async () => {
     try {
       const res = await fetch(
-        `https://api.telegram.org/bot${TG_BOT_TOKEN}/getUpdates?timeout=25&offset=${tgOffset}`,
+        `https://api.telegram.org/bot${TG_BOT_TOKEN}/getUpdates?timeout=25&offset=${tgOffset}&allowed_updates=${allowedUpdates}`,
       );
       if (res.ok) {
         const data = (await res.json()) as {
@@ -274,6 +298,7 @@ export function startTelegramPolling(): void {
             callback_query?: {
               id: string;
               data?: string;
+              from?: { id: number };
               message?: { chat: { id: number } };
             };
           }>;
@@ -285,7 +310,11 @@ export function startTelegramPolling(): void {
           if (upd.callback_query) {
             const cb = upd.callback_query;
             await answerTelegramCallback(cb.id);
-            const chatId = cb.message?.chat.id ? String(cb.message.chat.id) : '';
+            const chatId = cb.message?.chat?.id
+              ? String(cb.message.chat.id)
+              : cb.from?.id
+                ? String(cb.from.id)
+                : '';
             if (chatId && cb.data) {
               await handleTelegramActionForChat(chatId, cb.data);
             }
@@ -297,8 +326,13 @@ export function startTelegramPolling(): void {
 
           const chatId = String(msg.chat.id);
           const text = msg.text.trim();
+          const lower = text.toLowerCase();
 
-          if (text === '/stats' && TELEGRAM_ADMIN_CHAT_ID && chatId === TELEGRAM_ADMIN_CHAT_ID) {
+          if (
+            (lower === '/stats' || lower === 'stats') &&
+            TELEGRAM_ADMIN_CHAT_ID &&
+            chatId === TELEGRAM_ADMIN_CHAT_ID
+          ) {
             const all = await getAllParticipants();
             const main = all.filter((p) => !p.isReserveSanta);
             const tg = all.filter((p) => p.telegramConnected).length;
@@ -308,6 +342,19 @@ export function startTelegramPolling(): void {
               chatId,
               `Статистика Тайного Санты:\n• Основных: ${main.length}\n• Резерв: ${all.length - main.length}\n• Привязано ТГ: ${tg}, MAX: ${mx}\n• Проблем: ${issues}`,
             );
+            continue;
+          }
+
+          if (lower === '/target') {
+            await handleTelegramActionForChat(chatId, 'santa_target');
+            continue;
+          }
+          if (lower === '/code') {
+            await handleTelegramActionForChat(chatId, 'santa_code');
+            continue;
+          }
+          if (lower === '/issue') {
+            await handleTelegramActionForChat(chatId, 'santa_issue');
             continue;
           }
 
@@ -329,7 +376,16 @@ export function startTelegramPolling(): void {
                 'Код привязки не найден. Откройте santa.cuddle.su, заполните анкету (или войдите по PIN) и нажмите «Подключить Telegram».',
               );
             }
-          } else if (text === '/start') {
+          } else if (lower === '/start') {
+            const existing = await getParticipantRowByTelegramChatId(chatId);
+            if (existing) {
+              await sendTelegramText(
+                chatId,
+                `С возвращением, ${existing.nick}! Уведомления подключены. Выберите действие кнопками ниже:`,
+                TG_MAIN_KEYBOARD,
+              );
+              continue;
+            }
             const username = msg.from?.username ? `@${msg.from.username}` : null;
             if (username) {
               const row = await linkTelegramByNick(username, chatId);
@@ -348,14 +404,17 @@ export function startTelegramPolling(): void {
             );
           }
         }
+      } else {
+        const errBody = await res.text().catch(() => '');
+        console.error(`[Telegram Bot] getUpdates HTTP ${res.status}: ${errBody.slice(0, 200)}`);
       }
-    } catch {
-      // Retry silently
+    } catch (err) {
+      console.error('[Telegram Bot] Poll error:', err);
     }
     setTimeout(poll, 1500);
   };
 
-  poll();
+  initBot().then(poll);
 }
 
 let maxPollingStarted = false;

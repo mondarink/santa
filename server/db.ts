@@ -380,6 +380,20 @@ export async function getParticipantRowByNick(nick: string): Promise<Participant
     .get(nick) as unknown as ParticipantRow | undefined;
 }
 
+export async function getParticipantRowByTelegramChatId(
+  chatId: string,
+): Promise<ParticipantRow | undefined> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query('SELECT * FROM participants WHERE telegram_chat_id = $1 LIMIT 1', [
+      chatId,
+    ]);
+    return res.rows[0] as ParticipantRow | undefined;
+  }
+  return getSqlite()
+    .prepare('SELECT * FROM participants WHERE telegram_chat_id = ? LIMIT 1')
+    .get(chatId) as unknown as ParticipantRow | undefined;
+}
+
 export async function insertParticipant(params: {
   id: string;
   nick: string;
