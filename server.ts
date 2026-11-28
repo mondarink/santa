@@ -42,6 +42,8 @@ import {
   isMaxEnabled,
   isTelegramEnabled,
   notifyParticipant,
+  sendMaxText,
+  sendTelegramText,
   startMaxPolling,
   startTelegramPolling,
   TELEGRAM_BOT_USERNAME,
@@ -309,6 +311,46 @@ async function startServer() {
     };
 
     res.json(payload);
+  });
+
+  app.post('/api/public/remind-pin', async (req, res) => {
+    const cleanNick = normalizeNick(String(req.body?.nick ?? ''));
+    if (!cleanNick) {
+      res.status(400).json({ error: 'Сначала введите ваше имя или @ник из заявки.' });
+      return;
+    }
+
+    const row = await getParticipantRowByNick(cleanNick);
+    if (!row) {
+      res.status(404).json({
+        error:
+          'Заявка с таким именем не найдена, либо вы её не привязывали. Если забыли и имя, и PIN — напишите организатору @mondarink.',
+      });
+      return;
+    }
+
+    const pinText = `Напоминание от «Тайного Санты»:\nВаш PIN для входа на сайт santa.cuddle.su: ${row.pin_code} (имя в заявке: ${row.nick}).`;
+
+    if (row.telegram_chat_id && isTelegramEnabled()) {
+      const ok = await sendTelegramText(row.telegram_chat_id, pinText);
+      if (ok) {
+        res.json({ ok: true, message: 'Отправили ваш PIN в привязанный Telegram!' });
+        return;
+      }
+    }
+
+    if (row.max_chat_id && isMaxEnabled()) {
+      const ok = await sendMaxText(row.max_chat_id, pinText, false);
+      if (ok) {
+        res.json({ ok: true, message: 'Отправили ваш PIN в привязанный MAX!' });
+        return;
+      }
+    }
+
+    res.status(400).json({
+      error:
+        'К этой заявке не был привязан бот Telegram или MAX — восстановить PIN автоматически нельзя. Напишите организатору @mondarink, он посмотрит ваш PIN.',
+    });
   });
 
   app.post('/api/public/messenger-preference', async (req, res) => {

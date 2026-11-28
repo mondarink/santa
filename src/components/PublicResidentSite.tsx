@@ -76,6 +76,8 @@ export function PublicResidentSite({
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [cabinet, setCabinet] = useState<NeighborLookupResponse | null>(null);
+  const [remindBusy, setRemindBusy] = useState(false);
+  const [remindStatus, setRemindStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [issueNote, setIssueNote] = useState('');
   const [issueBusy, setIssueBusy] = useState(false);
@@ -150,7 +152,39 @@ export function PublicResidentSite({
 
   const handleLogoutCabinet = () => {
     setCabinet(null);
+    setRemindStatus(null);
     localStorage.removeItem('santa_neighbor_session');
+  };
+
+  const handleRemindPin = async () => {
+    setRemindStatus(null);
+    setRemindBusy(true);
+    try {
+      const res = await fetch('/api/public/remind-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nick: loginNick }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setRemindStatus({
+          ok: false,
+          text: data.error || 'Не удалось отправить PIN. Напишите @mondarink.',
+        });
+      } else {
+        setRemindStatus({
+          ok: true,
+          text: data.message || 'PIN отправлен в ваш мессенджер!',
+        });
+      }
+    } catch {
+      setRemindStatus({
+        ok: false,
+        text: 'Ошибка соединения. Если забыли PIN — напишите организатору @mondarink.',
+      });
+    } finally {
+      setRemindBusy(false);
+    }
   };
 
   const handleRegister = async (e: React.FormEvent) => {
@@ -485,6 +519,12 @@ export function PublicResidentSite({
                           </button>
                         </div>
 
+                        <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 leading-relaxed">
+                          <strong>Важно:</strong> запишите эти 4 цифры или сделайте скриншот! Если не
+                          подключить Telegram или MAX, восстановить забытый PIN самостоятельно нельзя
+                          — придётся писать организатору @mondarink.
+                        </div>
+
                         <div className="p-3.5 bg-white border border-emerald-200 rounded-xl space-y-2.5">
                           <div className="text-xs sm:text-sm font-bold text-[#221D1A]">
                             Последний штрих — откройте бота и нажмите «Запустить», чтобы 11 декабря
@@ -767,6 +807,38 @@ export function PublicResidentSite({
                     >
                       {lookupBusy ? 'Открываем...' : 'Войти'}
                     </button>
+
+                    <div className="p-3.5 bg-[#FAF6F0] border border-stone-200/80 rounded-2xl space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#221D1A]">
+                          Забыли PIN-код?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleRemindPin}
+                          disabled={remindBusy}
+                          className="text-xs font-bold text-[#D93B4E] hover:underline disabled:opacity-50"
+                        >
+                          {remindBusy ? 'Отправляем...' : 'Напомнить в Telegram / MAX'}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-[#6B625B] leading-relaxed">
+                        Если вы подключали бота — он сразу пришлёт ваш PIN в личку (введите имя
+                        сверху и нажмите кнопку). Если бот не был подключён, восстановить PIN
+                        самостоятельно нельзя — напишите организатору @mondarink.
+                      </p>
+                      {remindStatus && (
+                        <div
+                          className={`p-2.5 rounded-xl text-xs ${
+                            remindStatus.ok
+                              ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                              : 'bg-amber-50 border border-amber-200 text-amber-900'
+                          }`}
+                        >
+                          {remindStatus.text}
+                        </div>
+                      )}
+                    </div>
                   </form>
                 ) : (
                   <div className="space-y-4">

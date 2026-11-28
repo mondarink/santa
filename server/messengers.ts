@@ -420,7 +420,8 @@ async function handleTelegramActionForChat(chatId: string, action: string): Prom
       chatId,
       `Ваш код для получения подарка: ${me.pickup_code}\n` +
         `Пункт выдачи: ${settings.pickupLocation} (${settings.pickupHours})\n` +
-        `Выдача: 25–27 декабря по кодовому слову «Тайный Санта».`,
+        `Выдача: 25–27 декабря по кодовому слову «Тайный Санта».\n\n` +
+        `Ваш PIN для входа на сайт: ${me.pin_code}`,
       TG_MAIN_KEYBOARD,
     );
   } else if (action === 'santa_issue') {
@@ -551,6 +552,17 @@ export function startTelegramPolling(): void {
             await handleTelegramActionForChat(chatId, 'santa_issue');
             continue;
           }
+          if (lower === '/pin') {
+            const me = await getParticipantRowByTelegramChatId(chatId);
+            await sendTelegramText(
+              chatId,
+              me
+                ? `Ваш PIN для входа на сайт santa.cuddle.su: ${me.pin_code} (имя в заявке: ${me.nick})`
+                : 'Сначала привяжите заявку на сайте santa.cuddle.su.',
+              TG_MAIN_KEYBOARD,
+            );
+            continue;
+          }
 
           if (text.startsWith('/start ') || text.startsWith('snt_') || text.startsWith('tg_')) {
             const token = text.startsWith('/start ') ? text.slice(7).trim() : text;
@@ -670,7 +682,8 @@ async function handleMaxActionForChat(rawChatId: string, action: string): Promis
       rawChatId,
       `Ваш код для получения подарка: ${me.pickup_code}\n` +
         `Пункт выдачи: ${settings.pickupLocation} (${settings.pickupHours})\n` +
-        `Выдача: 25–27 декабря по кодовому слову «Тайный Санта».`,
+        `Выдача: 25–27 декабря по кодовому слову «Тайный Санта».\n\n` +
+        `Ваш PIN для входа на сайт: ${me.pin_code}`,
     );
   } else if (action === 'santa_issue') {
     await reportIssueById(me.id, 'Сосед нажал кнопку «Не получил подарок» в MAX');
@@ -839,6 +852,16 @@ export function startMaxPolling(): void {
             }
             if (lower === '/issue' || lower.includes('не получил')) {
               await handleMaxActionForChat(rawChatId, 'santa_issue');
+              continue;
+            }
+            if (lower === '/pin' || lower.includes('пин') || lower === 'pin') {
+              const me = await getParticipantRowByMaxChatId(rawChatId);
+              await sendMaxText(
+                rawChatId,
+                me
+                  ? `Ваш PIN для входа на сайт santa.cuddle.su: ${me.pin_code} (имя в заявке: ${me.nick})`
+                  : 'Сначала привяжите заявку на сайте santa.cuddle.su.',
+              );
               continue;
             }
 
