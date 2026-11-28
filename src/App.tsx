@@ -289,10 +289,11 @@ export default function App() {
     }
   };
 
-  const handleWipeAll = async () => {
+  const handleWipeAll = async (keepRegistrationOpen = false) => {
     const res = await fetch('/api/admin/wipe', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${adminToken}` },
+      headers: adminHeaders,
+      body: JSON.stringify({ keepRegistrationOpen }),
     });
     if (res.ok) {
       setAdminState((await res.json()) as AdminStateResponse);

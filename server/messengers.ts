@@ -1,14 +1,19 @@
 import {
   createNotificationRecord,
+  getAllParticipants,
   getParticipantRowById,
+  getSettings,
   linkMaxByNick,
   linkMaxByToken,
   linkTelegramByNick,
   linkTelegramByToken,
+  reportIssueById,
 } from './db.ts';
+import { getHouseName } from '../src/lib/houses.ts';
 
 const TG_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
 export const TELEGRAM_BOT_USERNAME = process.env.TELEGRAM_BOT_USERNAME?.trim() || null;
+const TELEGRAM_ADMIN_CHAT_ID = process.env.TELEGRAM_ADMIN_CHAT_ID?.trim() || '';
 
 const MAX_BOT_TOKEN = process.env.MAX_BOT_TOKEN?.trim() || '';
 export const MAX_BOT_USERNAME = process.env.MAX_BOT_USERNAME?.trim() || null;
@@ -25,7 +30,25 @@ export function isMaxEnabled(): boolean {
   return MAX_BOT_TOKEN.length > 10;
 }
 
-export async function sendTelegramText(chatId: string, text: string): Promise<boolean> {
+interface TgInlineKeyboard {
+  inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
+}
+
+const TG_MAIN_KEYBOARD: TgInlineKeyboard = {
+  inline_keyboard: [
+    [
+      { text: '🎁 Кому я дарю', callback_data: 'santa_target' },
+      { text: '🔑 Мой код ПВЗ', callback_data: 'santa_code' },
+    ],
+    [{ text: '🆘 Не получил подарок', callback_data: 'santa_issue' }],
+  ],
+};
+
+export async function sendTelegramText(
+  chatId: string,
+  text: string,
+  replyMarkup?: TgInlineKeyboard,
+): Promise<boolean> {
   if (!isTelegramEnabled()) return false;
   try {
     const res = await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage`, {
@@ -34,6 +57,7 @@ export async function sendTelegramText(chatId: string, text: string): Promise<bo
       body: JSON.stringify({
         chat_id: chatId,
         text,
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
       }),
     });
     return res.ok;
@@ -42,10 +66,25 @@ export async function sendTelegramText(chatId: string, text: string): Promise<bo
   }
 }
 
+async function answerTelegramCallback(callbackQueryId: string, text?: string): Promise<void> {
+  if (!isTelegramEnabled()) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/answerCallbackQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        callback_query_id: callbackQueryId,
+        ...(text ? { text } : {}),
+      }),
+    });
+  } catch {
+    // Ignore
+  }
+}
+
 export async function sendMaxText(chatOrUserId: string, text: string): Promise<boolean> {
   if (!isMaxEnabled()) return false;
   try {
-    // MAX Bot API: POST /messages?chat_id=... (or user_id=...) with Authorization: <token>
     const isUserTarget = chatOrUserId.startsWith('u:');
     const rawId = isUserTarget ? chatOrUserId.slice(2) : chatOrUserId;
     const paramName = isUserTarget ? 'user_id' : 'chat_id';
@@ -83,7 +122,6 @@ export async function notifyParticipant(params: {
 
   const preferMax = row.preferred_messenger === 'max';
 
-  // Deliver only to Telegram or MAX (whichever is preferred & linked, or fallback to linked one)
   if (preferMax && row.max_chat_id && isMaxEnabled()) {
     deliveredMax = await sendMaxText(row.max_chat_id, fullText);
     await createNotificationRecord({
@@ -94,7 +132,7 @@ export async function notifyParticipant(params: {
       deliveryStatus: deliveredMax ? 'sent' : 'failed',
     });
   } else if (row.telegram_chat_id && isTelegramEnabled()) {
-    deliveredTelegram = await sendTelegramText(row.telegram_chat_id, fullText);
+    deliveredTelegram = await sendTelegramText(row.telegram_chat_id, fullText, TG_MAIN_KEYBOARD);
     await createNotificationRecord({
       participantId: params.participantId,
       channel: 'telegram',
@@ -124,6 +162,93 @@ export async function notifyParticipant(params: {
   return { deliveredTelegram, deliveredMax };
 }
 
+async function handleTelegramActionForChat(chatId: string, action: string): Promise<void> {
+  const all = await getAllParticipants();
+  // Find participant linked to this Telegram chat_id
+  const rows = await Promise.all(all.map((p) => getParticipantRowById(p.id)));
+  const me = rows.find((r) => r && r.telegram_chat_id === chatId);
+
+  if (!me) {
+    await sendTelegramText(
+      chatId,
+      'Ваш Telegram пока не привязан к анкете. Заполните анкету на santa.cuddle.su и нажмите кнопку «Подключить Telegram».',
+    );
+    return;
+  }
+
+  const settings = await getSettings();
+
+  if (action === 'santa_target') {
+    if (me.is_reserve_santa) {
+      await sendTelegramText(
+        chatId,
+        'Вы записаны как Резервный Санта. Организатор напишет, если понадобится подстраховать соседа 25–27 декабря.',
+        TG_MAIN_KEYBOARD,
+      );
+      return;
+    }
+    if (!me.assigned_recipient_id) {
+      await sendTelegramText(
+        chatId,
+        'Жеребьёвка ещё не проведена — 11 декабря сюда придёт ваш получатель!',
+        TG_MAIN_KEYBOARD,
+      );
+      return;
+    }
+    const rec = await getParticipantRowById(me.assigned_recipient_id);
+    if (!rec) {
+      await sendTelegramText(chatId, 'Получатель пока не назначен.', TG_MAIN_KEYBOARD);
+      return;
+    }
+    await sendTelegramText(
+      chatId,
+      `Вы дарите подарок соседу: ${rec.nick} (${getHouseName(Number(rec.building))}, подъезд ${rec.entrance})\n` +
+        `Интересы: ${rec.interests}\n` +
+        `Пожелания: ${rec.wishes}\n\n` +
+        `Бирка на коробке: ${rec.nick} · ${rec.pickup_code ?? ''}\n` +
+        `Сдать до 24 декабря: ${settings.pickupLocation}`,
+      TG_MAIN_KEYBOARD,
+    );
+  } else if (action === 'santa_code') {
+    if (me.is_reserve_santa) {
+      await sendTelegramText(
+        chatId,
+        'У резервных Сант нет личного кода получения — вы помогаете с подстраховкой.',
+        TG_MAIN_KEYBOARD,
+      );
+      return;
+    }
+    if (!me.pickup_code) {
+      await sendTelegramText(
+        chatId,
+        'Личный код выдачи появится здесь сразу после жеребьёвки 11 декабря.',
+        TG_MAIN_KEYBOARD,
+      );
+      return;
+    }
+    await sendTelegramText(
+      chatId,
+      `Ваш код для получения подарка: ${me.pickup_code}\n` +
+        `Пункт выдачи: ${settings.pickupLocation} (${settings.pickupHours})\n` +
+        `Выдача: 25–27 декабря по кодовому слову «Тайный Санта».`,
+      TG_MAIN_KEYBOARD,
+    );
+  } else if (action === 'santa_issue') {
+    await reportIssueById(me.id, 'Сосед нажал кнопку «Не получил подарок» в Telegram');
+    await sendTelegramText(
+      chatId,
+      'Обращение передано организатору @mondarink! Подключим резервного Санту и свяжемся с вами.',
+      TG_MAIN_KEYBOARD,
+    );
+    if (TELEGRAM_ADMIN_CHAT_ID) {
+      await sendTelegramText(
+        TELEGRAM_ADMIN_CHAT_ID,
+        `Проблема с подарком: ${me.nick} (${getHouseName(Number(me.building))}, код ${me.pickup_code ?? '—'}) нажал «Не получил подарок».`,
+      );
+    }
+  }
+}
+
 let tgPollingStarted = false;
 let tgOffset = 0;
 
@@ -146,16 +271,45 @@ export function startTelegramPolling(): void {
               from?: { username?: string };
               text?: string;
             };
+            callback_query?: {
+              id: string;
+              data?: string;
+              message?: { chat: { id: number } };
+            };
           }>;
         };
 
         for (const upd of data.result ?? []) {
           tgOffset = upd.update_id + 1;
+
+          if (upd.callback_query) {
+            const cb = upd.callback_query;
+            await answerTelegramCallback(cb.id);
+            const chatId = cb.message?.chat.id ? String(cb.message.chat.id) : '';
+            if (chatId && cb.data) {
+              await handleTelegramActionForChat(chatId, cb.data);
+            }
+            continue;
+          }
+
           const msg = upd.message;
           if (!msg?.text) continue;
 
           const chatId = String(msg.chat.id);
           const text = msg.text.trim();
+
+          if (text === '/stats' && TELEGRAM_ADMIN_CHAT_ID && chatId === TELEGRAM_ADMIN_CHAT_ID) {
+            const all = await getAllParticipants();
+            const main = all.filter((p) => !p.isReserveSanta);
+            const tg = all.filter((p) => p.telegramConnected).length;
+            const mx = all.filter((p) => p.maxConnected).length;
+            const issues = main.filter((p) => p.giftStatus === 'issue').length;
+            await sendTelegramText(
+              chatId,
+              `Статистика Тайного Санты:\n• Основных: ${main.length}\n• Резерв: ${all.length - main.length}\n• Привязано ТГ: ${tg}, MAX: ${mx}\n• Проблем: ${issues}`,
+            );
+            continue;
+          }
 
           if (text.startsWith('/start ') || text.startsWith('snt_') || text.startsWith('tg_')) {
             const token = text.startsWith('/start ') ? text.slice(7).trim() : text;
@@ -164,7 +318,10 @@ export function startTelegramPolling(): void {
             if (row) {
               await sendTelegramText(
                 chatId,
-                `Уведомления в Telegram подключены для ${row.nick}!\nСюда придёт ваш получатель после жеребьёвки 11 декабря, напоминание до 24 декабря и сигнал, когда подарки будут в ПВЗ ВБ.`,
+                `Готово! Уведомления подключены для ${row.nick}.\n\n` +
+                  `11 декабря сюда придёт анкета вашего получателя, а перед 25 декабря — сигнал с кодом, что подарки в ПВЗ ВБ.\n\n` +
+                  `Управлять можно кнопками ниже:`,
+                TG_MAIN_KEYBOARD,
               );
             } else {
               await sendTelegramText(
@@ -179,14 +336,15 @@ export function startTelegramPolling(): void {
               if (row) {
                 await sendTelegramText(
                   chatId,
-                  `Привет, ${row.nick}! Ваш Telegram автоматически привязан к анкете «Тайного Санты». Все уведомления будут приходить только сюда.`,
+                  `Привет, ${row.nick}! Ваш Telegram привязан к «Тайному Санте». Все уведомления будут приходить сюда.`,
+                  TG_MAIN_KEYBOARD,
                 );
                 continue;
               }
             }
             await sendTelegramText(
               chatId,
-              'Привет! Это бот уведомлений «Тайного Санты».\nЗаполните анкету на сайте santa.cuddle.su и нажмите «Подключить Telegram» — тогда вы получите пару и код выдачи подарка.',
+              'Привет! Это бот уведомлений «Тайного Санты» на Подзолкова.\n\nЗаполните анкету за 1 минуту на сайте santa.cuddle.su и нажмите «Подключить Telegram» — сюда придёт ваш получатель и код выдачи подарка.',
             );
           }
         }
@@ -249,7 +407,7 @@ export function startMaxPolling(): void {
               if (row) {
                 await sendMaxText(
                   rawChatId,
-                  `Уведомления в MAX подключены для ${row.nick}!\nСюда придёт ваш получатель после жеребьёвки 11 декабря, напоминание до 24 декабря и сигнал, когда подарки будут в ПВЗ ВБ.`,
+                  `Уведомления в MAX подключены для ${row.nick}!\n11 декабря сюда придёт ваш получатель, а 25 декабря — код для ПВЗ ВБ.`,
                 );
                 continue;
               }
@@ -261,7 +419,7 @@ export function startMaxPolling(): void {
               if (row) {
                 await sendMaxText(
                   rawChatId,
-                  `Привет, ${row.nick}! Ваш MAX автоматически привязан к анкете «Тайного Санты». Все уведомления будут приходить сюда.`,
+                  `Привет, ${row.nick}! Ваш MAX автоматически привязан к анкете «Тайного Санты».`,
                 );
                 continue;
               }

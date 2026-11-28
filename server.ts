@@ -644,12 +644,12 @@ async function startServer() {
     res.json(await buildAdminState());
   });
 
-  app.post('/api/admin/wipe', requireAdmin, async (_req, res) => {
+  app.post('/api/admin/wipe', requireAdmin, async (req, res) => {
     await wipeAllData();
     const settings = await getSettings();
     settings.pairedAt = null;
     settings.pvzAnnouncedAt = null;
-    settings.registrationOpen = false;
+    settings.registrationOpen = Boolean(req.body?.keepRegistrationOpen);
     await saveSettings(settings);
     res.json(await buildAdminState());
   });

@@ -195,12 +195,24 @@ export function OverviewPlaybook({
                   Бюджет: {settings.budget} · Без квартир, ФИО и телефонов
                 </p>
               </div>
-              <button
-                onClick={() => onNavigate('pairing')}
-                className="px-4 py-2 text-xs font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                Перейти к жеребьёвке
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  onClick={() => onUpdateSettings({ registrationOpen: !settings.registrationOpen })}
+                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    settings.registrationOpen
+                      ? 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100'
+                      : 'text-slate-700 bg-slate-100 hover:bg-slate-200'
+                  }`}
+                >
+                  {settings.registrationOpen ? 'Запись открыта · Закрыть' : 'Запись закрыта · Открыть'}
+                </button>
+                <button
+                  onClick={() => onNavigate('pairing')}
+                  className="px-4 py-2 text-xs font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Перейти к жеребьёвке
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">

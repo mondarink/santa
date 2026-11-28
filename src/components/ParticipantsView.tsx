@@ -17,7 +17,7 @@ interface ParticipantsViewProps {
   onOpenNewModal: () => void;
   onDeleteParticipant: (id: string) => Promise<void>;
   onSeedDemo: () => Promise<void>;
-  onWipeAll: () => Promise<void>;
+  onWipeAll: (keepRegistrationOpen?: boolean) => Promise<void>;
 }
 
 const STATUS_LABEL: Record<GiftStatus, string> = {
@@ -45,7 +45,7 @@ export function ParticipantsView({
   const [search, setSearch] = useState('');
   const [buildingFilter, setBuildingFilter] = useState<number | 'all'>('all');
   const [roleFilter, setRoleFilter] = useState<'all' | 'main' | 'reserve' | 'unlinked'>('all');
-  const [confirmWipe, setConfirmWipe] = useState(false);
+  const [confirmWipeMode, setConfirmWipeMode] = useState<'open' | 'close' | null>(null);
   const [busy, setBusy] = useState(false);
 
   const byId = useMemo(
@@ -87,11 +87,11 @@ export function ParticipantsView({
     URL.revokeObjectURL(url);
   };
 
-  const handleWipe = async () => {
+  const handleWipe = async (keepRegistrationOpen: boolean) => {
     setBusy(true);
     try {
-      await onWipeAll();
-      setConfirmWipe(false);
+      await onWipeAll(keepRegistrationOpen);
+      setConfirmWipeMode(null);
     } finally {
       setBusy(false);
     }
@@ -334,8 +334,8 @@ export function ParticipantsView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {!confirmWipe ? (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!confirmWipeMode ? (
             <>
               <button
                 onClick={handleSeed}
@@ -345,27 +345,36 @@ export function ParticipantsView({
                 Сбросить к демо-базе
               </button>
               <button
-                onClick={() => setConfirmWipe(true)}
+                onClick={() => setConfirmWipeMode('open')}
+                disabled={participants.length === 0}
+                className="px-3.5 py-2 text-xs font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 rounded-lg transition-colors disabled:opacity-40 whitespace-nowrap"
+              >
+                Очистить демо и начать набор
+              </button>
+              <button
+                onClick={() => setConfirmWipeMode('close')}
                 disabled={participants.length === 0}
                 className="px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg transition-colors disabled:opacity-40 whitespace-nowrap"
               >
-                Удалить все данные
+                Удалить всё и закрыть запись
               </button>
             </>
           ) : (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-medium text-red-700">
-                Удалить {participants.length} анкет?
+                {confirmWipeMode === 'open'
+                  ? `Удалить ${participants.length} анкет и оставить запись открытой?`
+                  : `Удалить ${participants.length} анкет и закрыть запись?`}
               </span>
               <button
-                onClick={handleWipe}
+                onClick={() => handleWipe(confirmWipeMode === 'open')}
                 disabled={busy}
                 className="px-3 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors"
               >
                 Да, очистить
               </button>
               <button
-                onClick={() => setConfirmWipe(false)}
+                onClick={() => setConfirmWipeMode(null)}
                 className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
               >
                 Отмена
