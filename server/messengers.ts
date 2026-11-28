@@ -1,7 +1,4 @@
 import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import https from 'node:https';
-import tls from 'node:tls';
 import {
   createNotificationRecord,
   getAllParticipants,
@@ -32,28 +29,9 @@ export function getEffectiveMaxBotUsername(): string | null {
   return detectedMaxUsername || MAX_BOT_USERNAME;
 }
 
-function buildMaxHttpsAgent(): https.Agent {
-  const certs: string[] = [...tls.rootCertificates];
-  const systemCaPaths = [
-    '/etc/ssl/certs/ca-certificates.crt',
-    '/etc/pki/tls/certs/ca-bundle.crt',
-  ];
-  for (const p of systemCaPaths) {
-    try {
-      if (fs.existsSync(p)) {
-        certs.push(fs.readFileSync(p, 'utf8'));
-      }
-    } catch {
-      // Ignore unreadable CA file
-    }
-  }
-  return new https.Agent({
-    ca: certs,
-    keepAlive: true,
-  });
+function escapeCurlConfigValue(val: string): string {
+  return val.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
-
-const maxHttpsAgent = buildMaxHttpsAgent();
 
 async function maxApiRequest(
   baseUrl: string,
@@ -62,51 +40,50 @@ async function maxApiRequest(
   body?: unknown,
   timeoutSec = 15,
 ): Promise<{ ok: boolean; status: number; text: string }> {
-  const fullUrl = new URL(`${baseUrl}/${pathAndQuery.replace(/^\/+/, '')}`);
+  const fullUrl = `${baseUrl}/${pathAndQuery.replace(/^\/+/, '')}`;
   const payloadStr = body !== undefined ? JSON.stringify(body) : undefined;
 
   return new Promise((resolve, reject) => {
-    const req = https.request(
-      fullUrl,
-      {
-        method,
-        agent: maxHttpsAgent,
-        headers: {
-          Authorization: MAX_BOT_TOKEN,
-          ...(payloadStr !== undefined
-            ? {
-                'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(payloadStr),
-              }
-            : {}),
-        },
-        timeout: timeoutSec * 1000,
-      },
-      (res) => {
-        let raw = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk) => {
-          raw += chunk;
-        });
-        res.on('end', () => {
-          const status = res.statusCode ?? 0;
-          resolve({
-            ok: status >= 200 && status < 300,
-            status,
-            text: raw,
-          });
-        });
-      },
-    );
-
-    req.on('timeout', () => {
-      req.destroy(new Error(`MAX API timeout after ${timeoutSec}s`));
-    });
-    req.on('error', reject);
-    if (payloadStr !== undefined) {
-      req.write(payloadStr);
+    const args = ['-sS', '-K', '-', '-w', '\n%{http_code}'];
+    if (method === 'POST') {
+      args.push('-X', 'POST');
     }
-    req.end();
+    if (payloadStr !== undefined) {
+      args.push('-H', 'Content-Type: application/json', '--data-binary', payloadStr);
+    }
+
+    const child = spawn('curl', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(`curl exited ${code}: ${stderr.trim() || 'network error'}`));
+        return;
+      }
+      const idx = stdout.lastIndexOf('\n');
+      const bodyText = idx >= 0 ? stdout.slice(0, idx) : stdout;
+      const status = idx >= 0 ? Number(stdout.slice(idx + 1).trim()) || 0 : 0;
+      resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        text: bodyText,
+      });
+    });
+
+    const configLines = [
+      `url = "${escapeCurlConfigValue(fullUrl)}"`,
+      `header = "Authorization: ${escapeCurlConfigValue(MAX_BOT_TOKEN)}"`,
+      `max-time = "${timeoutSec}"`,
+    ];
+    child.stdin.write(`${configLines.join('\n')}\n`);
+    child.stdin.end();
   });
 }
 
