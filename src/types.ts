@@ -88,6 +88,14 @@ export interface PublicStatsResponse {
   maxBotEnabled: boolean;
 }
 
+export interface NeighborNotificationItem {
+  id: string;
+  channel: MessengerChannel;
+  title: string;
+  body: string;
+  createdAt: string;
+}
+
 export interface NeighborLookupResponse {
   participant: {
     id: string;
@@ -114,6 +122,7 @@ export interface NeighborLookupResponse {
     wishes: string;
     pickupCode: string | null;
   } | null;
+  notifications: NeighborNotificationItem[];
   settings: {
     pickupLocation: string;
     pickupHours: string;

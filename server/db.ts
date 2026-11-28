@@ -863,6 +863,45 @@ export async function getNotificationsCount(): Promise<number> {
   return row.cnt;
 }
 
+export async function getNotificationsForParticipant(participantId: string): Promise<
+  Array<{
+    id: string;
+    channel: MessengerChannel;
+    title: string;
+    body: string;
+    createdAt: string;
+  }>
+> {
+  let rows: Array<{
+    id: string;
+    channel: string;
+    title: string;
+    body: string;
+    created_at: string;
+  }>;
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      'SELECT id, channel, title, body, created_at FROM notifications WHERE participant_id = $1 ORDER BY created_at DESC LIMIT 20',
+      [participantId],
+    );
+    rows = res.rows;
+  } else {
+    rows = getSqlite()
+      .prepare(
+        'SELECT id, channel, title, body, created_at FROM notifications WHERE participant_id = ? ORDER BY created_at DESC LIMIT 20',
+      )
+      .all(participantId) as typeof rows;
+  }
+
+  return rows.map((r) => ({
+    id: r.id,
+    channel: r.channel === 'max' ? 'max' : 'telegram',
+    title: r.title,
+    body: r.body,
+    createdAt: r.created_at,
+  }));
+}
+
 export function createPinCode(): string {
   return String(Math.floor(1000 + Math.random() * 9000));
 }

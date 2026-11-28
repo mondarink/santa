@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Bell,
@@ -9,6 +9,7 @@ import {
   HeartHandshake,
   KeyRound,
   Lock,
+  Mail,
   MapPin,
   MessageCircle,
   Plus,
@@ -99,8 +100,8 @@ export function PublicResidentSite({
     }
   };
 
-  const performLookup = async (targetNick: string, targetPin: string) => {
-    setLookupError(null);
+  const performLookup = async (targetNick: string, targetPin: string, silent = false) => {
+    if (!silent) setLookupError(null);
     setLookupBusy(true);
     try {
       const res = await fetch('/api/public/lookup', {
@@ -110,17 +111,46 @@ export function PublicResidentSite({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (silent) {
+          localStorage.removeItem('santa_neighbor_session');
+          return;
+        }
         throw new Error(data.error || 'Не получилось войти. Проверьте имя и 4 цифры PIN.');
       }
       setCabinet(data as NeighborLookupResponse);
       setLoginNick(targetNick);
       setLoginPin(targetPin);
       setIssueDone(false);
+      localStorage.setItem(
+        'santa_neighbor_session',
+        JSON.stringify({ nick: targetNick, pinCode: targetPin }),
+      );
     } catch (err) {
-      setLookupError(err instanceof Error ? err.message : 'Ошибка входа.');
+      if (!silent) {
+        setLookupError(err instanceof Error ? err.message : 'Ошибка входа.');
+      }
     } finally {
       setLookupBusy(false);
     }
+  };
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('santa_neighbor_session');
+      if (!saved) return;
+      const parsed = JSON.parse(saved) as { nick?: string; pinCode?: string };
+      if (parsed.nick && parsed.pinCode) {
+        setActiveMode('cabinet');
+        void performLookup(parsed.nick, parsed.pinCode, true);
+      }
+    } catch {
+      localStorage.removeItem('santa_neighbor_session');
+    }
+  }, []);
+
+  const handleLogoutCabinet = () => {
+    setCabinet(null);
+    localStorage.removeItem('santa_neighbor_session');
   };
 
   const handleRegister = async (e: React.FormEvent) => {
@@ -656,16 +686,24 @@ export function PublicResidentSite({
             ) : (
               <div className="space-y-5">
                 {cabinet && (
-                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-stone-100">
-                    <div className="text-sm font-bold text-[#221D1A]">
-                      {cabinet.participant.nick} · {getHouseName(cabinet.participant.building)},
-                      подъезд {cabinet.participant.entrance}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-stone-100">
+                    <div>
+                      <div className="text-sm sm:text-base font-bold text-[#221D1A]">
+                        {cabinet.participant.nick} · {getHouseName(cabinet.participant.building)},
+                        подъезд {cabinet.participant.entrance}
+                      </div>
+                      <div className="text-xs text-[#6B625B]">
+                        Ваш PIN для входа на сайт:{' '}
+                        <span className="font-mono font-bold text-[#221D1A]">
+                          {cabinet.participant.pinCode}
+                        </span>
+                      </div>
                     </div>
                     <button
-                      onClick={() => setCabinet(null)}
+                      onClick={handleLogoutCabinet}
                       className="text-xs font-semibold text-[#6B625B] hover:text-[#221D1A]"
                     >
-                      Выйти
+                      Сменить участника
                     </button>
                   </div>
                 )}
@@ -838,52 +876,162 @@ export function PublicResidentSite({
                     {cabinet.participant.isReserveSanta ? (
                       <div className="p-4 border border-stone-200 rounded-2xl text-sm text-[#5C534D]">
                         Вы записаны как <strong className="text-[#221D1A]">запасной Санта</strong>.
-                        Если 25–27 декабря кто-то останется без подарка, вам напишет организатор.
-                      </div>
-                    ) : !cabinet.recipient ? (
-                      <div className="p-4 border border-stone-200 rounded-2xl text-sm text-[#5C534D]">
-                        Жеребьёвка пройдёт <strong className="text-[#221D1A]">11 декабря</strong> —
-                        сразу после неё здесь и в боте появится ваш сосед и код бирки.
+                        Если 25–27 декабря кто-то останется без подарка, вам напишет организатор и
+                        сообщение появится здесь и в боте.
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div className="p-4 border border-[#D93B4E]/25 bg-[#D93B4E]/5 rounded-2xl space-y-1.5">
-                          <div className="text-xs font-bold text-[#D93B4E]">Кому вы дарите</div>
-                          <div className="text-base font-bold text-[#221D1A]">
-                            {cabinet.recipient.nick}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        {/* Box 1: Your OWN pickup code */}
+                        <div className="p-4 border border-stone-200 bg-[#FAF6F0] rounded-2xl flex flex-col justify-between space-y-3">
+                          <div>
+                            <div className="text-xs font-bold text-[#221D1A]">
+                              1. Ваш личный код (чтобы ЗАБРАТЬ подарок)
+                            </div>
+                            <p className="text-[11px] text-[#6B625B] mt-0.5">
+                              Его нужно назвать в ПВЗ ВБ 25–27 декабря, чтобы вам выдали подарок.
+                            </p>
                           </div>
-                          <div className="text-xs text-[#6B625B]">
-                            {getHouseName(cabinet.recipient.building)} · Подъезд{' '}
-                            {cabinet.recipient.entrance}
-                          </div>
-                          <div className="text-xs text-[#221D1A] pt-1">
-                            <strong>Любит:</strong> {cabinet.recipient.interests}
-                          </div>
-                          <div className="text-xs text-[#221D1A]">
-                            <strong>Пожелания:</strong> {cabinet.recipient.wishes}
-                          </div>
-                          <div className="pt-2 border-t border-[#D93B4E]/20 text-xs text-[#221D1A]">
-                            Подпишите пакет:{' '}
-                            <span className="font-mono font-bold">
-                              {cabinet.recipient.nick} · {cabinet.recipient.pickupCode}
+
+                          {cabinet.participant.pickupCode ? (
+                            <div className="p-3 bg-white border border-stone-200 rounded-xl flex items-center justify-between gap-2">
+                              <span className="text-2xl font-mono font-extrabold text-[#221D1A] tabular-nums">
+                                {cabinet.participant.pickupCode}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  copyValue(cabinet.participant.pickupCode || '', 'mycode')
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#221D1A] bg-[#FAF6F0] hover:bg-stone-200/70 rounded-lg"
+                              >
+                                {copiedKey === 'mycode' ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                                {copiedKey === 'mycode' ? 'Скопировано' : 'Копировать'}
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="p-3 bg-white/80 border-2 border-dashed border-stone-300 rounded-xl text-center">
+                              <div className="text-xl font-mono font-bold text-stone-400 tracking-wider tabular-nums">
+                                SNT-____
+                              </div>
+                              <div className="text-[11px] text-[#6B625B] mt-1">
+                                Пока пусто — код появится здесь <strong>11 декабря</strong> после
+                                жеребьёвки
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="text-[11px] text-[#6B625B] flex items-start gap-1.5">
+                            <MapPin className="w-3.5 h-3.5 text-[#CB11AB] shrink-0 mt-0.5" />
+                            <span>
+                              {cabinet.settings.pickupLocation} ({cabinet.settings.pickupHours})
                             </span>
                           </div>
                         </div>
 
-                        <div className="p-4 border border-stone-200 bg-[#FAF6F0] rounded-2xl space-y-1.5">
-                          <div className="text-xs font-semibold text-[#6B625B]">
-                            Ваш код для получения
+                        {/* Box 2: Who you gift to + code for the gift box */}
+                        <div className="p-4 border border-[#D93B4E]/25 bg-[#D93B4E]/5 rounded-2xl flex flex-col justify-between space-y-3">
+                          <div>
+                            <div className="text-xs font-bold text-[#D93B4E]">
+                              2. Кому вы ДАРИТЕ и код на коробку
+                            </div>
+                            <p className="text-[11px] text-[#6B625B] mt-0.5">
+                              Имя и этот код нужно написать на пакете и принести в ПВЗ ВБ 20–24 дек.
+                            </p>
                           </div>
-                          <div className="text-2xl font-mono font-extrabold text-[#221D1A] tabular-nums">
-                            {cabinet.participant.pickupCode}
-                          </div>
-                          <div className="text-xs text-[#6B625B] flex items-start gap-1.5">
-                            <MapPin className="w-3.5 h-3.5 text-[#CB11AB] shrink-0 mt-0.5" />
-                            <span>{cabinet.settings.pickupLocation}</span>
-                          </div>
+
+                          {cabinet.recipient ? (
+                            <div className="space-y-2">
+                              <div className="p-3 bg-white border border-[#D93B4E]/20 rounded-xl space-y-1">
+                                <div className="text-base font-bold text-[#221D1A]">
+                                  {cabinet.recipient.nick}
+                                </div>
+                                <div className="text-xs text-[#6B625B]">
+                                  {getHouseName(cabinet.recipient.building)} · Подъезд{' '}
+                                  {cabinet.recipient.entrance}
+                                </div>
+                                <div className="text-xs text-[#221D1A] pt-1">
+                                  <strong>Любит:</strong> {cabinet.recipient.interests}
+                                </div>
+                                <div className="text-xs text-[#221D1A]">
+                                  <strong>Пожелания:</strong> {cabinet.recipient.wishes}
+                                </div>
+                              </div>
+
+                              <div className="p-2.5 bg-white border border-[#D93B4E]/30 rounded-xl text-xs text-[#221D1A]">
+                                <div className="text-[11px] text-[#6B625B]">
+                                  Напишите крупно на коробке/пакете:
+                                </div>
+                                <div className="font-mono font-bold text-sm mt-0.5">
+                                  {cabinet.recipient.nick} · {cabinet.recipient.pickupCode}
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="p-3 bg-white/80 border-2 border-dashed border-[#D93B4E]/30 rounded-xl text-center space-y-1">
+                              <div className="text-xs font-bold text-stone-500">
+                                Имя соседа: ждём 11 декабря
+                              </div>
+                              <div className="text-xl font-mono font-bold text-stone-400 tracking-wider tabular-nums">
+                                SNT-____
+                              </div>
+                              <div className="text-[11px] text-[#6B625B]">
+                                Сразу после жеребьёвки сюда придёт анкета соседа, что он любит и код
+                                для коробки
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
+
+                    {/* Web Fallback Client Inbox */}
+                    <div className="border border-stone-200 rounded-2xl p-4 space-y-2.5 bg-[#FAF6F0]/40">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#221D1A]">
+                          <Mail className="w-4 h-4 text-[#D93B4E]" />
+                          Сообщения от Санты (дублируются прямо сюда)
+                        </div>
+                        <span className="text-[11px] text-[#6B625B]">
+                          Если в ТГ/MAX не дошло — всё тут
+                        </span>
+                      </div>
+
+                      {cabinet.notifications.length === 0 ? (
+                        <div className="p-3 bg-white border border-stone-200/80 rounded-xl text-xs text-[#6B625B]">
+                          Пока сообщений нет. Когда пройдёт жеребьёвка 11 декабря или откроется
+                          выдача подарков 25 декабря, уведомление придёт и в мессенджер, и в это
+                          окошко.
+                        </div>
+                      ) : (
+                        <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                          {cabinet.notifications.map((n) => (
+                            <div
+                              key={n.id}
+                              className="p-3 bg-white border border-stone-200/80 rounded-xl space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-[#221D1A]">{n.title}</span>
+                                <span className="text-[10px] text-[#6B625B] tabular-nums shrink-0">
+                                  {new Date(n.createdAt).toLocaleString('ru-RU', {
+                                    day: '2-digit',
+                                    month: '2-digit',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                              </div>
+                              <p className="text-xs text-[#5C534D] whitespace-pre-line leading-relaxed">
+                                {n.body}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
 
                     {/* Issue Button */}
                     {!cabinet.participant.isReserveSanta && (

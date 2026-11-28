@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import https from 'node:https';
+import tls from 'node:tls';
 import {
   createNotificationRecord,
   getAllParticipants,
@@ -27,6 +30,84 @@ let detectedMaxUsername: string | null = MAX_BOT_USERNAME;
 
 export function getEffectiveMaxBotUsername(): string | null {
   return detectedMaxUsername || MAX_BOT_USERNAME;
+}
+
+function buildMaxHttpsAgent(): https.Agent {
+  const certs: string[] = [...tls.rootCertificates];
+  const systemCaPaths = [
+    '/etc/ssl/certs/ca-certificates.crt',
+    '/etc/pki/tls/certs/ca-bundle.crt',
+  ];
+  for (const p of systemCaPaths) {
+    try {
+      if (fs.existsSync(p)) {
+        certs.push(fs.readFileSync(p, 'utf8'));
+      }
+    } catch {
+      // Ignore unreadable CA file
+    }
+  }
+  return new https.Agent({
+    ca: certs,
+    keepAlive: true,
+  });
+}
+
+const maxHttpsAgent = buildMaxHttpsAgent();
+
+async function maxApiRequest(
+  baseUrl: string,
+  pathAndQuery: string,
+  method: 'GET' | 'POST' = 'GET',
+  body?: unknown,
+  timeoutSec = 15,
+): Promise<{ ok: boolean; status: number; text: string }> {
+  const fullUrl = new URL(`${baseUrl}/${pathAndQuery.replace(/^\/+/, '')}`);
+  const payloadStr = body !== undefined ? JSON.stringify(body) : undefined;
+
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      fullUrl,
+      {
+        method,
+        agent: maxHttpsAgent,
+        headers: {
+          Authorization: MAX_BOT_TOKEN,
+          ...(payloadStr !== undefined
+            ? {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(payloadStr),
+              }
+            : {}),
+        },
+        timeout: timeoutSec * 1000,
+      },
+      (res) => {
+        let raw = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          raw += chunk;
+        });
+        res.on('end', () => {
+          const status = res.statusCode ?? 0;
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            text: raw,
+          });
+        });
+      },
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error(`MAX API timeout after ${timeoutSec}s`));
+    });
+    req.on('error', reject);
+    if (payloadStr !== undefined) {
+      req.write(payloadStr);
+    }
+    req.end();
+  });
 }
 
 interface TgResponse {
@@ -186,21 +267,15 @@ export async function sendMaxText(
       payload.attachments = MAX_INLINE_ATTACHMENTS;
     }
 
-    const res = await fetch(
-      `${activeMaxApiBase}/messages?${paramName}=${encodeURIComponent(rawId)}`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: MAX_BOT_TOKEN,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(15000),
-      },
+    const res = await maxApiRequest(
+      activeMaxApiBase,
+      `messages?${paramName}=${encodeURIComponent(rawId)}`,
+      'POST',
+      payload,
+      15,
     );
     if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
-      console.error(`[MAX Bot] sendMessage HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+      console.error(`[MAX Bot] sendMessage HTTP ${res.status}: ${res.text.slice(0, 200)}`);
     }
     return res.ok;
   } catch (err) {
@@ -212,15 +287,13 @@ export async function sendMaxText(
 async function answerMaxCallback(callbackId: string): Promise<void> {
   if (!isMaxEnabled()) return;
   try {
-    await fetch(`${activeMaxApiBase}/answers?callback_id=${encodeURIComponent(callbackId)}`, {
-      method: 'POST',
-      headers: {
-        Authorization: MAX_BOT_TOKEN,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({}),
-      signal: AbortSignal.timeout(10000),
-    });
+    await maxApiRequest(
+      activeMaxApiBase,
+      `answers?callback_id=${encodeURIComponent(callbackId)}`,
+      'POST',
+      {},
+      10,
+    );
   } catch {
     // Ignore
   }
@@ -628,12 +701,9 @@ export function startMaxPolling(): void {
 
     for (const base of candidates) {
       try {
-        const res = await fetch(`${base}/me`, {
-          headers: { Authorization: MAX_BOT_TOKEN },
-          signal: AbortSignal.timeout(10000),
-        });
+        const res = await maxApiRequest(base, 'me', 'GET', undefined, 10);
         if (res.ok) {
-          const meData = (await res.json()) as { username?: string; name?: string };
+          const meData = JSON.parse(res.text) as { username?: string; name?: string };
           activeMaxApiBase = base;
           if (!detectedMaxUsername && meData.username) {
             detectedMaxUsername = meData.username.replace(/^@/, '');
@@ -643,8 +713,7 @@ export function startMaxPolling(): void {
           );
           return;
         }
-        const errBody = await res.text().catch(() => '');
-        console.error(`[MAX Bot] /me on ${base} HTTP ${res.status}: ${errBody.slice(0, 160)}`);
+        console.error(`[MAX Bot] /me on ${base} HTTP ${res.status}: ${res.text.slice(0, 160)}`);
       } catch (err) {
         console.error(`[MAX Bot] /me on ${base} error:`, err);
       }
@@ -654,13 +723,16 @@ export function startMaxPolling(): void {
   const poll = async () => {
     try {
       const markerParam = maxMarker !== null ? `&marker=${maxMarker}` : '';
-      const res = await fetch(`${activeMaxApiBase}/updates?timeout=25${markerParam}`, {
-        headers: { Authorization: MAX_BOT_TOKEN },
-        signal: AbortSignal.timeout(35000),
-      });
+      const res = await maxApiRequest(
+        activeMaxApiBase,
+        `updates?timeout=25${markerParam}`,
+        'GET',
+        undefined,
+        35,
+      );
 
       if (res.ok) {
-        const data = (await res.json()) as {
+        const data = JSON.parse(res.text) as {
           marker?: number | null;
           updates?: Array<{
             update_type: string;
@@ -789,8 +861,7 @@ export function startMaxPolling(): void {
           }
         }
       } else {
-        const errBody = await res.text().catch(() => '');
-        console.error(`[MAX Bot] updates HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+        console.error(`[MAX Bot] updates HTTP ${res.status}: ${res.text.slice(0, 200)}`);
       }
     } catch (err) {
       console.error('[MAX Bot] Poll error:', err);

@@ -21,6 +21,7 @@ import {
   getAllParticipants,
   getBroadcasts,
   getNotificationsCount,
+  getNotificationsForParticipant,
   getParticipantRowById,
   getParticipantRowByNick,
   getSettings,
@@ -264,6 +265,7 @@ async function startServer() {
     const recRow = row.assigned_recipient_id
       ? await getParticipantRowById(row.assigned_recipient_id)
       : undefined;
+    const notifications = await getNotificationsForParticipant(row.id);
 
     const payload: NeighborLookupResponse = {
       participant: {
@@ -293,6 +295,7 @@ async function startServer() {
             pickupCode: recRow.pickup_code,
           }
         : null,
+      notifications,
       settings: {
         pickupLocation: settings.pickupLocation,
         pickupHours: settings.pickupHours,
