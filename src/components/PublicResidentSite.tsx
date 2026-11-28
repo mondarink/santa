@@ -343,8 +343,8 @@ export function PublicResidentSite({
 
               <p className="text-base sm:text-lg text-[#5C534D] leading-relaxed max-w-xl">
                 Дарим друг другу маленькие тёплые подарки до{' '}
-                <strong className="text-[#221D1A]">500 ₽</strong> среди соседей с Подзолкова
-                3а–5в. Заносим и забираем по-соседски — в нашем{' '}
+                <strong className="text-[#221D1A]">500 ₽</strong> среди соседей микрорайона
+                Светлого. Заносим и забираем по-соседски — в нашем{' '}
                 <strong className="text-[#CB11AB]">ПВЗ Wildberries</strong>.
               </p>
 
@@ -1200,7 +1200,7 @@ export function PublicResidentSite({
         <div className="max-w-5xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#6B625B]">
           <div className="flex items-center gap-2">
             <HeartHandshake className="w-4 h-4 text-[#D93B4E]" />
-            <span className="font-bold text-[#221D1A]">Тайный Санта на Подзолкова</span>
+            <span className="font-bold text-[#221D1A]">Тайный Санта · микрорайон Светлый</span>
             <span>·</span>
             <span>Организатор @mondarink · ПВЗ ВБ</span>
           </div>

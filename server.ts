@@ -56,6 +56,12 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD?.trim() || 'mandarin2026';
 const USING_DEFAULT_PASSWORD = !process.env.ADMIN_PASSWORD?.trim();
 const activeAdminTokens = new Set<string>();
 
+function safePasswordEquals(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
 function normalizeNick(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ');
 }
@@ -389,9 +395,26 @@ async function startServer() {
   // ---- ADMIN AUTH ENDPOINTS ----
 
   app.post('/api/admin/login', async (req, res) => {
-    const { password } = req.body ?? {};
-    if (String(password ?? '') !== ADMIN_PASSWORD) {
-      res.status(401).json({ error: 'Неверный пароль администратора.' });
+    const submitted = String(req.body?.password ?? '').trim();
+    if (!submitted) {
+      res.status(401).json({ error: 'Введите пароль администратора.' });
+      return;
+    }
+
+    let authorized = safePasswordEquals(submitted, ADMIN_PASSWORD);
+    if (!authorized && submitted.length >= 6) {
+      const settings = await getSettings();
+      authorized = settings.helpers.some(
+        (h) =>
+          Boolean(h.canAccessAdmin) &&
+          typeof h.adminCode === 'string' &&
+          h.adminCode.trim().length >= 6 &&
+          safePasswordEquals(submitted, h.adminCode.trim()),
+      );
+    }
+
+    if (!authorized) {
+      res.status(401).json({ error: 'Неверный пароль организатора или соорганизатора.' });
       return;
     }
     const token = crypto.randomBytes(24).toString('hex');
@@ -623,6 +646,35 @@ async function startServer() {
   app.patch('/api/admin/settings', requireAdmin, async (req, res) => {
     const current = await getSettings();
     const patch = req.body ?? {};
+
+    let nextHelpers = current.helpers;
+    if (Array.isArray(patch.helpers)) {
+      const sanitized: typeof current.helpers = [];
+      for (const item of patch.helpers) {
+        if (!item || typeof item !== 'object') continue;
+        const nick = String(item.nick ?? '').trim().slice(0, 80);
+        if (!nick) continue;
+        const canAccessAdmin = Boolean(item.canAccessAdmin);
+        const adminCode =
+          typeof item.adminCode === 'string' ? item.adminCode.trim().slice(0, 64) : '';
+        if (canAccessAdmin && adminCode.length < 6) {
+          res.status(400).json({
+            error: `Код доступа в админку для ${nick} должен быть не короче 6 символов.`,
+          });
+          return;
+        }
+        sanitized.push({
+          id: String(item.id ?? `h-${Date.now()}`).slice(0, 60),
+          nick,
+          building: Math.min(YARD_HOUSES.length, Math.max(1, Number(item.building) || 1)),
+          role: String(item.role ?? 'Помощник').trim().slice(0, 80) || 'Помощник',
+          canAccessAdmin,
+          adminCode: canAccessAdmin ? adminCode : null,
+        });
+      }
+      nextHelpers = sanitized;
+    }
+
     const updated = {
       ...current,
       pickupLocation:
@@ -638,7 +690,7 @@ async function startServer() {
           ? patch.registrationOpen
           : current.registrationOpen,
       checklist: Array.isArray(patch.checklist) ? patch.checklist : current.checklist,
-      helpers: Array.isArray(patch.helpers) ? patch.helpers : current.helpers,
+      helpers: nextHelpers,
     };
     await saveSettings(updated);
     res.json(await buildAdminState());

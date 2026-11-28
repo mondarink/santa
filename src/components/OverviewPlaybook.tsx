@@ -3,8 +3,10 @@ import {
   Check,
   Copy,
   Gift,
+  KeyRound,
   MapPin,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Trash2,
   Users,
@@ -21,6 +23,15 @@ interface OverviewPlaybookProps {
   onNavigate: (tab: 'participants' | 'pairing' | 'pickup' | 'bot' | 'neighbor') => void;
 }
 
+function generateAccessCode(): string {
+  const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+  let suffix = '';
+  for (let i = 0; i < 6; i += 1) {
+    suffix += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `org-${suffix}`;
+}
+
 export function OverviewPlaybook({
   settings,
   participants,
@@ -28,13 +39,17 @@ export function OverviewPlaybook({
   onNavigate,
 }: OverviewPlaybookProps) {
   const [copiedKey, setCopiedKey] = useState<'announce' | 'reminder' | null>(null);
+  const [copiedHelperId, setCopiedHelperId] = useState<string | null>(null);
   const [messageTab, setMessageTab] = useState<'announce' | 'reminder'>('announce');
   const [editingLocation, setEditingLocation] = useState(false);
   const [locationDraft, setLocationDraft] = useState(settings.pickupLocation);
   const [hoursDraft, setHoursDraft] = useState(settings.pickupHours);
   const [newHelperNick, setNewHelperNick] = useState('');
   const [newHelperBuilding, setNewHelperBuilding] = useState(1);
-  const [newHelperRole, setNewHelperRole] = useState('Дежурный / резерв');
+  const [newHelperRole, setNewHelperRole] = useState('Соорганизатор');
+  const [newHelperCanAdmin, setNewHelperCanAdmin] = useState(false);
+  const [newHelperAdminCode, setNewHelperAdminCode] = useState(() => generateAccessCode());
+  const [helperError, setHelperError] = useState<string | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
 
   const mainParticipants = participants.filter((p) => !p.isReserveSanta);
@@ -49,6 +64,16 @@ export function OverviewPlaybook({
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(null), 2000);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleCopyHelperCode = async (helperId: string, code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedHelperId(helperId);
+      setTimeout(() => setCopiedHelperId(null), 2000);
     } catch {
       // Ignore
     }
@@ -71,20 +96,57 @@ export function OverviewPlaybook({
 
   const handleAddHelper = async (e: React.FormEvent) => {
     e.preventDefault();
+    setHelperError(null);
     const clean = newHelperNick.trim();
     if (!clean) return;
-    const formatted = clean.startsWith('@') ? clean : `@${clean}`;
+    const codeTrimmed = newHelperAdminCode.trim();
+    if (newHelperCanAdmin && codeTrimmed.length < 6) {
+      setHelperError('Личный код доступа в админку должен быть не короче 6 символов.');
+      return;
+    }
+
     const nextHelper: HelperMember = {
       id: `h-${Date.now()}`,
-      nick: formatted,
+      nick: clean,
       building: newHelperBuilding,
       role: newHelperRole.trim() || 'Помощник',
+      canAccessAdmin: newHelperCanAdmin,
+      adminCode: newHelperCanAdmin ? codeTrimmed : null,
     };
-    await onUpdateSettings({ helpers: [...settings.helpers, nextHelper] });
-    setNewHelperNick('');
+    try {
+      await onUpdateSettings({ helpers: [...settings.helpers, nextHelper] });
+      setNewHelperNick('');
+      setNewHelperCanAdmin(false);
+      setNewHelperAdminCode(generateAccessCode());
+    } catch (err) {
+      setHelperError(err instanceof Error ? err.message : 'Не удалось добавить помощника.');
+    }
+  };
+
+  const handleToggleHelperAdminAccess = async (helper: HelperMember) => {
+    setHelperError(null);
+    const enable = !helper.canAccessAdmin;
+    const nextCode =
+      enable && helper.adminCode && helper.adminCode.trim().length >= 6
+        ? helper.adminCode.trim()
+        : enable
+          ? generateAccessCode()
+          : null;
+    try {
+      await onUpdateSettings({
+        helpers: settings.helpers.map((h) =>
+          h.id === helper.id
+            ? { ...h, canAccessAdmin: enable, adminCode: nextCode }
+            : h,
+        ),
+      });
+    } catch (err) {
+      setHelperError(err instanceof Error ? err.message : 'Не удалось обновить доступ.');
+    }
   };
 
   const handleRemoveHelper = async (id: string) => {
+    setHelperError(null);
     await onUpdateSettings({
       helpers: settings.helpers.filter((h) => h.id !== id),
     });
@@ -453,41 +515,108 @@ export function OverviewPlaybook({
 
           {/* Helpers Team */}
           <section className="bg-white border border-slate-200 rounded-xl p-5">
-            <div className="flex items-center gap-2 mb-3">
+            <div className="flex items-center gap-2 mb-2">
               <Users className="w-4 h-4 text-orange-600" />
               <h2 className="text-base font-bold text-slate-900">Команда и помощники</h2>
             </div>
-            <p className="text-xs text-slate-500 mb-3">
-              Друг из ПВЗ ВБ и 2–3 резервных Санты для подстраховки
+            <p className="text-xs text-slate-500 mb-3 leading-relaxed">
+              Список команды двора. Чтобы девушка-соорганизатор могла заходить сюда в{' '}
+              <span className="font-mono">/#admin</span>, включите ей{' '}
+              <strong className="text-slate-700">«Доступ в админку»</strong> и передайте её личный
+              код входа.
             </p>
+
+            {helperError && (
+              <div className="mb-3 p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+                {helperError}
+              </div>
+            )}
 
             <div className="divide-y divide-slate-100">
               {settings.helpers.map((h) => (
-                <div key={h.id} className="py-2.5 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-slate-900 truncate">{h.nick}</div>
-                    <div className="text-xs text-slate-500">
-                      {getHouseName(h.building)} · {h.role}
+                <div key={h.id} className="py-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-slate-900 truncate">
+                          {h.nick}
+                        </span>
+                        {h.canAccessAdmin && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
+                            Вход в админку
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {getHouseName(h.building)} · {h.role}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleHelperAdminAccess(h)}
+                        title={
+                          h.canAccessAdmin
+                            ? 'Закрыть доступ в админку'
+                            : 'Выдать личный код входа в админку'
+                        }
+                        className={`px-2 py-1 text-[11px] font-semibold rounded border transition-colors ${
+                          h.canAccessAdmin
+                            ? 'text-slate-600 bg-slate-50 hover:bg-slate-100 border-slate-200'
+                            : 'text-orange-700 bg-orange-50 hover:bg-orange-100 border-orange-200'
+                        }`}
+                      >
+                        {h.canAccessAdmin ? 'Закрыть вход' : 'Дать вход'}
+                      </button>
+                      {settings.helpers.length > 1 && (
+                        <button
+                          onClick={() => handleRemoveHelper(h.id)}
+                          aria-label={`Удалить помощника ${h.nick}`}
+                          className="p-1.5 text-slate-400 hover:text-red-600 rounded transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
-                  {settings.helpers.length > 1 && (
-                    <button
-                      onClick={() => handleRemoveHelper(h.id)}
-                      aria-label={`Удалить помощника ${h.nick}`}
-                      className="p-1.5 text-slate-400 hover:text-red-600 rounded transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+
+                  {h.canAccessAdmin && h.adminCode && (
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-emerald-50/60 border border-emerald-200/80 rounded-lg text-xs">
+                      <span className="inline-flex items-center gap-1.5 text-emerald-900 min-w-0">
+                        <KeyRound className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>Код входа в /#admin:</span>
+                        <span className="font-mono font-bold select-all truncate">
+                          {h.adminCode}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyHelperCode(h.id, h.adminCode!)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800 hover:text-emerald-950 shrink-0"
+                      >
+                        {copiedHelperId === h.id ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            Скопировано
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            Копировать
+                          </>
+                        )}
+                      </button>
+                    </div>
                   )}
                 </div>
               ))}
             </div>
 
-            <form onSubmit={handleAddHelper} className="mt-4 pt-3 border-t border-slate-100 space-y-2">
+            <form onSubmit={handleAddHelper} className="mt-4 pt-3 border-t border-slate-100 space-y-2.5">
               <div className="grid grid-cols-3 gap-2">
                 <input
                   type="text"
-                  placeholder="@ник"
+                  placeholder="Имя или @ник"
                   value={newHelperNick}
                   onChange={(e) => setNewHelperNick(e.target.value)}
                   className="col-span-2 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
@@ -507,7 +636,7 @@ export function OverviewPlaybook({
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="Роль (ПВЗ ВБ / резерв)"
+                  placeholder="Роль (Соорганизатор / ПВЗ / резерв)"
                   value={newHelperRole}
                   onChange={(e) => setNewHelperRole(e.target.value)}
                   className="flex-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
@@ -520,6 +649,36 @@ export function OverviewPlaybook({
                   Добавить
                 </button>
               </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={newHelperCanAdmin}
+                  onChange={(e) => setNewHelperCanAdmin(e.target.checked)}
+                  className="rounded border-slate-300 text-orange-600 focus:ring-orange-500"
+                />
+                <span>Дать вход в админку (/#admin)</span>
+              </label>
+
+              {newHelperCanAdmin && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={newHelperAdminCode}
+                    onChange={(e) => setNewHelperAdminCode(e.target.value)}
+                    placeholder="Пароль для входа (мин. 6 симв.)"
+                    className="flex-1 px-2.5 py-1.5 text-xs font-mono border border-emerald-300 bg-emerald-50/40 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setNewHelperAdminCode(generateAccessCode())}
+                    title="Сгенерировать новый код"
+                    className="p-1.5 text-slate-500 hover:text-slate-900 border border-slate-200 rounded-lg bg-white"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </form>
           </section>
 

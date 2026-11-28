@@ -257,10 +257,12 @@ export default function App() {
       headers: adminHeaders,
       body: JSON.stringify(patch),
     });
-    if (res.ok) {
-      setAdminState((await res.json()) as AdminStateResponse);
-      await fetchPublicStats();
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Не удалось сохранить настройки.');
     }
+    setAdminState(data as AdminStateResponse);
+    await fetchPublicStats();
   };
 
   const handleSendBroadcast = async (payload: {
@@ -344,7 +346,7 @@ export default function App() {
             </div>
             <h1 className="text-xl font-bold text-slate-900">Вход в админку Тайного Санты</h1>
             <p className="text-xs text-slate-500">
-              Закрытый раздел для @mondarink и помощников: участники, жеребьёвка, ПВЗ ВБ и рассылки.
+              Закрытый раздел для @mondarink и соорганизаторов: участники, жеребьёвка, ПВЗ ВБ и рассылки.
             </p>
           </div>
 
@@ -357,14 +359,14 @@ export default function App() {
           <form onSubmit={handleAdminLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Пароль администратора
+                Пароль организатора или личный код соорганизатора
               </label>
               <input
                 type="password"
                 required
                 value={loginPassword}
                 onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="Введите пароль из ADMIN_PASSWORD"
+                placeholder="Введите пароль организатора"
                 className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500"
               />
             </div>

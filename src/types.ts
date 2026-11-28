@@ -29,6 +29,8 @@ export interface HelperMember {
   nick: string;
   building: number;
   role: string;
+  canAccessAdmin?: boolean;
+  adminCode?: string | null;
 }
 
 export interface ChecklistItem {
