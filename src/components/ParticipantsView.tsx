@@ -7,6 +7,7 @@ import {
   Search,
   Trash2,
   UserCheck,
+  UserX,
 } from 'lucide-react';
 import type { GiftStatus, Participant } from '../types';
 import { getHouseName, YARD_HOUSES } from '../lib/houses';
@@ -16,6 +17,7 @@ interface ParticipantsViewProps {
   adminToken: string;
   onOpenNewModal: () => void;
   onDeleteParticipant: (id: string) => Promise<void>;
+  onToggleExcluded: (id: string, excluded: boolean) => Promise<void>;
   onSeedDemo: () => Promise<void>;
   onWipeAll: (keepRegistrationOpen?: boolean) => Promise<void>;
 }
@@ -47,12 +49,15 @@ export function ParticipantsView({
   adminToken,
   onOpenNewModal,
   onDeleteParticipant,
+  onToggleExcluded,
   onSeedDemo,
   onWipeAll,
 }: ParticipantsViewProps) {
   const [search, setSearch] = useState('');
   const [buildingFilter, setBuildingFilter] = useState<number | 'all'>('all');
-  const [roleFilter, setRoleFilter] = useState<'all' | 'main' | 'reserve' | 'unlinked'>('all');
+  const [roleFilter, setRoleFilter] = useState<
+    'all' | 'main' | 'reserve' | 'unlinked' | 'not_ordered' | 'excluded'
+  >('all');
   const [confirmWipeMode, setConfirmWipeMode] = useState<'open' | 'close' | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -61,13 +66,26 @@ export function ParticipantsView({
     [participants],
   );
 
+  const hasUnorderedOutgoing = (p: Participant): boolean => {
+    if (p.isReserveSanta || p.isExcluded || !p.assignedRecipientId) return false;
+    const target = byId.get(p.assignedRecipientId);
+    return Boolean(
+      target &&
+        !target.coveredByReserveId &&
+        (target.giftStatus === 'pending' ||
+          (target.giftStatus === 'issue' && !target.orderMarketplace)),
+    );
+  };
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return participants.filter((p) => {
       if (buildingFilter !== 'all' && p.building !== buildingFilter) return false;
-      if (roleFilter === 'main' && p.isReserveSanta) return false;
+      if (roleFilter === 'main' && (p.isReserveSanta || p.isExcluded)) return false;
       if (roleFilter === 'reserve' && !p.isReserveSanta) return false;
       if (roleFilter === 'unlinked' && (p.telegramConnected || p.maxConnected)) return false;
+      if (roleFilter === 'not_ordered' && !hasUnorderedOutgoing(p)) return false;
+      if (roleFilter === 'excluded' && !p.isExcluded) return false;
       if (!q) return true;
       return (
         p.nick.toLowerCase().includes(q) ||
@@ -78,7 +96,7 @@ export function ParticipantsView({
         (p.pickupCodeText ?? '').toLowerCase().includes(q)
       );
     });
-  }, [participants, search, buildingFilter, roleFilter]);
+  }, [participants, search, buildingFilter, roleFilter, byId]);
 
   const handleExportCsv = async () => {
     const res = await fetch('/api/admin/export/csv', {
@@ -177,11 +195,13 @@ export function ParticipantsView({
             ))}
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
             {(
               [
                 ['all', 'Все'],
-                ['main', 'Основной круг'],
+                ['main', 'Активные'],
+                ['not_ordered', 'Не заказали'],
+                ['excluded', 'Исключённые'],
                 ['reserve', 'Резерв'],
                 ['unlinked', 'Без бота'],
               ] as const
@@ -248,14 +268,25 @@ export function ParticipantsView({
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filtered.map((p) => {
+                  const linked = p.telegramConnected || p.maxConnected;
                   const recipient = p.assignedRecipientId
                     ? byId.get(p.assignedRecipientId)
                     : undefined;
-                  const linked = p.telegramConnected || p.maxConnected;
+                  const missingOutgoingOrder = hasUnorderedOutgoing(p);
                   return (
-                    <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
+                    <tr
+                      key={p.id}
+                      className={`hover:bg-slate-50/70 transition-colors ${
+                        p.isExcluded ? 'bg-red-50/40' : ''
+                      }`}
+                    >
                       <td className="py-3 px-4 align-top">
-                        <div className="font-semibold text-slate-900">{p.nick}</div>
+                        <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                          <span>{p.nick}</span>
+                          {p.isExcluded && (
+                            <span className="text-[11px] font-bold text-red-700">· Исключён</span>
+                          )}
+                        </div>
                         <div className="text-xs text-slate-500 tabular-nums mt-0.5">
                           {getHouseName(p.building)} · Подъезд {p.entrance}
                           {p.isReserveSanta && (
@@ -298,18 +329,24 @@ export function ParticipantsView({
                             )}
                           </div>
                         ) : (
-                          <span className="text-slate-400">Ещё не заказан</span>
+                          <span className="text-slate-400">Ещё не заказан (входящий)</span>
                         )}
                       </td>
                       <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">
                         {recipient ? (
                           <div>
                             <div className="font-medium text-slate-900">{recipient.nick}</div>
-                            <div className="text-slate-500 tabular-nums">
+                            <div
+                              className={`tabular-nums ${
+                                missingOutgoingOrder
+                                  ? 'text-red-700 font-semibold'
+                                  : 'text-slate-500'
+                              }`}
+                            >
                               {getHouseName(recipient.building)} ·{' '}
                               {recipient.orderMarketplace
                                 ? `${recipient.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'}`
-                                : 'не заказан'}
+                                : 'не заказал!'}
                             </div>
                           </div>
                         ) : (
@@ -319,7 +356,9 @@ export function ParticipantsView({
                         )}
                       </td>
                       <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
-                        {p.isReserveSanta ? (
+                        {p.isExcluded ? (
+                          <span className="text-red-700 font-semibold">Исключён из игры</span>
+                        ) : p.isReserveSanta ? (
                           <span className="text-slate-500">Готов к подстраховке</span>
                         ) : (
                           <span className={STATUS_TEXT_CLASS[p.giftStatus]}>
@@ -328,13 +367,34 @@ export function ParticipantsView({
                         )}
                       </td>
                       <td className="py-3 px-4 align-top text-right whitespace-nowrap">
-                        <button
-                          onClick={() => onDeleteParticipant(p.id)}
-                          aria-label={`Удалить анкету ${p.nick}`}
-                          className="p-1.5 text-slate-400 hover:text-red-600 rounded transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          {!p.isReserveSanta && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleExcluded(p.id, !p.isExcluded)}
+                              title={
+                                p.isExcluded
+                                  ? 'Вернуть участника в игру'
+                                  : 'Исключить из игры (если не купил подарок)'
+                              }
+                              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded transition-colors ${
+                                p.isExcluded
+                                  ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+                                  : 'text-red-700 hover:bg-red-50'
+                              }`}
+                            >
+                              <UserX className="w-3.5 h-3.5" />
+                              {p.isExcluded ? 'Вернуть' : 'Исключить'}
+                            </button>
+                          )}
+                          <button
+                            onClick={() => onDeleteParticipant(p.id)}
+                            aria-label={`Удалить анкету ${p.nick}`}
+                            className="p-1.5 text-slate-400 hover:text-red-600 rounded transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

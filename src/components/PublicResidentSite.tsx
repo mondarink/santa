@@ -37,11 +37,13 @@ import type {
   PublicStatsResponse,
 } from '../types';
 import {
-  ALLOWED_PVZ_ADDRESSES,
+  AUTO_EXCLUDE_DEADLINE_LABEL,
+  getAllowedPvzAddresses,
   getHouseName,
   getKrasnoyarskTodayIso,
   getMaxEntrances,
   getPickupDayOptions,
+  ORDER_DEADLINE_LABEL,
   YARD_HOUSES,
 } from '../lib/houses';
 import giftPackageImg from '../assets/images/gift_mandarin_package_1795869015081.jpg';
@@ -80,11 +82,11 @@ const OVERVIEW_STEPS = [
   },
   {
     num: '03',
-    when: '12–24 декабря',
+    when: '12–21 декабря',
     title: 'Заказ WB / Ozon',
-    short: 'Быстрая доставка по РФ в ПВЗ 3в, 5а, 5б или 3и.',
+    short: 'WB: 3в, 5а, 3и · Ozon: 3в, 5б, 5а, 3и (заказ до 21 дек).',
     detail:
-      'Выберите товар до 500 ₽ с быстрой доставкой по России (до 27 декабря) и оформите на один из 4 соседних ПВЗ, где у вас нет личных покупок: ул. Подзолкова 3в, 5а, 5б или 3и.',
+      'Выберите товар до 500 ₽ с быстрой доставкой по РФ до 21 декабря (чтобы приехал до 27 дек) на ПВЗ без ваших личных покупок и нажмите «Я заказал подарок». WB: 3в, 5а, 3и. Ozon: 3в, 5б, 5а, 3и.',
     ctaLabel: 'Правила заказа',
     targetMode: null,
     icon: ShoppingBag,
@@ -113,15 +115,15 @@ const FAQ_ITEMS = [
   },
   {
     q: 'Как правильно заказать подарок на WB или Ozon?',
-    a: '1. Выбирайте только один из 4 ПВЗ, где у вас НЕТ ваших личных заказов: ул. Подзолкова 3в, 5а, 5б или 3и (чтобы сотрудник случайно не выдал ваши покупки вместе с подарком). 2. Выбирайте быструю доставку по России (1–5 дней, чтобы заказ точно приехал до 27 декабря). Товары из-за рубежа с долгой доставкой заказывать нельзя!',
+    a: '1. Выбирайте только ПВЗ, где у вас НЕТ ваших личных заказов: для Wildberries — Подзолкова 3в, 5а, 3и; для Ozon — Подзолкова 3в, 5б, 5а, 3и (чтобы сотрудник случайно не выдал ваши покупки вместе с подарком). 2. Выбирайте быструю доставку по России и оформите заказ до 21 декабря (чтобы точно приехал до 27 декабря). Товары из-за рубежа с долгой доставкой заказывать нельзя!',
+  },
+  {
+    q: 'Что будет, если кто-то не купит подарок или забудет нажать кнопку?',
+    a: `Работает автоматическая взаимная защита: 1) пока вы не закажете подарок соседу и не нажмёте «Я заказал подарок», получение вашего собственного подарка закрыто; 2) в крайний срок — ${AUTO_EXCLUDE_DEADLINE_LABEL} — система автоматически исключает всех не заказавших из круга, останавливает их дарителей и переносит уже заказанные входящие подарки напрямую тем, кому эти «молчуны» должны были дарить.`,
   },
   {
     q: 'Нужно ли нести подарок куда-то лично или подписывать пакет?',
     a: 'Нет! Ничего никуда заносить и подписывать не нужно. Вы просто оформляете заказ на WB или Ozon, а в день, когда сосед пойдёт в ПВЗ, отправляете ему цифровой код или скриншот QR-кода прямо через бота или этот сайт.',
-  },
-  {
-    q: 'А вдруг мой Санта забудет про подарок или код не сработает?',
-    a: 'Никто не останется без подарка: если код обновился, есть кнопка «Код не подошёл — нужен новый», а если что-то пойдёт не так, откройте форму «Нужна помощь» — организатор @mondarink подключит запасного Санту.',
   },
 ];
 
@@ -483,6 +485,15 @@ export function PublicResidentSite({
   );
 
   const rec = cabinet?.recipient ?? null;
+  const isExcluded = Boolean(cabinet?.participant.isExcluded);
+  const hasUnorderedOutgoing = Boolean(
+    cabinet &&
+      isPaired &&
+      !cabinet.participant.isReserveSanta &&
+      rec &&
+      !isExcluded &&
+      (rec.giftStatus === 'pending' || (rec.giftStatus === 'issue' && !rec.orderMarketplace)),
+  );
   const isSendCodeDayReached =
     !rec?.pickupTargetDate || rec.pickupTargetDate <= todayKrasnoyarskIso;
 
@@ -513,7 +524,7 @@ export function PublicResidentSite({
   const step5Visible = !cabinet?.participant.isReserveSanta;
   const myStatus = cabinet?.participant.giftStatus ?? 'pending';
   const step5Phase: StepPhase =
-    !cabinet || !isAnyMessengerLinked || !isPaired
+    !cabinet || !isAnyMessengerLinked || !isPaired || isExcluded || hasUnorderedOutgoing
       ? 'future'
       : myStatus === 'picked_up'
         ? 'completed'
@@ -993,6 +1004,19 @@ export function PublicResidentSite({
                       )}
                     </AnimatePresence>
 
+                    {isExcluded && (
+                      <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-900 space-y-1">
+                        <div className="font-bold">
+                          Участие в игре аннулировано организатором
+                        </div>
+                        <p className="leading-relaxed">
+                          Подарок вашему соседу не был заказан и отмечен до {ORDER_DEADLINE_LABEL}.
+                          Доступ к получению подарка закрыт. Если произошла ошибка, напишите{' '}
+                          <span className="font-mono font-semibold">@mondarink</span>.
+                        </p>
+                      </div>
+                    )}
+
                     {/* STEP CARD 1: Registration / Participant Profile */}
                     {(() => {
                       const open = isStepExpanded('step1');
@@ -1248,9 +1272,12 @@ export function PublicResidentSite({
                                           className="mt-0.5 h-4 w-4 rounded border-stone-300 text-[#D63348]"
                                         />
                                         <span>
-                                          Обещаю заказать подарок примерно на 500 ₽ с быстрой
-                                          доставкой на WB/Ozon и помню, что после Нового года все
-                                          заявки удалят
+                                          Обещаю до {ORDER_DEADLINE_LABEL} заказать подарок (~500 ₽)
+                                          с быстрой доставкой на WB/Ozon и нажать «Я заказал подарок».
+                                          Знаю, что без этого получение моего подарка закрыто, а{' '}
+                                          {AUTO_EXCLUDE_DEADLINE_LABEL} система автоматически исключит
+                                          не заказавших и перенесёт их входящий подарок подопечному;
+                                          после НГ анкеты удалят.
                                         </span>
                                       </label>
                                     </div>
@@ -1660,8 +1687,7 @@ export function PublicResidentSite({
                                         </div>
                                         <p className="mt-0.5">
                                           После 11 декабря вы увидите пожелания соседа и сможете
-                                          выбрать WB или Ozon и один из 4 ближайших ПВЗ (3в, 5а, 5б,
-                                          3и).
+                                          выбрать WB (ПВЗ 3в, 5а, 3и) или Ozon (ПВЗ 3в, 5б, 5а, 3и).
                                         </p>
                                       </div>
                                     </div>
@@ -1680,17 +1706,33 @@ export function PublicResidentSite({
                                         </div>
                                       </div>
 
-                                      {rec.giftStatus === 'pending' ||
+                                      {isExcluded ? (
+                                        <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-900">
+                                          Ваше участие аннулировано организатором за пропуск срока заказа — действия недоступны.
+                                        </div>
+                                      ) : rec.giftStatus === 'pending' ||
                                       rec.giftStatus === 'issue' ? (
                                         <div className="space-y-3">
+                                          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1 leading-relaxed">
+                                            <div className="font-bold">
+                                              Важно: закажите до {ORDER_DEADLINE_LABEL} и нажмите «Я заказал подарок!»
+                                            </div>
+                                            <div>
+                                              • Пока вы не отметите заказ кнопкой ниже, получение вашего собственного подарка на Шаге 5 заблокировано.
+                                            </div>
+                                            <div>
+                                              • Крайний авто-срез — {AUTO_EXCLUDE_DEADLINE_LABEL}: не заказавших система автоматически удаляет из круга, а их входящий подарок переносит тому, кому они должны были дарить.
+                                            </div>
+                                          </div>
+
                                           <div className="text-xs text-[#5E554F] leading-relaxed space-y-1">
                                             <div>
                                               • Заказывайте <strong>быструю доставку по РФ</strong>{' '}
-                                              до 27 декабря (не из-за границы!).
+                                              (чтобы приехало до 27 декабря, не из-за границы!).
                                             </div>
                                             <div>
                                               • Выбирайте ПВЗ, где у вас{' '}
-                                              <strong>нет личных заказов</strong>.
+                                              <strong>нет личных заказов</strong> (для WB: 3в, 5а, 3и; для Ozon: 3в, 5б, 5а, 3и).
                                             </div>
                                           </div>
 
@@ -1704,7 +1746,13 @@ export function PublicResidentSite({
                                               <button
                                                 key={mp}
                                                 type="button"
-                                                onClick={() => setSelectedMp(mp)}
+                                                onClick={() => {
+                                                  setSelectedMp(mp);
+                                                  const allowed = getAllowedPvzAddresses(mp);
+                                                  if (!allowed.includes(selectedPvz)) {
+                                                    setSelectedPvz('');
+                                                  }
+                                                }}
                                                 className={`py-2.5 px-3 text-xs font-bold rounded-xl border transition-colors ${
                                                   selectedMp === mp
                                                     ? 'border-[#181412] bg-[#181412] text-white'
@@ -1716,23 +1764,29 @@ export function PublicResidentSite({
                                             ))}
                                           </div>
 
-                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                            {ALLOWED_PVZ_ADDRESSES.map((addr) => (
-                                              <button
-                                                key={addr}
-                                                type="button"
-                                                onClick={() => setSelectedPvz(addr)}
-                                                className={`py-2.5 px-3 text-xs font-semibold rounded-xl border text-left flex items-center gap-2 transition-colors ${
-                                                  selectedPvz === addr
-                                                    ? 'border-[#D63348] bg-[#D63348]/10 text-[#D63348]'
-                                                    : 'border-stone-200 bg-white text-[#181412]'
-                                                }`}
-                                              >
-                                                <MapPin className="w-3.5 h-3.5 shrink-0" />
-                                                <span>{addr}</span>
-                                              </button>
-                                            ))}
-                                          </div>
+                                          {!selectedMp ? (
+                                            <div className="p-3 rounded-xl bg-[#F8F6F1] border border-stone-200/80 text-xs text-[#5E554F]">
+                                              Сначала выберите Wildberries или Ozon выше, чтобы увидеть доступные для него ПВЗ.
+                                            </div>
+                                          ) : (
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                              {getAllowedPvzAddresses(selectedMp).map((addr) => (
+                                                <button
+                                                  key={addr}
+                                                  type="button"
+                                                  onClick={() => setSelectedPvz(addr)}
+                                                  className={`py-2.5 px-3 text-xs font-semibold rounded-xl border text-left flex items-center gap-2 transition-colors ${
+                                                    selectedPvz === addr
+                                                      ? 'border-[#D63348] bg-[#D63348]/10 text-[#D63348]'
+                                                      : 'border-stone-200 bg-white text-[#181412]'
+                                                  }`}
+                                                >
+                                                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                                                  <span>{addr}</span>
+                                                </button>
+                                              ))}
+                                            </div>
+                                          )}
 
                                           <motion.button
                                             type="button"
@@ -1745,7 +1799,7 @@ export function PublicResidentSite({
                                                   marketplace: selectedMp,
                                                   pvzAddress: selectedPvz,
                                                 },
-                                                'Отметили заказ и сообщили вашему получателю!',
+                                                'Отметили заказ и сообщили вашему получателю! Шаг 5 разблокирован.',
                                               )
                                             }
                                             className="w-full py-3 px-4 text-xs sm:text-sm font-bold text-white bg-[#D63348] hover:bg-[#BD2438] disabled:opacity-40 rounded-xl transition-colors"
@@ -1982,21 +2036,25 @@ export function PublicResidentSite({
                         const open = isStepExpanded('step5');
                         const step5Hint = !cabinet || !isAnyMessengerLinked
                           ? 'Откроется после жеребьёвки 11 декабря'
-                          : !isPaired
-                            ? pairingCountdownText
-                            : myStatus === 'pending'
-                              ? 'Откроется, когда подарок приедет в ПВЗ'
-                              : myStatus === 'ordered'
-                                ? `Заказан на ${formatMarketplace(cabinet.participant.orderMarketplace)} · ждём ПВЗ`
-                                : myStatus === 'arrived_pvz'
-                                  ? 'Подарок в ПВЗ — выберите день'
-                                  : myStatus === 'pickup_day_chosen'
-                                    ? `Код придёт утром: ${cabinet.participant.pickupDayLabel}`
-                                    : myStatus === 'code_sent'
-                                      ? 'Код выдачи готов — пора в ПВЗ!'
-                                      : myStatus === 'picked_up'
-                                        ? 'Выполнено (подарок получен!)'
-                                        : 'Подключаем запасного Санту';
+                          : isExcluded
+                            ? 'Участие аннулировано организатором'
+                            : hasUnorderedOutgoing
+                              ? 'Заблокировано: сначала закажите подарок на Шаге 4'
+                              : !isPaired
+                                ? pairingCountdownText
+                                : myStatus === 'pending'
+                                  ? 'Откроется, когда подарок приедет в ПВЗ'
+                                  : myStatus === 'ordered'
+                                    ? `Заказан на ${formatMarketplace(cabinet.participant.orderMarketplace)} · ждём ПВЗ`
+                                    : myStatus === 'arrived_pvz'
+                                      ? 'Подарок в ПВЗ — выберите день'
+                                      : myStatus === 'pickup_day_chosen'
+                                        ? `Код придёт утром: ${cabinet.participant.pickupDayLabel}`
+                                        : myStatus === 'code_sent'
+                                          ? 'Код выдачи готов — пора в ПВЗ!'
+                                          : myStatus === 'picked_up'
+                                            ? 'Выполнено (подарок получен!)'
+                                            : 'Подключаем запасного Санту';
 
                         return (
                           <motion.div
@@ -2019,6 +2077,8 @@ export function PublicResidentSite({
                               <div className="flex items-center gap-3 min-w-0">
                                 {step5Phase === 'completed' ? (
                                   <CheckCircle2 className="w-4 h-4 text-[#166544] shrink-0" />
+                                ) : isExcluded || hasUnorderedOutgoing ? (
+                                  <Lock className="w-4 h-4 text-[#D63348] shrink-0" />
                                 ) : step5Phase === 'active' ? (
                                   <Gift className="w-4 h-4 text-[#D63348] shrink-0" />
                                 ) : (
@@ -2072,6 +2132,45 @@ export function PublicResidentSite({
                                           бота.
                                         </p>
                                       </div>
+                                    </div>
+                                  ) : isExcluded ? (
+                                    <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-900 space-y-1">
+                                      <div className="font-bold">
+                                        Получение подарка аннулировано
+                                      </div>
+                                      <p>
+                                        Вы исключены из активного круга, так как подарок соседу не
+                                        был заказан до срока ({AUTO_EXCLUDE_DEADLINE_LABEL}), а ваш
+                                        входящий подарок перенесён другому участнику. Вопросы —{' '}
+                                        <span className="font-mono font-semibold">@mondarink</span>.
+                                      </p>
+                                    </div>
+                                  ) : hasUnorderedOutgoing ? (
+                                    <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-950 space-y-2.5">
+                                      <div className="flex items-start gap-2">
+                                        <Lock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
+                                        <div className="space-y-1">
+                                          <div className="font-bold text-sm">
+                                            Получение подарка закрыто до вашего заказа соседу
+                                          </div>
+                                          <p className="leading-relaxed">
+                                            {myStatus === 'arrived_pvz' ||
+                                            myStatus === 'pickup_day_chosen' ||
+                                            myStatus === 'code_sent'
+                                              ? 'Ваш подарок уже приехал в ПВЗ! Но выбор дня и код выдачи заблокированы, пока вы не закажете подарок своему соседу и не нажмёте «Я заказал подарок!» на Шаге 4.'
+                                              : myStatus === 'ordered'
+                                                ? 'Ваш Санта уже оформил заказ для вас! Чтобы разблокировать получение, закажите подарок соседу до 21 декабря и нажмите «Я заказал подарок!» на Шаге 4.'
+                                                : `По правилу взаимности сначала закажите подарок соседу (${rec?.nick}) до ${ORDER_DEADLINE_LABEL} и отметьте его на Шаге 4. Иначе участие будет аннулировано организатором.`}
+                                          </p>
+                                        </div>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => setActiveCabinetStepOverride('step4')}
+                                        className="w-full py-2.5 px-4 text-xs font-bold text-white bg-[#D63348] hover:bg-[#BD2438] rounded-xl transition-colors"
+                                      >
+                                        Перейти к Шагу 4 и отметить заказ
+                                      </button>
                                     </div>
                                   ) : myStatus === 'pending' ? (
                                     <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
@@ -2402,9 +2501,12 @@ export function PublicResidentSite({
               <div>
                 <h3 className="text-sm font-bold text-[#181412]">4 правила заказа на WB / Ozon</h3>
                 <p className="mt-1.5 text-xs sm:text-sm text-[#5E554F] leading-relaxed">
-                  1. Только ПВЗ 3в, 5а, 5б или 3и, где нет ваших личных покупок. 2. Только быстрая
-                  доставка по РФ до 27 декабря (не из-за границы!). 3. Код отправляем в выбранный
-                  соседом день. 4. Без алкоголя и скоропортящихся продуктов.
+                  1. Только ПВЗ без ваших личных покупок: WB — 3в, 5а, 3и; Ozon — 3в, 5б, 5а, 3и.
+                  2. Быстрая доставка по РФ: цель — до {ORDER_DEADLINE_LABEL} (чтобы приехал до
+                  27 дек, без зарубежных товаров). 3. Обязательно нажмите «Я заказал» — до этого
+                  получение вашего подарка закрыто, а {AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие
+                  автоматически исключаются и их входящий подарок переносится подопечному. 4. Без
+                  алкоголя и скоропортящихся продуктов.
                 </p>
               </div>
             </motion.div>

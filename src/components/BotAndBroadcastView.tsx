@@ -44,9 +44,9 @@ const TEMPLATES: Array<{
 }> = [
   {
     id: 'remind-order',
-    title: 'Напоминание: оформи заказ на WB / Ozon',
+    title: 'Напоминание: оформи заказ на WB / Ozon (до 21 дек)',
     audience: 'not_ordered',
-    text: 'Напоминание от «Тайного Санты»: пожалуйста, закажите подарок (~500 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров!) на один из ПВЗ без ваших личных заказов: Подзолкова 3в, 5а, 5б или 3и. После заказа отметьте его в боте или на santa.cuddle.su.',
+    text: 'Напоминание от «Тайного Санты»: до 21 декабря закажите подарок (~500 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров!) на ПВЗ без ваших личных заказов: WB — Подзолкова 3в, 5а, 3и; Ozon — 3в, 5б, 5а, 3и. Обязательно нажмите «Я заказал» в боте или на santa.cuddle.su — без этого получение вашего подарка закрыто, а 24 декабря (20:00) не заказавшие автоматически исключаются и их подарок переносится подопечному.',
   },
   {
     id: 'remind-code',
@@ -100,17 +100,31 @@ export function BotAndBroadcastView({
     },
   ]);
 
+  const byId = useMemo(
+    () => new Map(participants.map((p) => [p.id, p])),
+    [participants],
+  );
+
   const audienceCount = useMemo(() => {
     return participants.filter((p) => {
       if (audience === 'all') return true;
-      if (audience === 'main') return !p.isReserveSanta;
+      if (audience === 'main') return !p.isReserveSanta && !p.isExcluded;
       if (audience === 'reserve') return p.isReserveSanta;
-      if (audience === 'not_ordered') return !p.isReserveSanta && p.giftStatus === 'pending';
+      if (audience === 'not_ordered') {
+        if (p.isReserveSanta || p.isExcluded || !p.assignedRecipientId) return false;
+        const target = byId.get(p.assignedRecipientId);
+        return Boolean(
+          target &&
+            !target.coveredByReserveId &&
+            (target.giftStatus === 'pending' ||
+              (target.giftStatus === 'issue' && !target.orderMarketplace)),
+        );
+      }
       if (audience === 'issues') return p.giftStatus === 'issue';
-      if (audience === 'unlinked') return !p.telegramConnected && !p.maxConnected;
+      if (audience === 'unlinked') return !p.telegramConnected && !p.maxConnected && !p.isExcluded;
       return false;
     }).length;
-  }, [participants, audience]);
+  }, [participants, audience, byId]);
 
   const telegramConnectedCount = useMemo(
     () => participants.filter((p) => p.telegramConnected).length,
@@ -188,7 +202,7 @@ export function BotAndBroadcastView({
           consentGiven: true,
         });
         pushBot(
-          'Анкета сохранена в базу! 11 декабря сюда придёт ваш получатель. После этого закажите подарок на WB или Ozon на удобный ПВЗ (Подзолкова 3в, 5а, 5б или 3и) и передайте код в выбранный соседом день.',
+          'Анкета сохранена в базу! 11 декабря сюда придёт ваш получатель. До 21 декабря закажите подарок на WB (ПВЗ 3в, 5а, 3и) или Ozon (ПВЗ 3в, 5б, 5а, 3и) и нажмите «Я заказал» — после этого откроется и получение вашего подарка.',
         );
         setSimStep('done');
       } catch (err) {

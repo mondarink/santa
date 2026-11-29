@@ -251,6 +251,36 @@ export default function App() {
     }
   };
 
+  const handleToggleExcluded = async (id: string, excluded: boolean) => {
+    const res = await fetch(`/api/admin/participants/${id}/exclude`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ excluded }),
+    });
+    if (res.ok) {
+      setAdminState((await res.json()) as AdminStateResponse);
+      await fetchPublicStats();
+    }
+  };
+
+  const handleRunAutoExclude = async (): Promise<{
+    excludedCount: number;
+    transferredCount: number;
+    reassignedCount: number;
+  }> => {
+    const res = await fetch('/api/admin/auto-exclude', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Не удалось выполнить авто-исключение.');
+    }
+    setAdminState(data.state as AdminStateResponse);
+    await fetchPublicStats();
+    return data.result;
+  };
+
   const handleUpdateSettings = async (patch: Partial<EventSettings>) => {
     const res = await fetch('/api/admin/settings', {
       method: 'PATCH',
@@ -593,6 +623,7 @@ export default function App() {
               adminToken={adminToken}
               onOpenNewModal={() => setNewModalOpen(true)}
               onDeleteParticipant={handleDeleteParticipant}
+              onToggleExcluded={handleToggleExcluded}
               onSeedDemo={handleSeedDemo}
               onWipeAll={handleWipeAll}
             />
@@ -612,6 +643,9 @@ export default function App() {
               participants={adminState.participants}
               onAnnouncePvz={handleAnnouncePvz}
               onUpdateGiftStatus={handleUpdateGiftStatus}
+              onToggleExcluded={handleToggleExcluded}
+              onUpdateSettings={handleUpdateSettings}
+              onRunAutoExclude={handleRunAutoExclude}
               onNavigateToPairing={() => setAdminTab('pairing')}
             />
           )}

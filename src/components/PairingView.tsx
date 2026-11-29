@@ -240,7 +240,7 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                 <button
                   onClick={() =>
                     copyText(
-                      `Тайный Санта! Вы дарите подарок соседу ${selectedRecipient.nick} (${getHouseName(selectedRecipient.building)}, подъезд ${selectedRecipient.entrance}).\nИнтересы: ${selectedRecipient.interests}\nПожелания: ${selectedRecipient.wishes}\nЗакажите подарок (~500 ₽) с быстрой доставкой (до 27 дек) на WB или Ozon на ПВЗ Подзолкова 3в, 5а, 5б или 3и (где нет ваших личных заказов), а затем отметьте в боте или на santa.cuddle.su.`,
+                      `Тайный Санта! Вы дарите подарок соседу ${selectedRecipient.nick} (${getHouseName(selectedRecipient.building)}, подъезд ${selectedRecipient.entrance}).\nИнтересы: ${selectedRecipient.interests}\nПожелания: ${selectedRecipient.wishes}\nЗакажите подарок (~500 ₽) до 21 декабря (доставка до 27 дек) на WB (ПВЗ Подзолкова 3в, 5а, 3и) или Ozon (Подзолкова 3в, 5б, 5а, 3и) — только на ПВЗ без ваших личных заказов, и отметьте «Я заказал подарок» в боте или на santa.cuddle.su (без этого ваш собственный подарок не откроется, а после 21 дек не заказавших исключаем).`,
                       'santa-msg',
                     )
                   }
@@ -269,8 +269,8 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                   <strong>Пожелания:</strong> {selectedRecipient.wishes}
                 </p>
                 <p>
-                  <strong>Способ вручения:</strong> заказ на WB или Ozon на ПВЗ Подзолкова 3в, 5а,
-                  5б или 3и + передача кода выдачи в боте в выбранный день.
+                  <strong>Способ вручения:</strong> заказ до 21 дек на WB (Подзолкова 3в, 5а, 3и)
+                  или Ozon (3в, 5б, 5а, 3и) + отметка «Я заказал» и код выдачи в выбранный день.
                 </p>
               </div>
             </div>

@@ -14,9 +14,11 @@ import type {
   PublicStatsResponse,
 } from './src/types.ts';
 import {
-  ALLOWED_PVZ_ADDRESSES,
+  AUTO_EXCLUDE_DEADLINE_LABEL,
   getHouseName,
   getMaxEntrances,
+  isAllowedPvzForMarketplace,
+  ORDER_DEADLINE_LABEL,
   YARD_HOUSES,
 } from './src/lib/houses.ts';
 import {
@@ -63,6 +65,11 @@ import {
   startTelegramPolling,
   TELEGRAM_BOT_USERNAME,
 } from './server/messengers.ts';
+import {
+  excludeAndSpliceParticipant,
+  runAutoExcludeSweep,
+  startAutoExcludeLoop,
+} from './server/automation.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -163,7 +170,7 @@ async function buildAdminState(): Promise<AdminStateResponse & { dbEngine: 'post
 async function buildPublicStats(): Promise<PublicStatsResponse> {
   const settings = await getSettings();
   const participants = await getAllParticipants();
-  const main = participants.filter((p) => !p.isReserveSanta);
+  const main = participants.filter((p) => !p.isReserveSanta && !p.isExcluded);
   const reserve = participants.filter((p) => p.isReserveSanta);
   return {
     eventName: settings.eventName,
@@ -211,6 +218,7 @@ async function startServer() {
     startMaxPolling();
   }
   startPickupDayReminderLoop();
+  startAutoExcludeLoop();
 
   // ---- PUBLIC RESIDENT ENDPOINTS ----
 
@@ -327,6 +335,7 @@ async function startServer() {
         pickupCodeText: row.pickup_code_text ?? null,
         pickupQrImage: row.pickup_qr_image ?? null,
         issueNote: row.issue_note,
+        isExcluded: Boolean(row.is_excluded),
       },
       recipient: recRow
         ? {
@@ -437,13 +446,20 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Step 3a: Santa ordered gift on WB or Ozon to one of the 4 allowed PVZs
+  // Step 3a: Santa ordered gift on WB or Ozon to marketplace-specific allowed PVZ
   app.post('/api/public/gift/ordered', async (req, res) => {
     const row = await authenticateResident(req, res);
     if (!row) return;
 
+    if (row.is_excluded) {
+      res.status(403).json({
+        error: 'Вы исключены из игры организатором, так как подарок не был заказан вовремя.',
+      });
+      return;
+    }
+
     if (!row.telegram_chat_id && !row.max_chat_id) {
-      res.status(400).json({ error: 'Сначала выполните Шаг 1 — подключите Telegram или MAX.' });
+      res.status(400).json({ error: 'Сначала выполните Шаг 2 — подключите Telegram или MAX.' });
       return;
     }
 
@@ -453,9 +469,12 @@ async function startServer() {
       res.status(400).json({ error: 'Выберите маркетплейс: Wildberries или Ozon.' });
       return;
     }
-    if (!(ALLOWED_PVZ_ADDRESSES as readonly string[]).includes(pvzAddress)) {
+    if (!isAllowedPvzForMarketplace(marketplace, pvzAddress)) {
       res.status(400).json({
-        error: 'Выберите один из 4 разрешённых ПВЗ (Подзолкова 3в, 5а, 5б или 3и).',
+        error:
+          marketplace === 'wb'
+            ? 'Для Wildberries доступны только ПВЗ: Подзолкова 3в, 5а или 3и.'
+            : 'Для Ozon доступны ПВЗ: Подзолкова 3в, 5б, 5а или 3и.',
       });
       return;
     }
@@ -477,8 +496,13 @@ async function startServer() {
     const row = await authenticateResident(req, res);
     if (!row) return;
 
+    if (row.is_excluded) {
+      res.status(403).json({ error: 'Ваше участие аннулировано организатором.' });
+      return;
+    }
+
     if (!row.telegram_chat_id && !row.max_chat_id) {
-      res.status(400).json({ error: 'Сначала выполните Шаг 1 — подключите Telegram или MAX.' });
+      res.status(400).json({ error: 'Сначала выполните Шаг 2 — подключите Telegram или MAX.' });
       return;
     }
 
@@ -507,8 +531,15 @@ async function startServer() {
     const row = await authenticateResident(req, res);
     if (!row) return;
 
+    if (row.is_excluded) {
+      res.status(403).json({
+        error: 'Ваше участие аннулировано организатором — получение подарка закрыто.',
+      });
+      return;
+    }
+
     if (!row.telegram_chat_id && !row.max_chat_id) {
-      res.status(400).json({ error: 'Сначала выполните Шаг 1 — подключите Telegram или MAX.' });
+      res.status(400).json({ error: 'Сначала выполните Шаг 2 — подключите Telegram или MAX.' });
       return;
     }
 
@@ -541,8 +572,13 @@ async function startServer() {
     const row = await authenticateResident(req, res);
     if (!row) return;
 
+    if (row.is_excluded) {
+      res.status(403).json({ error: 'Ваше участие аннулировано организатором.' });
+      return;
+    }
+
     if (!row.telegram_chat_id && !row.max_chat_id) {
-      res.status(400).json({ error: 'Сначала выполните Шаг 1 — подключите Telegram или MAX.' });
+      res.status(400).json({ error: 'Сначала выполните Шаг 2 — подключите Telegram или MAX.' });
       return;
     }
 
@@ -581,6 +617,11 @@ async function startServer() {
     const row = await authenticateResident(req, res);
     if (!row) return;
 
+    if (row.is_excluded) {
+      res.status(403).json({ error: 'Ваше участие аннулировано организатором.' });
+      return;
+    }
+
     const role = req.body?.role === 'santa' ? 'santa' : 'recipient';
     const result = await processConfirmPickedUp({ actorId: row.id, mode: role });
     if (!result.ok) {
@@ -594,6 +635,11 @@ async function startServer() {
   app.post('/api/public/gift/bad-code', async (req, res) => {
     const row = await authenticateResident(req, res);
     if (!row) return;
+
+    if (row.is_excluded) {
+      res.status(403).json({ error: 'Ваше участие аннулировано организатором.' });
+      return;
+    }
 
     const result = await processRecipientBadCode(row.id);
     if (!result.ok) {
@@ -705,11 +751,11 @@ async function startServer() {
   // Random yard-wide derangement across all 7 Podzolkova houses (no forced same-house rule)
   app.post('/api/admin/pair', requireAdmin, async (_req, res) => {
     const participants = await getAllParticipants();
-    const mainParticipants = participants.filter((p) => !p.isReserveSanta);
+    const mainParticipants = participants.filter((p) => !p.isReserveSanta && !p.isExcluded);
 
     if (mainParticipants.length < 3) {
       res.status(400).json({
-        error: 'Для жеребьёвки нужно минимум 3 основных участника (не считая резервных Сант).',
+        error: 'Для жеребьёвки нужно минимум 3 активных основных участника (не считая резервных Сант).',
       });
       return;
     }
@@ -722,7 +768,7 @@ async function startServer() {
 
     await updatePairingAssignments(
       participants.map((p) =>
-        p.isReserveSanta
+        p.isReserveSanta || p.isExcluded
           ? { id: p.id, pickupCode: null, assignedRecipientId: null }
           : {
               id: p.id,
@@ -735,6 +781,7 @@ async function startServer() {
     const settings = await getSettings();
     settings.pairedAt = new Date().toISOString();
     settings.pvzAnnouncedAt = null;
+    settings.autoExcludedAt = null;
     await saveSettings(settings);
 
     const byId = new Map(mainParticipants.map((p) => [p.id, p]));
@@ -752,8 +799,11 @@ async function startServer() {
           `Интересы: ${rec.interests}\n` +
           `Пожелания: ${rec.wishes}\n\n` +
           `Как дарить (через WB или Ozon):\n` +
-          `1. Закажите подарок (~500 ₽) с БЫСТРОЙ доставкой (до 27 декабря, НЕ из-за границы!) на один из 4 ПВЗ, где у вас НЕТ личных заказов: ул. Подзолкова 3в, 5а, 5б или 3и.\n` +
-          `2. После оформления заказа нажмите кнопку ниже (или отметьте на сайте santa.cuddle.su), где заказали.\n` +
+          `1. До ${ORDER_DEADLINE_LABEL} закажите подарок (~500 ₽) с БЫСТРОЙ доставкой (до 27 декабря, НЕ из-за границы!) на ПВЗ без ваших личных заказов:\n` +
+          `   • Wildberries: Подзолкова 3в, 5а, 3и\n` +
+          `   • Ozon: Подзолкова 3в, 5б, 5а, 3и\n` +
+          `2. Сразу после заказа нажмите кнопку ниже (или на сайте santa.cuddle.su).\n` +
+          `⚠️ Важно: пока вы не отметите заказ, получение вашего собственного подарка закрыто; если не заказать до ${AUTO_EXCLUDE_DEADLINE_LABEL} — система автоматически исключит вас, а ваш входящий подарок перенесёт вашему подопечному.\n` +
           `3. Когда товар доедет, нажмите «Подарок приехал в ПВЗ» — и в выбранный соседом день передадим код выдачи!`,
         buttons: [
           [
@@ -768,7 +818,7 @@ async function startServer() {
     res.json(await buildAdminState());
   });
 
-  // Reminder broadcast to participants who haven't ordered yet (or general checkpoint reminder)
+  // Reminder broadcast to Santas who haven't ordered yet (or general checkpoint reminder)
   app.post('/api/admin/announce-pvz', requireAdmin, async (req, res) => {
     const settings = await getSettings();
     if (!settings.pairedAt) {
@@ -778,19 +828,34 @@ async function startServer() {
 
     const customNote = String(req.body?.note ?? '').trim().slice(0, 300);
     const participants = await getAllParticipants();
-    const targets = participants.filter((p) => !p.isReserveSanta && p.giftStatus === 'pending');
-    const recipientsList = targets.length > 0 ? targets : participants.filter((p) => !p.isReserveSanta);
+    const byId = new Map(participants.map((p) => [p.id, p]));
+    const notOrderedSantas = participants.filter((p) => {
+      if (p.isReserveSanta || p.isExcluded || !p.assignedRecipientId) return false;
+      const target = byId.get(p.assignedRecipientId);
+      return Boolean(
+        target &&
+          !target.coveredByReserveId &&
+          (target.giftStatus === 'pending' ||
+            (target.giftStatus === 'issue' && !target.orderMarketplace)),
+      );
+    });
+    const recipientsList =
+      notOrderedSantas.length > 0
+        ? notOrderedSantas
+        : participants.filter((p) => !p.isReserveSanta && !p.isExcluded);
 
     const results = await runInBatches(recipientsList, 8, async (p) => {
       const body =
         `Напоминание от «Тайного Санты» (santa.cuddle.su):\n` +
-        `Если вы ещё не заказали подарок на WB или Ozon — самое время оформить заказ с БЫСТРОЙ доставкой (до 27 декабря, без доставки из-за рубежа) на один из 4 ПВЗ без ваших личных заказов: Подзолкова 3в, 5а, 5б или 3и.\n` +
+        `До ${ORDER_DEADLINE_LABEL} обязательно оформите подарок с БЫСТРОЙ доставкой по РФ (до 27 дек, без зарубежных товаров) на ПВЗ без ваших личных заказов:\n` +
+        `• Wildberries: Подзолкова 3в, 5а, 3и\n` +
+        `• Ozon: Подзолкова 3в, 5б, 5а, 3и\n` +
         (customNote ? `\n${customNote}\n` : '') +
-        `\nПосле оформления заказа не забудьте нажать в боте «Кому я дарю» → «Заказал на WB / Ozon» (или отметить в кабинете на сайте)!`;
+        `\n⚠️ После оформления нажмите «Заказал на WB / Ozon» в боте или на сайте! Без этой отметки получение вашего собственного подарка закрыто, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие автоматически исключаются с переносом их подарков подопечным.`;
 
       return notifyParticipant({
         participantId: p.id,
-        title: 'Напоминание: пора заказать подарок на WB/Ozon!',
+        title: `Напоминание: закажите подарок до ${ORDER_DEADLINE_LABEL}!`,
         body,
       });
     });
@@ -803,9 +868,11 @@ async function startServer() {
 
     await insertBroadcast({
       id: `br-${Date.now()}`,
-      audience: targets.length > 0 ? 'not_ordered' : 'main',
-      templateTitle: 'Напоминание заказать подарок на WB/Ozon (до 27 дек)',
-      message: customNote || 'Напоминание оформить быстрый заказ на WB/Ozon на один из 4 разрешённых ПВЗ.',
+      audience: notOrderedSantas.length > 0 ? 'not_ordered' : 'main',
+      templateTitle: `Напоминание заказать подарок (до ${ORDER_DEADLINE_LABEL})`,
+      message:
+        customNote ||
+        `Напоминание оформить заказ до ${ORDER_DEADLINE_LABEL}: WB (3в, 5а, 3и) / Ozon (3в, 5б, 5а, 3и).`,
       recipientCount: recipientsList.length,
       telegramSentCount: tgSent,
       maxSentCount: maxSent,
@@ -813,6 +880,28 @@ async function startServer() {
     });
 
     res.json(await buildAdminState());
+  });
+
+  app.post('/api/admin/participants/:id/exclude', requireAdmin, async (req, res) => {
+    const existing = await getParticipantRowById(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Участник не найден.' });
+      return;
+    }
+
+    const excluded = Boolean(req.body?.excluded);
+    await excludeAndSpliceParticipant(existing.id, excluded);
+    res.json(await buildAdminState());
+  });
+
+  app.post('/api/admin/auto-exclude', requireAdmin, async (_req, res) => {
+    const settings = await getSettings();
+    if (!settings.pairedAt) {
+      res.status(400).json({ error: 'Сначала проведите жеребьёвку.' });
+      return;
+    }
+    const result = await runAutoExcludeSweep({ triggeredBy: 'manual' });
+    res.json({ state: await buildAdminState(), result });
   });
 
   app.patch('/api/admin/participants/:id/status', requireAdmin, async (req, res) => {
@@ -865,7 +954,7 @@ async function startServer() {
           `Организатор попросил вас выручить соседа ${existing.nick} (${recHouse}, подъезд ${existing.entrance}).\n` +
           `Интересы: ${existing.interests}\n` +
           `Пожелания: ${existing.wishes}\n\n` +
-          `Закажите подарок (~500 ₽) с быстрой доставкой на WB/Ozon (ПВЗ Подзолкова 3в, 5а, 5б или 3и, где нет ваших заказов) и отметьте кнопкой ниже:`,
+          `Закажите подарок (~500 ₽) с быстрой доставкой на WB (Подзолкова 3в, 5а, 3и) или Ozon (Подзолкова 3в, 5б, 5а, 3и), где нет ваших заказов, и отметьте кнопкой ниже:`,
         buttons: [
           [
             { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
@@ -910,6 +999,23 @@ async function startServer() {
       nextHelpers = sanitized;
     }
 
+    let nextDeadlineIso = current.autoExcludeDeadlineIso;
+    let nextAutoExcludedAt = current.autoExcludedAt;
+    if (typeof patch.autoExcludeDeadlineIso === 'string') {
+      const parsedMs = Date.parse(patch.autoExcludeDeadlineIso);
+      if (!Number.isFinite(parsedMs)) {
+        res.status(400).json({ error: 'Некорректная дата авто-исключения.' });
+        return;
+      }
+      nextDeadlineIso = patch.autoExcludeDeadlineIso;
+      if (parsedMs > Date.now()) {
+        nextAutoExcludedAt = null;
+      }
+    }
+    if (patch.autoExcludedAt === null) {
+      nextAutoExcludedAt = null;
+    }
+
     const updated = {
       ...current,
       pickupLocation:
@@ -924,6 +1030,12 @@ async function startServer() {
         typeof patch.registrationOpen === 'boolean'
           ? patch.registrationOpen
           : current.registrationOpen,
+      autoExcludeEnabled:
+        typeof patch.autoExcludeEnabled === 'boolean'
+          ? patch.autoExcludeEnabled
+          : current.autoExcludeEnabled,
+      autoExcludeDeadlineIso: nextDeadlineIso,
+      autoExcludedAt: nextAutoExcludedAt,
       checklist: Array.isArray(patch.checklist) ? patch.checklist : current.checklist,
       helpers: nextHelpers,
     };
@@ -944,13 +1056,23 @@ async function startServer() {
     }
 
     const participants = await getAllParticipants();
+    const byId = new Map(participants.map((p) => [p.id, p]));
     const recipients = participants.filter((p) => {
       if (audience === 'all') return true;
-      if (audience === 'main') return !p.isReserveSanta;
+      if (audience === 'main') return !p.isReserveSanta && !p.isExcluded;
       if (audience === 'reserve') return p.isReserveSanta;
       if (audience === 'issues') return p.giftStatus === 'issue';
-      if (audience === 'unlinked') return !p.telegramConnected && !p.maxConnected;
-      if (audience === 'not_ordered') return !p.isReserveSanta && p.giftStatus === 'pending';
+      if (audience === 'unlinked') return !p.telegramConnected && !p.maxConnected && !p.isExcluded;
+      if (audience === 'not_ordered') {
+        if (p.isReserveSanta || p.isExcluded || !p.assignedRecipientId) return false;
+        const target = byId.get(p.assignedRecipientId);
+        return Boolean(
+          target &&
+            !target.coveredByReserveId &&
+            (target.giftStatus === 'pending' ||
+              (target.giftStatus === 'issue' && !target.orderMarketplace)),
+        );
+      }
       return false;
     });
 
@@ -991,6 +1113,7 @@ async function startServer() {
     const settings = await getSettings();
     settings.pairedAt = null;
     settings.pvzAnnouncedAt = null;
+    settings.autoExcludedAt = null;
     settings.registrationOpen = Boolean(req.body?.keepRegistrationOpen);
     await saveSettings(settings);
     res.json(await buildAdminState());
@@ -1004,6 +1127,7 @@ async function startServer() {
       'Дом',
       'Подъезд',
       'Роль',
+      'Исключён',
       'PIN',
       'Мессенджер',
       'Бот_привязан',
@@ -1030,6 +1154,7 @@ async function startServer() {
         getHouseName(p.building),
         p.entrance,
         p.isReserveSanta ? 'Резервный Санта' : 'Участник',
+        p.isExcluded ? 'Да' : 'Нет',
         p.pinCode,
         p.preferredMessenger === 'max' ? 'MAX' : 'Telegram',
         isLinked ? 'Да' : 'Нет',

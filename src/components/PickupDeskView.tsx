@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Bot,
   CheckCircle2,
   Megaphone,
   PackageCheck,
@@ -23,6 +24,13 @@ interface PickupDeskViewProps {
       coveredByReserveId?: string | null;
     },
   ) => Promise<void>;
+  onToggleExcluded: (id: string, excluded: boolean) => Promise<void>;
+  onUpdateSettings: (patch: Partial<EventSettings>) => Promise<void>;
+  onRunAutoExclude: () => Promise<{
+    excludedCount: number;
+    transferredCount: number;
+    reassignedCount: number;
+  }>;
   onNavigateToPairing: () => void;
 }
 
@@ -44,6 +52,9 @@ export function PickupDeskView({
   participants,
   onAnnouncePvz,
   onUpdateGiftStatus,
+  onToggleExcluded,
+  onUpdateSettings,
+  onRunAutoExclude,
   onNavigateToPairing,
 }: PickupDeskViewProps) {
   const [query, setQuery] = useState('');
@@ -52,6 +63,22 @@ export function PickupDeskView({
   const [issueText, setIssueText] = useState('');
   const [pvzNote, setPvzNote] = useState('');
   const [announcing, setAnnouncing] = useState(false);
+
+  const initialKrasnoyarsk = useMemo(() => {
+    const raw = settings.autoExcludeDeadlineIso || '2026-12-24T20:00:00+07:00';
+    const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(raw);
+    return {
+      date: match?.[1] ?? '2026-12-24',
+      time: match?.[2] ?? '20:00',
+    };
+  }, [settings.autoExcludeDeadlineIso]);
+
+  const [deadlineDate, setDeadlineDate] = useState(initialKrasnoyarsk.date);
+  const [deadlineTime, setDeadlineTime] = useState(initialKrasnoyarsk.time);
+  const [savingAutomation, setSavingAutomation] = useState(false);
+  const [runningAutoSweep, setRunningAutoSweep] = useState(false);
+  const [confirmSweep, setConfirmSweep] = useState(false);
+  const [sweepReport, setSweepReport] = useState<string | null>(null);
 
   const mainParticipants = useMemo(
     () => participants.filter((p) => !p.isReserveSanta),
@@ -77,30 +104,46 @@ export function PickupDeskView({
   }, [mainParticipants]);
 
   const counts = useMemo(() => {
-    const pending = mainParticipants.filter((p) => p.giftStatus === 'pending').length;
-    const inProgress = mainParticipants.filter((p) =>
+    const activeMain = mainParticipants.filter((p) => !p.isExcluded);
+    const pending = activeMain.filter((p) => p.giftStatus === 'pending').length;
+    const inProgress = activeMain.filter((p) =>
       ['ordered', 'arrived_pvz', 'pickup_day_chosen', 'code_sent', 'ready_for_pickup'].includes(
         p.giftStatus,
       ),
     ).length;
-    const pickedUp = mainParticipants.filter((p) => p.giftStatus === 'picked_up').length;
+    const pickedUp = activeMain.filter((p) => p.giftStatus === 'picked_up').length;
     const issue = mainParticipants.filter((p) => p.giftStatus === 'issue').length;
+    const unorderedSantas = activeMain.filter((santa) => {
+      if (!santa.assignedRecipientId) return false;
+      const target = byId.get(santa.assignedRecipientId);
+      return Boolean(
+        target &&
+          !target.coveredByReserveId &&
+          (target.giftStatus === 'pending' ||
+            (target.giftStatus === 'issue' && !target.orderMarketplace)),
+      );
+    }).length;
     return {
       all: mainParticipants.length,
       pending,
       inProgress,
       pickedUp,
       issue,
-      notOrderedLinked: mainParticipants.filter((p) => {
-        const santa = santaForRecipient.get(p.id);
-        return (
-          p.giftStatus === 'pending' &&
-          santa &&
-          (santa.telegramConnected || santa.maxConnected)
+      unorderedSantas,
+      notOrderedLinked: activeMain.filter((santa) => {
+        if (!santa.assignedRecipientId || !(santa.telegramConnected || santa.maxConnected)) {
+          return false;
+        }
+        const target = byId.get(santa.assignedRecipientId);
+        return Boolean(
+          target &&
+            !target.coveredByReserveId &&
+            (target.giftStatus === 'pending' ||
+              (target.giftStatus === 'issue' && !target.orderMarketplace)),
         );
       }).length,
     };
-  }, [mainParticipants, santaForRecipient]);
+  }, [mainParticipants, byId]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -177,7 +220,7 @@ export function PickupDeskView({
           <div className="space-y-1">
             <div className="inline-flex items-center gap-2 text-xs font-bold text-orange-700">
               <Megaphone className="w-4 h-4" />
-              Контроль сроков заказа (до 24 декабря)
+              Контроль сроков заказа (до 21 декабря)
             </div>
             <h2 className="text-base font-bold text-slate-900">
               Напомнить Сантам оформить заказ на Wildberries или Ozon
@@ -187,8 +230,8 @@ export function PickupDeskView({
               {counts.pending > 0
                 ? `тем ${counts.pending} Сантам, кто ещё не отметил заказ (привязано ботов: ${counts.notOrderedLinked})`
                 : 'всем участникам'}{' '}
-              с памяткой про быструю доставку (до 27 дек, без зарубежных товаров) и 4 доступных ПВЗ:
-              Подзолкова 3в, 5а, 5б и 3и.
+              с памяткой про дедлайн 21 декабря (доставка по РФ до 27 дек) и ПВЗ без личных
+              покупок: WB — 3в, 5а, 3и · Ozon — 3в, 5б, 5а, 3и.
             </p>
           </div>
 
@@ -221,6 +264,145 @@ export function PickupDeskView({
             </span>
           )}
         </div>
+      </section>
+
+      {/* Automated Deadline Exclusion & Gift Transfer */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-2 text-xs font-bold text-slate-900">
+              <Bot className="w-4 h-4 text-orange-600" />
+              Автоматическое исключение и перенос подарков (без ручной возни)
+            </div>
+            <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
+              Если Санта <strong className="text-slate-800">Х</strong> не заказал подарок соседу{' '}
+              <strong className="text-slate-800">Б</strong> к заданному времени, система сама:
+              1) исключит <strong className="text-slate-800">Х</strong> из круга, 2) остановит заказ от{' '}
+              <strong className="text-slate-800">А</strong> для <strong className="text-slate-800">Х</strong>,
+              3) перенесёт уже оформленный подарок от <strong className="text-slate-800">А</strong>{' '}
+              (или задачу заказа) напрямую соседу <strong className="text-slate-800">Б</strong> и
+              разошлёт всем уведомления в Telegram/MAX.
+            </p>
+          </div>
+
+          <div className="text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 shrink-0 tabular-nums">
+            Сейчас без отметки заказа: <span className="text-red-700">{counts.unorderedSantas}</span> чел.
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={settings.autoExcludeEnabled}
+              onChange={(e) =>
+                void onUpdateSettings({ autoExcludeEnabled: e.target.checked })
+              }
+              className="rounded border-slate-300 text-orange-600 focus:ring-orange-500"
+            />
+            <span>Авто-срез включён</span>
+          </label>
+
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-slate-500">Дедлайн (Красноярск):</span>
+            <input
+              type="date"
+              value={deadlineDate}
+              onChange={(e) => setDeadlineDate(e.target.value)}
+              className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-mono"
+            />
+            <input
+              type="time"
+              value={deadlineTime}
+              onChange={(e) => setDeadlineTime(e.target.value)}
+              className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-mono"
+            />
+            <button
+              type="button"
+              disabled={savingAutomation}
+              onClick={async () => {
+                if (!deadlineDate || !deadlineTime) return;
+                setSavingAutomation(true);
+                setSweepReport(null);
+                try {
+                  await onUpdateSettings({
+                    autoExcludeDeadlineIso: `${deadlineDate}T${deadlineTime}:00+07:00`,
+                  });
+                  setSweepReport('Дата автоматического среза сохранена.');
+                } finally {
+                  setSavingAutomation(false);
+                }
+              }}
+              className="px-3 py-1.5 font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+            >
+              {savingAutomation ? 'Сохранение...' : 'Сохранить срок'}
+            </button>
+          </div>
+
+          <div className="ml-auto flex items-center gap-2">
+            {!confirmSweep ? (
+              <button
+                type="button"
+                disabled={runningAutoSweep || counts.unorderedSantas === 0}
+                onClick={() => setConfirmSweep(true)}
+                className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-40 rounded-lg transition-colors"
+              >
+                Запустить срез и перенос подарков сейчас
+              </button>
+            ) : (
+              <div className="flex items-center gap-2 bg-red-50 border border-red-200 rounded-lg px-3 py-1.5">
+                <span className="text-xs font-semibold text-red-900">
+                  Исключить {counts.unorderedSantas} чел. и перенести подарки?
+                </span>
+                <button
+                  type="button"
+                  disabled={runningAutoSweep}
+                  onClick={async () => {
+                    setRunningAutoSweep(true);
+                    setSweepReport(null);
+                    try {
+                      const r = await onRunAutoExclude();
+                      setSweepReport(
+                        `Готово! Исключено: ${r.excludedCount}, перенесено оформленных подарков: ${r.transferredCount}, переключено дарителей: ${r.reassignedCount}.`,
+                      );
+                    } finally {
+                      setRunningAutoSweep(false);
+                      setConfirmSweep(false);
+                    }
+                  }}
+                  className="px-2.5 py-1 text-xs font-bold text-white bg-red-600 hover:bg-red-700 rounded"
+                >
+                  {runningAutoSweep ? 'Выполняем...' : 'Да, выполнить'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmSweep(false)}
+                  className="px-2 py-1 text-xs text-slate-600"
+                >
+                  Отмена
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {(sweepReport || settings.autoExcludedAt) && (
+          <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {sweepReport ||
+                `Автоматический срез выполнен: ${new Date(settings.autoExcludedAt!).toLocaleString('ru-RU', { timeZone: 'Asia/Krasnoyarsk' })} (КРСК)`}
+            </span>
+            {settings.autoExcludedAt && (
+              <button
+                type="button"
+                onClick={() => void onUpdateSettings({ autoExcludedAt: null })}
+                className="font-semibold underline underline-offset-2 text-emerald-900"
+              >
+                Разрешить повторный авто-запуск
+              </button>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Search & Status filter */}
@@ -310,11 +492,27 @@ export function PickupDeskView({
                           <div className="text-slate-500">Вместо {santa?.nick ?? '—'}</div>
                         </div>
                       ) : santa ? (
-                        <div>
-                          <div className="font-medium text-slate-900">{santa.nick}</div>
+                        <div className="space-y-1">
+                          <div className="font-medium text-slate-900">
+                            {santa.nick}{' '}
+                            {santa.isExcluded && (
+                              <span className="text-red-700 font-semibold">(исключён)</span>
+                            )}
+                          </div>
                           <div className="text-slate-500 tabular-nums">
                             {getHouseName(santa.building)}
                           </div>
+                          {!santa.isExcluded &&
+                            (recipient.giftStatus === 'pending' ||
+                              (recipient.giftStatus === 'issue' && !recipient.orderMarketplace)) && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleExcluded(santa.id, true)}
+                                className="text-[11px] font-semibold text-red-700 hover:underline"
+                              >
+                                Исключить Санту (не заказал)
+                              </button>
+                            )}
                         </div>
                       ) : (
                         '—'

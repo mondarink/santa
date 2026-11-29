@@ -13,7 +13,7 @@ import type {
   MessengerChannel,
   Participant,
 } from '../src/types.ts';
-import { YARD_HOUSES } from '../src/lib/houses.ts';
+import { DEFAULT_AUTO_EXCLUDE_ISO, YARD_HOUSES } from '../src/lib/houses.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -48,6 +48,7 @@ export interface ParticipantRow {
   awaiting_bot_input: string | null;
   issue_note: string | null;
   covered_by_reserve_id: string | null;
+  is_excluded: number | boolean;
   registered_at: string;
   is_demo: number | boolean;
 }
@@ -58,11 +59,15 @@ function defaultSettings(): EventSettings {
     chatSize: 605,
     buildingsCount: YARD_HOUSES.length,
     budget: '500 ₽',
-    pickupLocation: 'WB / Ozon: Подзолкова 3в, 5а, 5б или 3и (выбирайте ПВЗ без своих личных заказов)',
+    pickupLocation:
+      'WB: Подзолкова 3в, 5а, 3и · Ozon: Подзолкова 3в, 5б, 5а, 3и (без ваших личных заказов)',
     pickupHours: 'Ежедневно 09:00–21:00',
     registrationOpen: true,
     pairedAt: null,
     pvzAnnouncedAt: null,
+    autoExcludeEnabled: true,
+    autoExcludeDeadlineIso: DEFAULT_AUTO_EXCLUDE_ISO,
+    autoExcludedAt: null,
     helpers: [
       { id: 'h-1', nick: '@mondarink', building: 1, role: 'Главный организатор' },
       { id: 'h-2', nick: '@anna_helper', building: 5, role: 'Соорганизатор' },
@@ -73,8 +78,8 @@ function defaultSettings(): EventSettings {
       { id: 'c-2', label: 'Собрать 2–3 резервных Сант', deadline: 'До 3 дек', done: true },
       { id: 'c-3', label: 'Проверить ботов Telegram и MAX перед набором', deadline: 'До 5 дек', done: true },
       { id: 'c-4', label: 'Закрыть запись 10 дек и провести жеребьёвку 11 дек', deadline: '10–11 дек', done: false },
-      { id: 'c-5', label: 'Контролировать заказы на WB/Ozon (быстрая доставка до 27 дек)', deadline: '12–24 дек', done: false },
-      { id: 'c-6', label: 'Подключить резервных Сант по оставшимся заказам', deadline: '25–27 дек', done: false },
+      { id: 'c-5', label: 'Контроль заказов на WB/Ozon (цель 21 дек, авто-срез 24 дек в 20:00)', deadline: '12–24 дек', done: false },
+      { id: 'c-6', label: 'Авто-исключение не заказавших и перенос их подарков подопечным', deadline: '24–27 дек', done: false },
       { id: 'c-7', label: 'Удалить анкеты и личные данные после раздачи', deadline: '28+ дек', done: false },
     ],
   };
@@ -112,6 +117,7 @@ function mapParticipant(row: ParticipantRow): Participant {
     hasPickupQrImage: Boolean(row.pickup_qr_image),
     issueNote: row.issue_note,
     coveredByReserveId: row.covered_by_reserve_id,
+    isExcluded: Boolean(row.is_excluded),
     registeredAt: row.registered_at,
     isDemo: Boolean(row.is_demo),
   };
@@ -217,6 +223,7 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS pickup_qr_image TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS santa_reminded_day TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS awaiting_bot_input TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS is_excluded INTEGER NOT NULL DEFAULT 0;
 
       CREATE TABLE IF NOT EXISTS notifications (
         id TEXT PRIMARY KEY,
@@ -280,6 +287,7 @@ export async function initDatabase(): Promise<void> {
         awaiting_bot_input TEXT,
         issue_note TEXT,
         covered_by_reserve_id TEXT,
+        is_excluded INTEGER NOT NULL DEFAULT 0,
         registered_at TEXT NOT NULL,
         is_demo INTEGER NOT NULL DEFAULT 0
       );
@@ -322,6 +330,7 @@ export async function initDatabase(): Promise<void> {
       'pickup_qr_image TEXT',
       'santa_reminded_day TEXT',
       'awaiting_bot_input TEXT',
+      'is_excluded INTEGER NOT NULL DEFAULT 0',
     ];
     for (const colDef of extraCols) {
       const colName = colDef.split(' ')[0];
@@ -378,7 +387,7 @@ export async function getSettings(): Promise<EventSettings> {
     parsed.pickupLocation.includes('Корпус 1') ||
     parsed.pickupLocation.includes('стеллаж') ||
     parsed.pickupLocation.includes('Мандарин') ||
-    !parsed.pickupLocation.includes('WB')
+    !parsed.pickupLocation.includes('Ozon: Подзолкова')
   ) {
     parsed.pickupLocation = defaults.pickupLocation;
     changed = true;
@@ -410,6 +419,18 @@ export async function getSettings(): Promise<EventSettings> {
     parsed.checklist = defaults.checklist;
     changed = true;
   }
+  if (parsed.autoExcludeEnabled === undefined) {
+    parsed.autoExcludeEnabled = true;
+    changed = true;
+  }
+  if (!parsed.autoExcludeDeadlineIso) {
+    parsed.autoExcludeDeadlineIso = DEFAULT_AUTO_EXCLUDE_ISO;
+    changed = true;
+  }
+  if (parsed.autoExcludedAt === undefined) {
+    parsed.autoExcludedAt = null;
+    changed = true;
+  }
   if (changed) {
     await saveSettings(parsed);
   }
@@ -432,14 +453,18 @@ export async function saveSettings(settings: EventSettings): Promise<void> {
   }
 }
 
-export async function getAllParticipants(): Promise<Participant[]> {
+export async function getAllParticipantRows(): Promise<ParticipantRow[]> {
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query('SELECT * FROM participants ORDER BY registered_at DESC');
-    return (res.rows as ParticipantRow[]).map(mapParticipant);
+    return res.rows as ParticipantRow[];
   }
-  const rows = getSqlite()
+  return getSqlite()
     .prepare('SELECT * FROM participants ORDER BY registered_at DESC')
     .all() as unknown as ParticipantRow[];
+}
+
+export async function getAllParticipants(): Promise<Participant[]> {
+  const rows = await getAllParticipantRows();
   return rows.map(mapParticipant);
 }
 
@@ -676,6 +701,174 @@ export async function updateParticipantGiftStatus(
         'UPDATE participants SET gift_status = ?, issue_note = ?, covered_by_reserve_id = ? WHERE id = ?',
       )
       .run(giftStatus, issueNote, coveredByReserveId, id);
+  }
+}
+
+export async function setParticipantExcluded(id: string, excluded: boolean): Promise<void> {
+  const val = excluded ? 1 : 0;
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET is_excluded = $1 WHERE id = $2', [val, id]);
+  } else {
+    getSqlite().prepare('UPDATE participants SET is_excluded = ? WHERE id = ?').run(val, id);
+  }
+}
+
+export async function reassignSantaRecipient(
+  santaId: string,
+  newRecipientId: string | null,
+): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET assigned_recipient_id = $1 WHERE id = $2', [
+      newRecipientId,
+      santaId,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET assigned_recipient_id = ? WHERE id = ?')
+      .run(newRecipientId, santaId);
+  }
+}
+
+export async function applyExcludedRecordState(params: {
+  id: string;
+  giftStatus: string;
+  issueNote: string | null;
+  clearIncomingGift: boolean;
+}): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    if (params.clearIncomingGift) {
+      await getPg().query(
+        `UPDATE participants
+         SET is_excluded = 1,
+             assigned_recipient_id = NULL,
+             gift_status = $1,
+             issue_note = $2,
+             order_marketplace = NULL,
+             order_pvz_address = NULL,
+             pickup_target_date = NULL,
+             pickup_day_label = NULL,
+             pickup_code_text = NULL,
+             pickup_qr_image = NULL,
+             santa_reminded_day = NULL,
+             awaiting_bot_input = NULL,
+             covered_by_reserve_id = NULL
+         WHERE id = $3`,
+        [params.giftStatus, params.issueNote, params.id],
+      );
+    } else {
+      await getPg().query(
+        `UPDATE participants
+         SET is_excluded = 1,
+             assigned_recipient_id = NULL,
+             gift_status = $1,
+             issue_note = $2,
+             awaiting_bot_input = NULL
+         WHERE id = $3`,
+        [params.giftStatus, params.issueNote, params.id],
+      );
+    }
+  } else {
+    if (params.clearIncomingGift) {
+      getSqlite()
+        .prepare(
+          `UPDATE participants
+           SET is_excluded = 1,
+               assigned_recipient_id = NULL,
+               gift_status = ?,
+               issue_note = ?,
+               order_marketplace = NULL,
+               order_pvz_address = NULL,
+               pickup_target_date = NULL,
+               pickup_day_label = NULL,
+               pickup_code_text = NULL,
+               pickup_qr_image = NULL,
+               santa_reminded_day = NULL,
+               awaiting_bot_input = NULL,
+               covered_by_reserve_id = NULL
+           WHERE id = ?`,
+        )
+        .run(params.giftStatus, params.issueNote, params.id);
+    } else {
+      getSqlite()
+        .prepare(
+          `UPDATE participants
+           SET is_excluded = 1,
+               assigned_recipient_id = NULL,
+               gift_status = ?,
+               issue_note = ?,
+               awaiting_bot_input = NULL
+           WHERE id = ?`,
+        )
+        .run(params.giftStatus, params.issueNote, params.id);
+    }
+  }
+}
+
+export async function applyTransferredGiftState(params: {
+  recipientId: string;
+  giftStatus: string;
+  orderMarketplace: string | null;
+  orderPvzAddress: string | null;
+  coveredByReserveId: string | null;
+}): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET gift_status = $1,
+           order_marketplace = $2,
+           order_pvz_address = $3,
+           covered_by_reserve_id = $4,
+           pickup_target_date = NULL,
+           pickup_day_label = NULL,
+           pickup_code_text = NULL,
+           pickup_qr_image = NULL,
+           santa_reminded_day = NULL,
+           issue_note = NULL
+       WHERE id = $5`,
+      [
+        params.giftStatus,
+        params.orderMarketplace,
+        params.orderPvzAddress,
+        params.coveredByReserveId,
+        params.recipientId,
+      ],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET gift_status = ?,
+             order_marketplace = ?,
+             order_pvz_address = ?,
+             covered_by_reserve_id = ?,
+             pickup_target_date = NULL,
+             pickup_day_label = NULL,
+             pickup_code_text = NULL,
+             pickup_qr_image = NULL,
+             santa_reminded_day = NULL,
+             issue_note = NULL
+         WHERE id = ?`,
+      )
+      .run(
+        params.giftStatus,
+        params.orderMarketplace,
+        params.orderPvzAddress,
+        params.coveredByReserveId,
+        params.recipientId,
+      );
+  }
+}
+
+export async function clearParticipantIssueNote(id: string): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants SET gift_status = 'pending', issue_note = NULL WHERE id = $1`,
+      [id],
+    );
+  } else {
+    getSqlite()
+      .prepare(`UPDATE participants SET gift_status = 'pending', issue_note = NULL WHERE id = ?`)
+      .run(id);
   }
 }
 

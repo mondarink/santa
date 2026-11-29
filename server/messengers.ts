@@ -27,11 +27,14 @@ import {
   type ParticipantRow,
 } from './db.ts';
 import {
-  ALLOWED_PVZ_ADDRESSES,
+  AUTO_EXCLUDE_DEADLINE_LABEL,
+  getAllowedPvzAddresses,
   getHouseName,
   getKrasnoyarskHour,
   getKrasnoyarskTodayIso,
   getPickupDayOptions,
+  isAllowedPvzForMarketplace,
+  ORDER_DEADLINE_LABEL,
 } from '../src/lib/houses.ts';
 import type { MarketplaceType } from '../src/types.ts';
 
@@ -514,6 +517,11 @@ export async function notifyParticipant(params: {
   return { deliveredTelegram, deliveredMax };
 }
 
+export async function notifyAdminTelegram(text: string): Promise<boolean> {
+  if (!TELEGRAM_ADMIN_CHAT_ID || !isTelegramEnabled()) return false;
+  return sendTelegramText(TELEGRAM_ADMIN_CHAT_ID, text);
+}
+
 // ============================================================================
 // SHARED MARKETPLACE DELIVERY WORKFLOW (USED BY WEB, TELEGRAM BOT & MAX BOT)
 // ============================================================================
@@ -533,6 +541,25 @@ async function getRecipientForSanta(santa: ParticipantRow): Promise<ParticipantR
   return undefined;
 }
 
+export async function getOutgoingMutualBlocker(participant: ParticipantRow): Promise<{
+  blocked: boolean;
+  recipientNick?: string;
+}> {
+  if (participant.is_reserve_santa || !participant.assigned_recipient_id) {
+    return { blocked: false };
+  }
+  const target = await getParticipantRowById(participant.assigned_recipient_id);
+  if (
+    target &&
+    !target.covered_by_reserve_id &&
+    (target.gift_status === 'pending' ||
+      (target.gift_status === 'issue' && !target.order_marketplace))
+  ) {
+    return { blocked: true, recipientNick: target.nick };
+  }
+  return { blocked: false };
+}
+
 export async function processSantaOrdered(params: {
   santaId: string;
   marketplace: MarketplaceType;
@@ -540,6 +567,22 @@ export async function processSantaOrdered(params: {
 }): Promise<{ ok: boolean; error?: string }> {
   const santa = await getParticipantRowById(params.santaId);
   if (!santa) return { ok: false, error: 'Участник не найден.' };
+  if (santa.is_excluded) {
+    return {
+      ok: false,
+      error:
+        'Вы исключены из игры организатором, так как подарок не был заказан вовремя. Напишите @mondarink.',
+    };
+  }
+  if (!isAllowedPvzForMarketplace(params.marketplace, params.pvzAddress)) {
+    return {
+      ok: false,
+      error:
+        params.marketplace === 'wb'
+          ? 'Для Wildberries доступны только ПВЗ: Подзолкова 3в, 5а или 3и.'
+          : 'Для Ozon доступны ПВЗ: Подзолкова 3в, 5б, 5а или 3и.',
+    };
+  }
 
   const rec = await getRecipientForSanta(santa);
   if (!rec) return { ok: false, error: 'Получатель пока не назначен (ждём жеребьёвку 11 декабря).' };
@@ -570,6 +613,12 @@ export async function processSantaArrivedPvz(params: {
 }): Promise<{ ok: boolean; error?: string }> {
   const santa = await getParticipantRowById(params.santaId);
   if (!santa) return { ok: false, error: 'Участник не найден.' };
+  if (santa.is_excluded) {
+    return {
+      ok: false,
+      error: 'Вы исключены из игры организатором. По вопросам напишите @mondarink.',
+    };
+  }
 
   const rec = await getRecipientForSanta(santa);
   if (!rec) return { ok: false, error: 'Получатель пока не назначен.' };
@@ -585,19 +634,29 @@ export async function processSantaArrivedPvz(params: {
   const pvz = freshRec.order_pvz_address || 'пункт выдачи по адресу из заказа';
   const dayOptions = getPickupDayOptions();
 
+  const blocker = await getOutgoingMutualBlocker(freshRec);
+
   await notifyParticipant({
     participantId: rec.id,
     title: 'Ваш подарок приехал в ПВЗ!',
-    body:
-      `Подарок ждёт вас в ПВЗ ${mpLabel} по адресу: ${pvz}.\n\n` +
-      `Выберите кнопкой ниже (или на сайте santa.cuddle.su), в какой день вы пойдёте его забирать — и в этот день мы пришлём вам код выдачи:`,
-    buttons: [
-      dayOptions.map((opt) => ({
-        text: `📅 ${opt.label}`,
-        action: `rec_day:${opt.offsetDays}`,
-      })),
-      [{ text: '🆘 Нужна помощь', action: 'santa_issue' }],
-    ],
+    body: blocker.blocked
+      ? `Ваш подарок уже в ПВЗ ${mpLabel} (${pvz})!\n\n` +
+        `🔒 Но выбор дня и код выдачи пока заблокированы: вы ещё не заказали подарок соседу ${blocker.recipientNick || ''}.\n` +
+        `Оформите заказ до ${ORDER_DEADLINE_LABEL} и нажмите «Заказал на WB / Ozon» (на сайте или в разделе «🎁 Кому я дарю») — сразу после этого откроется выдача! Без заказа участие аннулируется организатором.`
+      : `Подарок ждёт вас в ПВЗ ${mpLabel} по адресу: ${pvz}.\n\n` +
+        `Выберите кнопкой ниже (или на сайте santa.cuddle.su), в какой день вы пойдёте его забирать — и в этот день мы пришлём вам код выдачи:`,
+    buttons: blocker.blocked
+      ? [
+          [{ text: '🛒 Отметить заказ соседу', action: 'santa_target' }],
+          [{ text: '🆘 Нужна помощь', action: 'santa_issue' }],
+        ]
+      : [
+          dayOptions.map((opt) => ({
+            text: `📅 ${opt.label}`,
+            action: `rec_day:${opt.offsetDays}`,
+          })),
+          [{ text: '🆘 Нужна помощь', action: 'santa_issue' }],
+        ],
   });
 
   return { ok: true };
@@ -609,6 +668,21 @@ export async function processRecipientChooseDay(params: {
 }): Promise<{ ok: boolean; error?: string; dayLabel?: string }> {
   const rec = await getParticipantRowById(params.recipientId);
   if (!rec) return { ok: false, error: 'Участник не найден.' };
+  if (rec.is_excluded) {
+    return {
+      ok: false,
+      error:
+        'Вы исключены организатором из игры, так как подарок не был заказан вовремя. Получение подарка аннулировано.',
+    };
+  }
+
+  const blocker = await getOutgoingMutualBlocker(rec);
+  if (blocker.blocked) {
+    return {
+      ok: false,
+      error: `Сначала закажите подарок для соседа ${blocker.recipientNick || ''} на WB/Ozon (до ${ORDER_DEADLINE_LABEL}) и нажмите «Я заказал подарок»! Без вашего заказа получение подарка заблокировано.`,
+    };
+  }
 
   const options = getPickupDayOptions();
   const chosen = options.find((o) => o.offsetDays === params.offsetDays) ?? options[0];
@@ -658,6 +732,12 @@ export async function processSantaSendCode(params: {
 }): Promise<{ ok: boolean; error?: string }> {
   const santa = await getParticipantRowById(params.santaId);
   if (!santa) return { ok: false, error: 'Участник не найден.' };
+  if (santa.is_excluded) {
+    return {
+      ok: false,
+      error: 'Вы исключены из игры организатором. По вопросам напишите @mondarink.',
+    };
+  }
 
   const rec = await getRecipientForSanta(santa);
   if (!rec) return { ok: false, error: 'Получатель пока не назначен.' };
@@ -723,8 +803,21 @@ export async function processConfirmPickedUp(params: {
 }): Promise<{ ok: boolean; error?: string }> {
   const actor = await getParticipantRowById(params.actorId);
   if (!actor) return { ok: false, error: 'Участник не найден.' };
+  if (actor.is_excluded) {
+    return {
+      ok: false,
+      error: 'Вы исключены из игры организатором. Напишите @mondarink.',
+    };
+  }
 
   if (params.mode === 'recipient') {
+    const blocker = await getOutgoingMutualBlocker(actor);
+    if (blocker.blocked) {
+      return {
+        ok: false,
+        error: `Сначала закажите подарок для соседа ${blocker.recipientNick || ''} и нажмите «Я заказал подарок».`,
+      };
+    }
     await markGiftPickedUp(actor.id);
     const santa = await getActiveSantaForRecipient(actor);
     if (santa) {
@@ -753,6 +846,19 @@ export async function processConfirmPickedUp(params: {
 export async function processRecipientBadCode(recipientId: string): Promise<{ ok: boolean; error?: string }> {
   const rec = await getParticipantRowById(recipientId);
   if (!rec) return { ok: false, error: 'Участник не найден.' };
+  if (rec.is_excluded) {
+    return {
+      ok: false,
+      error: 'Вы исключены из игры организатором. Напишите @mondarink.',
+    };
+  }
+  const blocker = await getOutgoingMutualBlocker(rec);
+  if (blocker.blocked) {
+    return {
+      ok: false,
+      error: `Сначала закажите подарок для соседа ${blocker.recipientNick || ''} и нажмите «Я заказал подарок».`,
+    };
+  }
 
   await markCodeInvalidByRecipient(rec.id);
   const santa = await getActiveSantaForRecipient(rec);
@@ -826,6 +932,13 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
   text: string;
   buttons: ButtonRows;
 }> {
+  if (me.is_excluded) {
+    return {
+      text: '⛔ Ваше участие в «Тайном Санте» аннулировано организатором, так как подарок соседу не был заказан вовремя. По вопросам напишите @mondarink.',
+      buttons: [[{ text: '🆘 Написать организатору', action: 'santa_issue' }]],
+    };
+  }
+
   if (me.is_reserve_santa && !me.assigned_recipient_id) {
     const rec = await getRecipientForSanta(me);
     if (!rec) {
@@ -856,9 +969,10 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
     return {
       text:
         baseCard +
-        `Шаг сейчас: закажите подарок (~500 ₽) с БЫСТРОЙ доставкой (до 27 дек, не из-за границы!) на ОДИН из 4 ПВЗ, где у вас нет своих покупок:\n` +
-        `• Подзолкова 3в\n• Подзолкова 5а\n• Подзолкова 5б\n• Подзолкова 3и\n\n` +
-        `Когда оформите заказ, нажмите кнопку ниже:`,
+        `Шаг сейчас: до ${ORDER_DEADLINE_LABEL} закажите подарок (~500 ₽) с БЫСТРОЙ доставкой (до 27 дек, не из-за границы!) на ПВЗ без ваших личных покупок:\n` +
+        `• Wildberries: Подзолкова 3в, 5а, 3и\n` +
+        `• Ozon: Подзолкова 3в, 5б, 5а, 3и\n\n` +
+        `⚠️ Важно: сразу после оформления нажмите кнопку ниже! Пока вы не отметите заказ, получение вашего собственного подарка закрыто. При отсутствии заказа после ${AUTO_EXCLUDE_DEADLINE_LABEL} система автоматически исключит вас из круга, а ваш входящий подарок перенесёт вашему подопечному.`,
       buttons: [
         [
           { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
@@ -940,6 +1054,13 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
   text: string;
   buttons: ButtonRows;
 }> {
+  if (me.is_excluded) {
+    return {
+      text: '⛔ Вы исключены из игры организатором, так как не заказали подарок соседу в срок. Получение подарка аннулировано. По вопросам напишите @mondarink.',
+      buttons: [[{ text: '🆘 Написать организатору', action: 'santa_issue' }]],
+    };
+  }
+
   if (me.is_reserve_santa) {
     return {
       text: 'У запасных Сант свой подарок не разыгрывается — вы помогаете с подстраховкой соседей.',
@@ -952,6 +1073,30 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
     return {
       text: `Жеребьёвка пройдёт 11 декабря — после неё здесь появится статус вашего подарка.\nВаш PIN для сайта santa.cuddle.su: ${me.pin_code}`,
       buttons: MAIN_MENU_BUTTONS,
+    };
+  }
+
+  const blocker = await getOutgoingMutualBlocker(me);
+  if (blocker.blocked) {
+    const incomingHint =
+      me.gift_status === 'arrived_pvz' ||
+      me.gift_status === 'pickup_day_chosen' ||
+      me.gift_status === 'code_sent'
+        ? 'Ваш подарок уже приехал в ПВЗ и ждёт!'
+        : me.gift_status === 'ordered'
+          ? 'Ваш Санта уже оформил заказ для вас.'
+          : 'Ваш Санта скоро закажет подарок.';
+
+    return {
+      text:
+        `🔒 Получение вашего подарка заблокировано правилом взаимности!\n\n` +
+        `${incomingHint}\n` +
+        `Но вы ещё не заказали подарок для соседа ${blocker.recipientNick || ''} (или не нажали кнопку заказа).\n\n` +
+        `Оформите заказ на WB или Ozon до ${ORDER_DEADLINE_LABEL} и отметьте его в «🎁 Кому я дарю» — сразу после этого откроется выбор дня и код выдачи. При отсутствии заказа участие будет исключено организатором.`,
+      buttons: [
+        [{ text: '🛒 Заказать и отметить подарок соседу', action: 'santa_target' }],
+        [{ text: '🆘 Нужна помощь', action: 'santa_issue' }],
+      ],
     };
   }
 
@@ -1044,6 +1189,14 @@ async function handleBotAction(
     return;
   }
 
+  if (me.is_excluded && action !== 'santa_issue') {
+    await send(
+      '⛔ Ваше участие в игре аннулировано организатором, так как подарок соседу не был заказан вовремя. По вопросам напишите @mondarink.',
+      [[{ text: '🆘 Написать организатору', action: 'santa_issue' }]],
+    );
+    return;
+  }
+
   if (action === 'santa_target') {
     const view = await renderSantaTargetView(me);
     await send(view.text, view.buttons);
@@ -1068,18 +1221,19 @@ async function handleBotAction(
     }
     const mp: MarketplaceType = action === 'santa_mp:ozon' ? 'ozon' : 'wb';
     const mpLabel = formatMarketplaceLabel(mp);
+    const allowedPvzs = getAllowedPvzAddresses(mp);
+    const pvzRows: ButtonRows = [];
+    for (let i = 0; i < allowedPvzs.length; i += 2) {
+      const row = [{ text: `📍 ${allowedPvzs[i]}`, action: `santa_pvz:${mp}:${i}` }];
+      if (allowedPvzs[i + 1]) {
+        row.push({ text: `📍 ${allowedPvzs[i + 1]}`, action: `santa_pvz:${mp}:${i + 1}` });
+      }
+      pvzRows.push(row);
+    }
+
     await send(
-      `Выберите ПВЗ ${mpLabel}, на который вы заказали подарок (только один из 4 разрешённых пунктов, где НЕТ ваших личных заказов):`,
-      [
-        [
-          { text: `📍 ${ALLOWED_PVZ_ADDRESSES[0]}`, action: `santa_pvz:${mp}:0` },
-          { text: `📍 ${ALLOWED_PVZ_ADDRESSES[1]}`, action: `santa_pvz:${mp}:1` },
-        ],
-        [
-          { text: `📍 ${ALLOWED_PVZ_ADDRESSES[2]}`, action: `santa_pvz:${mp}:2` },
-          { text: `📍 ${ALLOWED_PVZ_ADDRESSES[3]}`, action: `santa_pvz:${mp}:3` },
-        ],
-      ],
+      `Выберите ПВЗ ${mpLabel}, на который вы заказали подарок (доступно ${allowedPvzs.length} пункта без ваших личных заказов):`,
+      pvzRows,
     );
     return;
   }
@@ -1096,7 +1250,12 @@ async function handleBotAction(
     }
     const [, mpRaw, idxRaw] = action.split(':');
     const mp: MarketplaceType = mpRaw === 'ozon' ? 'ozon' : 'wb';
-    const pvz = ALLOWED_PVZ_ADDRESSES[Number(idxRaw)] ?? ALLOWED_PVZ_ADDRESSES[0];
+    const allowedPvzs = getAllowedPvzAddresses(mp);
+    const pvz = allowedPvzs[Number(idxRaw)];
+    if (!pvz) {
+      await send('Некорректный адрес ПВЗ. Нажмите «🎁 Кому я дарю» и выберите ПВЗ заново.', MAIN_MENU_BUTTONS);
+      return;
+    }
     const res = await processSantaOrdered({ santaId: me.id, marketplace: mp, pvzAddress: pvz });
     if (!res.ok) {
       await send(res.error || 'Не удалось сохранить заказ.');
@@ -1490,7 +1649,7 @@ export function startTelegramPolling(): void {
               await sendTelegramText(
                 chatId,
                 `Готово! Telegram подключён для ${row.nick} (PIN для сайта: ${row.pin_code}).\n\n` +
-                  `11 декабря сюда придёт карточка вашего получателя. Заказываем подарок на WB/Ozon на удобный ПВЗ (3в, 5а, 5б или 3и) без своих личных покупок, а потом в нужный день передаём код выдачи прямо через бота!\n\n` +
+                  `11 декабря сюда придёт карточка вашего получателя. Заказываем подарок до ${ORDER_DEADLINE_LABEL} на WB (Подзолкова 3в, 5а, 3и) или Ozon (3в, 5б, 5а, 3и) и нажимаем «Я заказал» (без этого получение вашего подарка закрыто; ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие автоматически исключаются с переносом их подарков).\n\n` +
                   `Меню управления:`,
                 toTgKeyboard(MAIN_MENU_BUTTONS),
               );
@@ -1646,7 +1805,7 @@ export function startMaxPolling(): void {
                 await sendMaxText(
                   rawChatId,
                   `Готово! MAX подключён для ${row.nick} (PIN для сайта: ${row.pin_code}).\n\n` +
-                    `11 декабря сюда придёт карточка вашего получателя, а потом через бота передадим код выдачи WB/Ozon.\n\nУправлять можно кнопками ниже:`,
+                    `11 декабря сюда придёт карточка вашего получателя. Заказываем подарок до ${ORDER_DEADLINE_LABEL} на WB (3в, 5а, 3и) или Ozon (3в, 5б, 5а, 3и) и обязательно жмём «Я заказал» (${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие автоматически исключаются с переносом подарка подопечному).\n\nУправлять можно кнопками ниже:`,
                 );
                 continue;
               }

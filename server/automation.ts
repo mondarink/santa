@@ -1,0 +1,484 @@
+import {
+  applyExcludedRecordState,
+  applyTransferredGiftState,
+  clearParticipantIssueNote,
+  getAllParticipantRows,
+  getParticipantRowById,
+  getSettings,
+  insertBroadcast,
+  reassignSantaRecipient,
+  saveSettings,
+  setParticipantExcluded,
+  type ParticipantRow,
+} from './db.ts';
+import {
+  AUTO_EXCLUDE_DEADLINE_LABEL,
+  getHouseName,
+  ORDER_DEADLINE_LABEL,
+} from '../src/lib/houses.ts';
+import {
+  formatGiftStatusRussian,
+  formatMarketplaceLabel,
+  notifyAdminTelegram,
+  notifyParticipant,
+} from './messengers.ts';
+
+export interface SpliceResult {
+  excludedCount: number;
+  transferredCount: number;
+  reassignedCount: number;
+  excludedNicks: string[];
+  transfers: Array<{ fromSantaNick: string; skippedNick: string; toRecipientNick: string; hadGift: boolean }>;
+}
+
+function hasActiveGiftPayload(row: ParticipantRow): boolean {
+  return (
+    row.gift_status !== 'pending' &&
+    row.gift_status !== 'picked_up' &&
+    !(row.gift_status === 'issue' && !row.order_marketplace)
+  );
+}
+
+function needsGift(row: ParticipantRow, excludingSet: Set<string>): boolean {
+  return (
+    !row.is_excluded &&
+    !excludingSet.has(row.id) &&
+    !row.is_reserve_santa &&
+    !row.covered_by_reserve_id &&
+    (row.gift_status === 'pending' || (row.gift_status === 'issue' && !row.order_marketplace))
+  );
+}
+
+export async function excludeAndSpliceBatch(
+  rawTargetIds: string[],
+  mode: 'manual' | 'auto',
+): Promise<SpliceResult> {
+  const allRows = await getAllParticipantRows();
+  const byId = new Map(allRows.map((r) => [r.id, r]));
+
+  const targetSet = new Set(
+    rawTargetIds.filter((id) => {
+      const r = byId.get(id);
+      return Boolean(r && !r.is_excluded && !r.is_reserve_santa);
+    }),
+  );
+
+  if (targetSet.size === 0) {
+    return {
+      excludedCount: 0,
+      transferredCount: 0,
+      reassignedCount: 0,
+      excludedNicks: [],
+      transfers: [],
+    };
+  }
+
+  const claimedRecipientIds = new Set<string>();
+  const giftTransferredTo = new Map<string, string>();
+  const handledChainHeads = new Set<string>();
+  const pendingNotifications: Array<() => Promise<unknown>> = [];
+  const transfers: SpliceResult['transfers'] = [];
+  let transferredCount = 0;
+  let reassignedCount = 0;
+
+  // Walk from every active non-excluded Santa whose current target is in targetSet
+  const activeOuterSantas = allRows.filter(
+    (r) =>
+      !r.is_excluded &&
+      !r.is_reserve_santa &&
+      !targetSet.has(r.id) &&
+      r.assigned_recipient_id &&
+      targetSet.has(r.assigned_recipient_id),
+  );
+
+  for (const santaA of activeOuterSantas) {
+    const headId = santaA.assigned_recipient_id!;
+    const head = byId.get(headId);
+    if (!head) continue;
+
+    // Follow chain through consecutive excluded participants until first active non-excluded recipient B
+    const chainVisited = new Set<string>([santaA.id]);
+    let curr: ParticipantRow | undefined = head;
+    while (curr && targetSet.has(curr.id) && !chainVisited.has(curr.id)) {
+      chainVisited.add(curr.id);
+      handledChainHeads.add(curr.id);
+      curr = curr.assigned_recipient_id ? byId.get(curr.assigned_recipient_id) : undefined;
+    }
+
+    let recipientB: ParticipantRow | undefined =
+      curr && !curr.is_excluded && !targetSet.has(curr.id) && curr.id !== santaA.id
+        ? curr
+        : undefined;
+
+    // If B already has an active gift (e.g. manual exclude of a Santa who had ordered) or no valid B, pick fallback neighbor needing a gift
+    if (!recipientB || !needsGift(recipientB, targetSet) || claimedRecipientIds.has(recipientB.id)) {
+      recipientB = allRows.find(
+        (r) => r.id !== santaA.id && needsGift(r, targetSet) && !claimedRecipientIds.has(r.id),
+      );
+    }
+
+    const activeGiftOnHead = hasActiveGiftPayload(head);
+
+    if (recipientB) {
+      claimedRecipientIds.add(recipientB.id);
+      await reassignSantaRecipient(santaA.id, recipientB.id);
+      reassignedCount += 1;
+
+      const bHouse = getHouseName(Number(recipientB.building));
+
+      if (activeGiftOnHead) {
+        const nextStatus =
+          head.gift_status === 'pickup_day_chosen' || head.gift_status === 'code_sent'
+            ? 'arrived_pvz'
+            : head.gift_status;
+
+        await applyTransferredGiftState({
+          recipientId: recipientB.id,
+          giftStatus: nextStatus,
+          orderMarketplace: head.order_marketplace,
+          orderPvzAddress: head.order_pvz_address,
+          coveredByReserveId: null,
+        });
+
+        giftTransferredTo.set(head.id, recipientB.nick);
+        transferredCount += 1;
+        transfers.push({
+          fromSantaNick: santaA.nick,
+          skippedNick: head.nick,
+          toRecipientNick: recipientB.nick,
+          hadGift: true,
+        });
+
+        const mpLabel = formatMarketplaceLabel(head.order_marketplace);
+        const pvz = head.order_pvz_address || 'ПВЗ по заказу';
+        const statusLabel = formatGiftStatusRussian(nextStatus);
+
+        pendingNotifications.push(() =>
+          notifyParticipant({
+            participantId: santaA.id,
+            title: `🔄 Подарок перенесён соседу ${recipientB!.nick}`,
+            body:
+              `Прежний получатель ${head.nick} исключён из-за отсутствия заказа, поэтому ваш оформленный заказ (${mpLabel} · ${pvz}) НЕ пропал — система автоматически перенесла его соседу ${recipientB!.nick} (${bHouse}, подъезд ${recipientB!.entrance}).\n` +
+              `Ничего перезаказывать не нужно! Дальше статус и код выдачи пойдут для ${recipientB!.nick}.`,
+            buttons:
+              nextStatus === 'ordered'
+                ? [
+                    [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
+                    [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+                  ]
+                : [[{ text: '🎁 Кому я дарю', action: 'santa_target' }]],
+          }),
+        );
+
+        pendingNotifications.push(() =>
+          notifyParticipant({
+            participantId: recipientB!.id,
+            title: '🎁 Вам автоматически перенесён подарок!',
+            body:
+              `Ваш прежний Санта не оформил заказ и был исключён, но система сразу перенаправила вам уже заказанный подарок от соседа (${mpLabel} · ${pvz})!\n` +
+              `Текущий статус: ${statusLabel}.\n` +
+              (nextStatus === 'arrived_pvz'
+                ? 'Подарок уже в ПВЗ — выберите удобный день получения:'
+                : 'Как только заказ прибудет в ПВЗ, вы сразу выберете день и получите код выдачи.'),
+            buttons:
+              nextStatus === 'arrived_pvz'
+                ? [
+                    [
+                      { text: '📅 Сегодня', action: 'rec_day:0' },
+                      { text: '📅 Завтра', action: 'rec_day:1' },
+                      { text: '📅 Послезавтра', action: 'rec_day:2' },
+                    ],
+                  ]
+                : [[{ text: '🎀 Мой подарок', action: 'santa_my_gift' }]],
+          }),
+        );
+      } else {
+        if (recipientB.gift_status === 'issue') {
+          await clearParticipantIssueNote(recipientB.id);
+        }
+        transfers.push({
+          fromSantaNick: santaA.nick,
+          skippedNick: head.nick,
+          toRecipientNick: recipientB.nick,
+          hadGift: false,
+        });
+
+        pendingNotifications.push(() =>
+          notifyParticipant({
+            participantId: santaA.id,
+            title: `🔄 Новый получатель вместо ${head.nick}: ${recipientB!.nick}`,
+            body:
+              `⛔ Участник ${head.nick} исключён (не заказал подарок) — покупать ему подарок НЕ нужно!\n` +
+              `✅ Система автоматически переключила вас на соседа ${recipientB!.nick} (${bHouse}, подъезд ${recipientB!.entrance}).\n` +
+              `Интересы: ${recipientB!.interests}\n` +
+              `Пожелания: ${recipientB!.wishes}\n\n` +
+              `Закажите подарок для ${recipientB!.nick} на WB (Подзолкова 3в, 5а, 3и) или Ozon (3в, 5б, 5а, 3и) и отметьте кнопкой ниже:`,
+            buttons: [
+              [
+                { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
+                { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
+              ],
+            ],
+          }),
+        );
+
+        pendingNotifications.push(() =>
+          notifyParticipant({
+            participantId: recipientB!.id,
+            title: '🎄 Вам автоматически назначен новый Санта!',
+            body: 'Ваш прежний Санта был исключён за неактивность, но система сразу передала вашу анкету другому соседу из двора. Ожидайте уведомления о заказе!',
+          }),
+        );
+      }
+    } else {
+      // No uncovered recipient remaining (e.g. tiny 2-person cycle)
+      await reassignSantaRecipient(santaA.id, null);
+      if (activeGiftOnHead) {
+        pendingNotifications.push(() =>
+          notifyParticipant({
+            participantId: santaA.id,
+            title: `⛔ Получатель ${head.nick} исключён`,
+            body:
+              `Участник ${head.nick} исключён за неактивность, и свободных получателей без подарка в круге не осталось.\n` +
+              `Напишите @mondarink, чтобы перенаправить или отменить заказ (${formatMarketplaceLabel(head.order_marketplace)}).`,
+          }),
+        );
+        pendingNotifications.push(() =>
+          notifyAdminTelegram(
+            `⚠️ ${head.nick} исключён, у его дарителя ${santaA.nick} уже оформлен заказ, но свободного получателя не нашлось — проверьте вручную.`,
+          ),
+        );
+      } else {
+        pendingNotifications.push(() =>
+          notifyParticipant({
+            participantId: santaA.id,
+            title: `⛔ Стоп по заказу для ${head.nick}`,
+            body:
+              `Участник ${head.nick} исключён из игры за отсутствие заказа. Пожалуйста, НЕ оформляйте ему подарок!`,
+          }),
+        );
+      }
+    }
+  }
+
+  // Handle rare case: excluded node was covered by a Reserve Santa directly
+  for (const xId of targetSet) {
+    const x = byId.get(xId)!;
+    if (!x.covered_by_reserve_id || handledChainHeads.has(xId) || !hasActiveGiftPayload(x)) continue;
+    let curr: ParticipantRow | undefined = x.assigned_recipient_id
+      ? byId.get(x.assigned_recipient_id)
+      : undefined;
+    const seen = new Set<string>([x.id]);
+    while (curr && targetSet.has(curr.id) && !seen.has(curr.id)) {
+      seen.add(curr.id);
+      curr = curr.assigned_recipient_id ? byId.get(curr.assigned_recipient_id) : undefined;
+    }
+    const targetB =
+      curr && needsGift(curr, targetSet) && !claimedRecipientIds.has(curr.id)
+        ? curr
+        : allRows.find((r) => needsGift(r, targetSet) && !claimedRecipientIds.has(r.id));
+
+    if (targetB) {
+      claimedRecipientIds.add(targetB.id);
+      const nextStatus =
+        x.gift_status === 'pickup_day_chosen' || x.gift_status === 'code_sent'
+          ? 'arrived_pvz'
+          : x.gift_status;
+      await applyTransferredGiftState({
+        recipientId: targetB.id,
+        giftStatus: nextStatus,
+        orderMarketplace: x.order_marketplace,
+        orderPvzAddress: x.order_pvz_address,
+        coveredByReserveId: x.covered_by_reserve_id,
+      });
+      giftTransferredTo.set(x.id, targetB.nick);
+      transferredCount += 1;
+    }
+  }
+
+  // Finally mark all targets excluded, detached, and notify them
+  const excludedNicks: string[] = [];
+  for (const xId of targetSet) {
+    const x = byId.get(xId)!;
+    excludedNicks.push(x.nick);
+    const movedToNick = giftTransferredTo.get(xId);
+    const issueNote = movedToNick
+      ? `${mode === 'auto' ? 'Авто-исключён' : 'Исключён'}: подарок перенесён → ${movedToNick}`
+      : `${mode === 'auto' ? 'Авто-исключён' : 'Исключён'} (не заказал подарок)`;
+
+    await applyExcludedRecordState({
+      id: xId,
+      giftStatus: 'issue',
+      issueNote,
+      clearIncomingGift: Boolean(movedToNick) || !hasActiveGiftPayload(x),
+    });
+
+    pendingNotifications.push(() =>
+      notifyParticipant({
+        participantId: xId,
+        title: '⛔ Участие в «Тайном Санте» аннулировано',
+        body:
+          (mode === 'auto'
+            ? `Истёк крайний срок оформления заказа (${AUTO_EXCLUDE_DEADLINE_LABEL}), а отметка «Я заказал подарок» так и не была нажата.\n`
+            : `Организатор исключил вас из игры, так как подарок соседу не был заказан вовремя (до ${ORDER_DEADLINE_LABEL}).\n`) +
+          (movedToNick
+            ? 'Вы удалены из активного круга: ваш входящий подарок автоматически перенесён тому, кто остался без дарителя. Получение для вас закрыто.'
+            : 'Ваш даритель получил уведомление не покупать вам подарок, а получение на сайте и в боте закрыто.') +
+          '\nЕсли произошла ошибка — напишите @mondarink.',
+      }),
+    );
+  }
+
+  // Execute notifications in parallel batches safely
+  for (let i = 0; i < pendingNotifications.length; i += 8) {
+    await Promise.allSettled(pendingNotifications.slice(i, i + 8).map((fn) => fn()));
+  }
+
+  return {
+    excludedCount: targetSet.size,
+    transferredCount,
+    reassignedCount,
+    excludedNicks,
+    transfers,
+  };
+}
+
+export async function excludeAndSpliceParticipant(
+  participantId: string,
+  excluded: boolean,
+): Promise<SpliceResult> {
+  if (excluded) {
+    return excludeAndSpliceBatch([participantId], 'manual');
+  }
+
+  const existing = await getParticipantRowById(participantId);
+  if (existing) {
+    await setParticipantExcluded(existing.id, false);
+    if (existing.gift_status === 'issue' && !existing.order_marketplace) {
+      await clearParticipantIssueNote(existing.id);
+    }
+    await notifyParticipant({
+      participantId: existing.id,
+      title: 'Участие в «Тайном Санте» восстановлено',
+      body: 'Организатор снял ограничение с вашей анкеты. Проверьте статус на santa.cuddle.su или в боте.',
+    });
+  }
+  return {
+    excludedCount: 0,
+    transferredCount: 0,
+    reassignedCount: 0,
+    excludedNicks: [],
+    transfers: [],
+  };
+}
+
+let sweepInProgress = false;
+
+export async function runAutoExcludeSweep(options: {
+  triggeredBy: 'auto' | 'manual';
+}): Promise<SpliceResult> {
+  if (sweepInProgress) {
+    return {
+      excludedCount: 0,
+      transferredCount: 0,
+      reassignedCount: 0,
+      excludedNicks: [],
+      transfers: [],
+    };
+  }
+  sweepInProgress = true;
+  try {
+    const settings = await getSettings();
+    if (!settings.pairedAt) {
+      return {
+        excludedCount: 0,
+        transferredCount: 0,
+        reassignedCount: 0,
+        excludedNicks: [],
+        transfers: [],
+      };
+    }
+
+    const rows = await getAllParticipantRows();
+    const byId = new Map(rows.map((r) => [r.id, r]));
+
+    const slackerIds = rows
+      .filter((p) => {
+        if (p.is_reserve_santa || p.is_excluded || !p.assigned_recipient_id) return false;
+        const target = byId.get(p.assigned_recipient_id);
+        return Boolean(
+          target &&
+            !target.covered_by_reserve_id &&
+            (target.gift_status === 'pending' ||
+              (target.gift_status === 'issue' && !target.order_marketplace)),
+        );
+      })
+      .map((p) => p.id);
+
+    const result = await excludeAndSpliceBatch(
+      slackerIds,
+      options.triggeredBy === 'auto' ? 'auto' : 'manual',
+    );
+
+    settings.autoExcludedAt = new Date().toISOString();
+    await saveSettings(settings);
+
+    if (result.excludedCount > 0) {
+      await insertBroadcast({
+        id: `br-auto-${Date.now()}`,
+        audience: 'not_ordered',
+        templateTitle:
+          options.triggeredBy === 'auto'
+            ? 'Авто-исключение и перенос подарков'
+            : 'Ручной срез не заказавших (перенос подарков)',
+        message: `Исключено: ${result.excludedNicks.join(', ')}. Перенесено заказов: ${result.transferredCount}, переключено дарителей: ${result.reassignedCount}.`,
+        recipientCount: result.excludedCount,
+        telegramSentCount: result.excludedCount,
+        maxSentCount: 0,
+        sentAt: new Date().toISOString(),
+      });
+
+      await notifyAdminTelegram(
+        `🤖 ${options.triggeredBy === 'auto' ? 'Авто-исключение по дедлайну' : 'Срез не заказавших'} выполнен!\n` +
+          `• Исключено молчунов: ${result.excludedCount} (${result.excludedNicks.join(', ')})\n` +
+          `• Перенесено готовых подарков: ${result.transferredCount}\n` +
+          `• Переключено дарителей: ${result.reassignedCount}`,
+      );
+    } else if (options.triggeredBy === 'auto') {
+      await notifyAdminTelegram(
+        '🤖 Авто-проверка дедлайна выполнена: все активные Санты уже заказали подарки, исключать никого не пришлось! 🎄',
+      );
+    }
+
+    return result;
+  } finally {
+    sweepInProgress = false;
+  }
+}
+
+let autoLoopStarted = false;
+
+export function startAutoExcludeLoop(): void {
+  if (autoLoopStarted) return;
+  autoLoopStarted = true;
+
+  const checkDeadline = async () => {
+    try {
+      const settings = await getSettings();
+      if (!settings.pairedAt || !settings.autoExcludeEnabled || settings.autoExcludedAt) {
+        return;
+      }
+      const deadlineMs = Date.parse(settings.autoExcludeDeadlineIso);
+      if (!Number.isFinite(deadlineMs)) return;
+      if (Date.now() >= deadlineMs) {
+        console.log('[AutoExclude] Deadline reached, running automatic splice & gift transfer...');
+        await runAutoExcludeSweep({ triggeredBy: 'auto' });
+      }
+    } catch (err) {
+      console.error('[AutoExclude] Loop error:', err);
+    }
+  };
+
+  setTimeout(() => void checkDeadline(), 20_000);
+  setInterval(() => void checkDeadline(), 60_000);
+}

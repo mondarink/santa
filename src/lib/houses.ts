@@ -15,12 +15,34 @@ export const YARD_HOUSES: YardHouse[] = [
   { id: 7, name: 'Подзолкова 5в', shortName: '5в', entrances: 1 },
 ];
 
-export const ALLOWED_PVZ_ADDRESSES = [
+export const ORDER_DEADLINE_LABEL = '21 декабря';
+export const AUTO_EXCLUDE_DEADLINE_LABEL = '24 декабря (20:00)';
+export const DEFAULT_AUTO_EXCLUDE_ISO = '2026-12-24T20:00:00+07:00';
+
+export const WB_PVZ_ADDRESSES = [
   'ул. Подзолкова, 3в',
   'ул. Подзолкова, 5а',
-  'ул. Подзолкова, 5б',
   'ул. Подзолкова, 3и',
 ] as const;
+
+export const OZON_PVZ_ADDRESSES = [
+  'ул. Подзолкова, 3в',
+  'ул. Подзолкова, 5б',
+  'ул. Подзолкова, 5а',
+  'ул. Подзолкова, 3и',
+] as const;
+
+export const ALLOWED_PVZ_ADDRESSES = OZON_PVZ_ADDRESSES;
+
+export function getAllowedPvzAddresses(marketplace: 'wb' | 'ozon' | null): readonly string[] {
+  if (marketplace === 'wb') return WB_PVZ_ADDRESSES;
+  if (marketplace === 'ozon') return OZON_PVZ_ADDRESSES;
+  return [];
+}
+
+export function isAllowedPvzForMarketplace(marketplace: 'wb' | 'ozon', addr: string): boolean {
+  return (getAllowedPvzAddresses(marketplace) as readonly string[]).includes(addr);
+}
 
 export function getHouseById(id: number): YardHouse {
   return YARD_HOUSES.find((h) => h.id === id) ?? YARD_HOUSES[0];

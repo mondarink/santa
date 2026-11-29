@@ -37,6 +37,7 @@ export interface Participant {
   hasPickupQrImage: boolean;
   issueNote: string | null;
   coveredByReserveId: string | null;
+  isExcluded: boolean;
   isDemo?: boolean;
 }
 
@@ -66,6 +67,9 @@ export interface EventSettings {
   registrationOpen: boolean;
   pairedAt: string | null;
   pvzAnnouncedAt: string | null;
+  autoExcludeEnabled: boolean;
+  autoExcludeDeadlineIso: string;
+  autoExcludedAt: string | null;
   helpers: HelperMember[];
   checklist: ChecklistItem[];
 }
@@ -137,6 +141,7 @@ export interface NeighborLookupResponse {
     pickupCodeText: string | null;
     pickupQrImage: string | null;
     issueNote: string | null;
+    isExcluded: boolean;
   };
   recipient: {
     id: string;
