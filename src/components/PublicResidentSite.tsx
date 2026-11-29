@@ -158,7 +158,7 @@ function formatMarketplace(mp: MarketplaceType | null): string {
   return 'WB / Ozon';
 }
 
-type StepKey = 'step1' | 'step2' | 'step3' | 'step4';
+type StepKey = 'step1' | 'step2' | 'step3' | 'step4' | 'step5';
 type StepPhase = 'completed' | 'active' | 'future';
 
 export function PublicResidentSite({
@@ -167,7 +167,6 @@ export function PublicResidentSite({
   onGoToAdmin,
 }: PublicResidentSiteProps) {
   const [imageFailed, setImageFailed] = useState(false);
-  const [selectedOverviewIdx, setSelectedOverviewIdx] = useState<number>(0);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [activeMode, setActiveMode] = useState<'register' | 'cabinet'>('register');
 
@@ -190,14 +189,6 @@ export function PublicResidentSite({
   const [consentGiven, setConsentGiven] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
   const [regBusy, setRegBusy] = useState(false);
-  const [regSuccess, setRegSuccess] = useState<{
-    nick: string;
-    pinCode: string;
-    preferredMessenger: MessengerChannel;
-    linkToken: string;
-    telegramBotUsername: string | null;
-    maxBotUsername: string | null;
-  } | null>(null);
 
   // Neighbor cabinet lookup state
   const [loginNick, setLoginNick] = useState('');
@@ -301,6 +292,7 @@ export function PublicResidentSite({
 
   const handleLogoutCabinet = () => {
     setCabinet(null);
+    setActiveMode('register');
     setRemindStatus(null);
     setActionMsg(null);
     setActiveCabinetStepOverride(undefined);
@@ -363,14 +355,6 @@ export function PublicResidentSite({
       if (!res.ok) {
         throw new Error(data.error || 'Не удалось сохранить заявку.');
       }
-      setRegSuccess({
-        nick: data.nick,
-        pinCode: data.pinCode,
-        preferredMessenger: data.preferredMessenger,
-        linkToken: data.linkToken,
-        telegramBotUsername: data.telegramBotUsername,
-        maxBotUsername: data.maxBotUsername,
-      });
       setNick('');
       setInterests('');
       setWishes('');
@@ -379,6 +363,10 @@ export function PublicResidentSite({
       setActiveCabinetStepOverride(undefined);
       await onRefreshStats();
       await performLookup(data.nick, data.pinCode);
+      setActionMsg({
+        ok: true,
+        text: `Анкета сохранена, ${data.nick}! Ваш PIN для входа: ${data.pinCode}. Теперь подключите бота на Шаге 2.`,
+      });
     } catch (err) {
       setRegError(err instanceof Error ? err.message : 'Ошибка отправки.');
     } finally {
@@ -498,27 +486,34 @@ export function PublicResidentSite({
   const isSendCodeDayReached =
     !rec?.pickupTargetDate || rec.pickupTargetDate <= todayKrasnoyarskIso;
 
-  // Step phases for progressive cards
-  const step1Phase: StepPhase = isAnyMessengerLinked ? 'completed' : 'active';
+  // Step phases across the full 5-step journey (Registration -> Bot -> Pairing -> Santa -> Incoming Gift)
+  const step1Phase: StepPhase = cabinet ? 'completed' : 'active';
 
-  const step2Phase: StepPhase = !isAnyMessengerLinked
+  const step2Phase: StepPhase = !cabinet
     ? 'future'
-    : rec || isPaired
+    : isAnyMessengerLinked
       ? 'completed'
-      : 'future';
+      : 'active';
 
-  const step3Visible = !cabinet?.participant.isReserveSanta || Boolean(rec);
   const step3Phase: StepPhase =
-    !isAnyMessengerLinked || !rec
+    !cabinet || !isAnyMessengerLinked
+      ? 'future'
+      : rec || isPaired
+        ? 'completed'
+        : 'future';
+
+  const step4Visible = !cabinet?.participant.isReserveSanta || Boolean(rec) || !isPaired;
+  const step4Phase: StepPhase =
+    !cabinet || !isAnyMessengerLinked || !rec
       ? 'future'
       : rec.giftStatus === 'picked_up'
         ? 'completed'
         : 'active';
 
-  const step4Visible = !cabinet?.participant.isReserveSanta;
+  const step5Visible = !cabinet?.participant.isReserveSanta;
   const myStatus = cabinet?.participant.giftStatus ?? 'pending';
-  const step4Phase: StepPhase =
-    !isAnyMessengerLinked || !isPaired
+  const step5Phase: StepPhase =
+    !cabinet || !isAnyMessengerLinked || !isPaired
       ? 'future'
       : myStatus === 'picked_up'
         ? 'completed'
@@ -529,27 +524,30 @@ export function PublicResidentSite({
   const visibleStepPhases: StepPhase[] = [
     step1Phase,
     step2Phase,
-    ...(step3Visible ? [step3Phase] : []),
+    step3Phase,
     ...(step4Visible ? [step4Phase] : []),
+    ...(step5Visible ? [step5Phase] : []),
   ];
   const completedStepsCount = visibleStepPhases.filter((p) => p === 'completed').length;
   const totalStepsCount = visibleStepPhases.length;
   const progressRatio = totalStepsCount > 0 ? completedStepsCount / totalStepsCount : 0;
 
-  // Strictly one card open by default (active step or upcoming unlock step), all others collapsed
-  const defaultFocusedStep: StepKey = !isAnyMessengerLinked
+  // Strictly ONE card open by default (active step or upcoming unlock step), all others collapsed
+  const defaultFocusedStep: StepKey = !cabinet
     ? 'step1'
-    : step4Visible && step4Phase === 'active'
-      ? 'step4'
-      : step3Visible && step3Phase === 'active'
-        ? 'step3'
-        : !isPaired && !rec
-          ? 'step2'
-          : step4Visible && step4Phase === 'future'
-            ? 'step4'
-            : step3Visible
-              ? 'step3'
-              : 'step2';
+    : step2Phase === 'active'
+      ? 'step2'
+      : step5Visible && step5Phase === 'active'
+        ? 'step5'
+        : step4Visible && step4Phase === 'active'
+          ? 'step4'
+          : !isPaired && !rec
+            ? 'step3'
+            : step5Visible && step5Phase === 'future'
+              ? 'step5'
+              : step4Visible
+                ? 'step4'
+                : 'step3';
 
   const openCabinetStep: StepKey | null =
     activeCabinetStepOverride === undefined ? defaultFocusedStep : activeCabinetStepOverride;
@@ -575,8 +573,6 @@ export function PublicResidentSite({
     daysUntilPairing === 0
       ? 'Откроется сегодня, 11 декабря'
       : `Откроется 11 декабря · через ${daysUntilPairing} дн.`;
-
-  const selectedOverview = OVERVIEW_STEPS[selectedOverviewIdx];
 
   return (
     <MotionConfig reducedMotion="user">
@@ -753,423 +749,132 @@ export function PublicResidentSite({
             </div>
           </section>
 
-          {/* SINGLE-FOCUS INTERACTIVE STEP DECK */}
-          <section id="steps" className="max-w-3xl mx-auto px-4 sm:px-6 py-6 scroll-mt-20">
-            <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
-              <div>
-                <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#181412]">
-                  Как проходит игра
-                </h2>
-                <p className="text-xs sm:text-sm text-[#5E554F] mt-0.5">
-                  Открыта одна текущая карточка — нажмите на любой другой шаг, чтобы раскрыть его
-                </p>
-              </div>
-              <span className="text-xs font-medium text-[#5E554F] tabular-nums">
-                Шаг {selectedOverview.num} из 04
-              </span>
+          {/* 4 COMPACT OVERVIEW CARDS: HOW THE GAME WORKS */}
+          <section id="steps" className="max-w-5xl mx-auto px-4 sm:px-6 py-6 scroll-mt-20">
+            <div className="mb-4">
+              <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#181412]">
+                Как проходит игра
+              </h2>
+              <p className="text-xs sm:text-sm text-[#5E554F] mt-0.5">
+                4 простых шага от анкеты до получения подарка в ближайшем ПВЗ
+              </p>
             </div>
 
-            <div className="space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
               {OVERVIEW_STEPS.map((item, idx) => {
-                const isOpen = selectedOverviewIdx === idx;
                 const Icon = item.icon;
                 return (
                   <motion.div
                     key={item.num}
-                    layout
-                    transition={{ duration: 0.26, ease: EASE_OUT }}
-                    className={`rounded-2xl border overflow-hidden transition-colors ${
-                      isOpen
-                        ? 'bg-white border-[#D63348]/45 shadow-[0_18px_42px_-20px_rgba(214,51,72,0.28)]'
-                        : 'bg-white/75 hover:bg-white border-stone-200/80'
-                    }`}
+                    initial={{ opacity: 0, y: 14 }}
+                    whileInView={{ opacity: 1, y: 0 }}
+                    viewport={{ once: true, amount: 0.2 }}
+                    transition={{ duration: 0.36, delay: idx * 0.06, ease: EASE_OUT }}
+                    whileHover={{ y: -3 }}
+                    className="bg-white border border-stone-200/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 shadow-[0_10px_28px_-20px_rgba(24,20,18,0.18)]"
                   >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedOverviewIdx(idx)}
-                      aria-expanded={isOpen}
-                      className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div
-                          className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
-                            isOpen
-                              ? 'bg-[#D63348] text-white'
-                              : 'bg-[#F2EEE7] text-[#5E554F]'
-                          }`}
-                        >
-                          <Icon className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="text-xs font-mono font-bold text-[#D63348] tabular-nums">
-                            {item.num}
-                          </span>
-                          <span className="text-sm sm:text-base font-bold text-[#181412]">
-                            {item.title}
-                          </span>
-                          <span className="text-xs text-[#5E554F] tabular-nums">
-                            · {item.when}
-                          </span>
-                        </div>
-                      </div>
-
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#5E554F] shrink-0">
-                        <span className="hidden sm:inline">
-                          {isOpen ? 'Открыто' : 'Открыть'}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-mono font-bold text-[#D63348] tabular-nums">
+                          {item.num} · {item.when}
                         </span>
-                        <motion.span
-                          animate={{ rotate: isOpen ? 180 : 0 }}
-                          transition={{ duration: 0.2 }}
-                          className="inline-flex"
-                        >
-                          <ChevronDown className="w-4 h-4" />
-                        </motion.span>
-                      </span>
-                    </button>
-
-                    <AnimatePresence initial={false}>
-                      {isOpen && (
-                        <motion.div
-                          initial={{ opacity: 0, y: -6 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: -4 }}
-                          transition={{ duration: 0.2, ease: EASE_OUT }}
-                          className="px-4 sm:px-5 pb-5 pt-3 border-t border-stone-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                        >
-                          <div className="space-y-1.5 max-w-xl">
-                            <p className="text-xs sm:text-sm font-semibold text-[#181412]">
-                              {item.short}
-                            </p>
-                            <p className="text-xs sm:text-sm text-[#5E554F] leading-relaxed">
-                              {item.detail}
-                            </p>
-                          </div>
-
-                          <motion.button
-                            type="button"
-                            whileHover={{ y: -1 }}
-                            whileTap={{ scale: 0.97 }}
-                            onClick={() => {
-                              if (item.targetMode) {
-                                openTab(item.targetMode);
-                              } else {
-                                scrollToId('ideas');
-                              }
-                            }}
-                            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-[#181412] hover:bg-black rounded-xl transition-colors whitespace-nowrap shrink-0"
-                          >
-                            <span>{item.ctaLabel}</span>
-                            <ArrowRight className="w-3.5 h-3.5" />
-                          </motion.button>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
+                        <Icon className="w-4 h-4 text-[#5E554F] shrink-0" />
+                      </div>
+                      <div className="text-sm sm:text-base font-extrabold text-[#181412] tracking-tight">
+                        {item.title}
+                      </div>
+                      <p className="text-xs text-[#5E554F] leading-relaxed">{item.short}</p>
+                    </div>
                   </motion.div>
                 );
               })}
             </div>
           </section>
 
-          {/* MAIN WORKSPACE: REGISTRATION OR PROGRESSIVE STEP CARDS CABINET */}
+          {/* MAIN WORKSPACE: STEP-BY-STEP CARDS (ONE OPEN CARD, OTHERS COLLAPSED & EXPANDABLE) */}
           <section id="participate" className="max-w-3xl mx-auto px-4 sm:px-6 py-6 scroll-mt-20">
             <motion.div
               initial={{ opacity: 0, y: 18 }}
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.12 }}
               transition={{ duration: 0.45, ease: EASE_OUT }}
-              className="bg-white border border-stone-200/85 rounded-3xl p-5 sm:p-8 shadow-[0_24px_56px_-24px_rgba(24,20,18,0.12)]"
+              className="bg-white border border-stone-200/85 rounded-3xl p-5 sm:p-8 shadow-[0_24px_56px_-24px_rgba(24,20,18,0.12)] space-y-4"
             >
-              {/* Animated Segmented Mode Switcher */}
-              <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#F2EEE7] rounded-2xl mb-6">
-                {(
-                  [
-                    ['register', 'Хочу участвовать'],
-                    ['cabinet', 'Мой кабинет'],
-                  ] as const
-                ).map(([mode, label]) => {
-                  const isActive = activeMode === mode;
-                  return (
+              {/* Workspace Header: Mode switcher before login OR Progress bar after login */}
+              {!cabinet ? (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#F2EEE7] rounded-2xl">
+                    {(
+                      [
+                        ['register', 'Участвовать по шагам'],
+                        ['cabinet', 'Уже записался · вход по PIN'],
+                      ] as const
+                    ).map(([mode, label]) => {
+                      const isActive = activeMode === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setActiveMode(mode)}
+                          className={`relative py-2.5 px-3 text-xs sm:text-sm font-bold rounded-xl transition-colors whitespace-nowrap z-10 truncate ${
+                            isActive ? 'text-[#181412]' : 'text-[#5E554F] hover:text-[#181412]'
+                          }`}
+                        >
+                          {isActive && (
+                            <motion.span
+                              layoutId="workspace-mode-pill"
+                              transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                              className="absolute inset-0 bg-white rounded-xl shadow-xs -z-10"
+                            />
+                          )}
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3 pb-3 border-b border-stone-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm sm:text-base font-extrabold text-[#181412]">
+                        {cabinet.participant.nick} · {getHouseName(cabinet.participant.building)},
+                        подъезд {cabinet.participant.entrance}
+                      </div>
+                      <div className="text-xs text-[#5E554F] tabular-nums">
+                        PIN:{' '}
+                        <span className="font-mono font-bold text-[#181412]">
+                          {cabinet.participant.pinCode}
+                        </span>
+                        <span aria-hidden="true"> · </span>
+                        <span>
+                          Выполнено {completedStepsCount} из {totalStepsCount} шагов
+                        </span>
+                      </div>
+                    </div>
                     <button
-                      key={mode}
                       type="button"
-                      onClick={() => setActiveMode(mode)}
-                      className={`relative py-2.5 px-3 text-xs sm:text-sm font-bold rounded-xl transition-colors whitespace-nowrap z-10 ${
-                        isActive ? 'text-[#181412]' : 'text-[#5E554F] hover:text-[#181412]'
-                      }`}
+                      onClick={handleLogoutCabinet}
+                      className="text-xs font-semibold text-[#5E554F] hover:text-[#181412]"
                     >
-                      {isActive && (
-                        <motion.span
-                          layoutId="workspace-mode-pill"
-                          transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                          className="absolute inset-0 bg-white rounded-xl shadow-xs -z-10"
-                        />
-                      )}
-                      {label}
+                      Сменить участника
                     </button>
-                  );
-                })}
-              </div>
+                  </div>
+
+                  {/* Spring Progress Bar */}
+                  <div className="h-1.5 w-full bg-[#EFEAE2] rounded-full overflow-hidden">
+                    <motion.div
+                      initial={{ scaleX: 0 }}
+                      animate={{ scaleX: Math.max(0.08, progressRatio) }}
+                      transition={{ type: 'spring', stiffness: 260, damping: 28 }}
+                      className="h-full bg-[#166544] origin-left rounded-full"
+                    />
+                  </div>
+                </div>
+              )}
 
               <AnimatePresence mode="wait">
-                {activeMode === 'register' ? (
-                  <motion.div
-                    key="tab-register"
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -8 }}
-                    transition={{ duration: 0.22, ease: EASE_OUT }}
-                  >
-                    {!stats.registrationOpen ? (
-                      <div className="py-8 px-5 bg-[#F8F6F1] rounded-2xl text-sm text-[#5E554F] text-center space-y-3">
-                        <p>Набор участников на этот Новый год уже закрыт.</p>
-                        <button
-                          type="button"
-                          onClick={() => setActiveMode('cabinet')}
-                          className="px-4 py-2 text-xs font-bold text-white bg-[#181412] rounded-xl"
-                        >
-                          Войти по имени и PIN
-                        </button>
-                      </div>
-                    ) : (
-                      <form onSubmit={handleRegister} className="space-y-4">
-                        <AnimatePresence>
-                          {regSuccess && (
-                            <motion.div
-                              initial={{ opacity: 0, scale: 0.98, y: -6 }}
-                              animate={{ opacity: 1, scale: 1, y: 0 }}
-                              exit={{ opacity: 0, scale: 0.98 }}
-                              transition={{ duration: 0.24, ease: EASE_OUT }}
-                              className="p-4 sm:p-5 bg-[#F2FBF6] border border-[#CBEBD9] rounded-2xl space-y-3"
-                            >
-                              <div className="flex items-center gap-2 text-base font-bold text-[#145339]">
-                                <CheckCircle2 className="w-5 h-5 text-[#166544] shrink-0" />
-                                Готово, {regSuccess.nick}! Заявка сохранена
-                              </div>
-
-                              <div className="flex items-center justify-between gap-2 bg-white border border-stone-200/80 rounded-xl px-3.5 py-2.5">
-                                <div className="text-xs sm:text-sm text-[#5E554F]">
-                                  Ваш PIN для входа на сайт:{' '}
-                                  <strong className="font-mono text-base text-[#181412] tabular-nums">
-                                    {regSuccess.pinCode}
-                                  </strong>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => copyValue(regSuccess.pinCode, 'pin')}
-                                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#166544] shrink-0"
-                                >
-                                  {copiedKey === 'pin' ? (
-                                    <Check className="w-3.5 h-3.5" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5" />
-                                  )}
-                                  {copiedKey === 'pin' ? 'Скопировано' : 'Копировать'}
-                                </button>
-                              </div>
-
-                              <p className="text-xs text-[#145339] leading-relaxed">
-                                <strong>Следующий шаг:</strong> откройте бота и нажмите «Запустить»
-                                (Start), чтобы открылись шаги 2–4.
-                              </p>
-
-                              <div className="flex flex-wrap gap-2">
-                                {regSuccess.telegramBotUsername && (
-                                  <a
-                                    href={`https://t.me/${regSuccess.telegramBotUsername}?start=${regSuccess.linkToken}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white bg-[#181412] hover:bg-black rounded-xl transition-colors"
-                                  >
-                                    <Send className="w-3.5 h-3.5" />
-                                    Открыть Telegram-бота
-                                  </a>
-                                )}
-                                {regSuccess.maxBotUsername && (
-                                  <a
-                                    href={`https://max.ru/${regSuccess.maxBotUsername}?start=${regSuccess.linkToken}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white bg-[#5B5CE6] hover:bg-[#4B4CD6] rounded-xl transition-colors"
-                                  >
-                                    <MessageCircle className="w-3.5 h-3.5" />
-                                    Открыть MAX-бота
-                                  </a>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => setActiveMode('cabinet')}
-                                  className="px-3.5 py-2.5 text-xs font-semibold text-[#181412] bg-white border border-stone-200 hover:bg-stone-50 rounded-xl"
-                                >
-                                  Открыть кабинет
-                                </button>
-                              </div>
-                            </motion.div>
-                          )}
-                        </AnimatePresence>
-
-                        {regError && (
-                          <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700">
-                            {regError}
-                          </div>
-                        )}
-
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <div>
-                            <label className="block text-xs font-semibold text-[#181412] mb-1">
-                              Как вас подписать?
-                            </label>
-                            <input
-                              type="text"
-                              required
-                              value={nick}
-                              onChange={(e) => setNick(e.target.value)}
-                              placeholder="Анна И. или @ivan"
-                              className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#D63348]"
-                            />
-                            <p className="text-[11px] text-[#5E554F] mt-1">Можно просто имя</p>
-                          </div>
-
-                          <div>
-                            <label className="block text-xs font-semibold text-[#181412] mb-1">
-                              Ваш дом
-                            </label>
-                            <select
-                              value={building}
-                              onChange={(e) => handleBuildingChange(Number(e.target.value))}
-                              className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl"
-                            >
-                              {YARD_HOUSES.map((h) => (
-                                <option key={h.id} value={h.id}>
-                                  {h.name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-
-                          <div>
-                            <label className="block text-xs font-semibold text-[#181412] mb-1">
-                              Подъезд
-                            </label>
-                            <select
-                              value={entrance}
-                              onChange={(e) => setEntrance(Number(e.target.value))}
-                              className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl"
-                            >
-                              {Array.from({ length: maxEntrances }, (_, idx) => idx + 1).map(
-                                (ent) => (
-                                  <option key={ent} value={ent}>
-                                    Подъезд {ent}
-                                  </option>
-                                ),
-                              )}
-                            </select>
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-semibold text-[#181412] mb-1.5">
-                            Куда присылать уведомления и код?
-                          </label>
-                          <div className="grid grid-cols-2 gap-2.5">
-                            <motion.button
-                              type="button"
-                              whileTap={{ scale: 0.98 }}
-                              onClick={() => setPreferredMessenger('telegram')}
-                              className={`flex items-center justify-center gap-2 py-2.5 px-3 text-xs sm:text-sm font-bold rounded-xl border transition-colors ${
-                                preferredMessenger === 'telegram'
-                                  ? 'border-[#181412] bg-[#181412] text-white'
-                                  : 'border-stone-200 bg-[#F8F6F1] text-[#5E554F] hover:text-[#181412]'
-                              }`}
-                            >
-                              <Send className="w-3.5 h-3.5" />
-                              Telegram
-                            </motion.button>
-                            <motion.button
-                              type="button"
-                              whileTap={{ scale: 0.98 }}
-                              onClick={() => setPreferredMessenger('max')}
-                              className={`flex items-center justify-center gap-2 py-2.5 px-3 text-xs sm:text-sm font-bold rounded-xl border transition-colors ${
-                                preferredMessenger === 'max'
-                                  ? 'border-[#5B5CE6] bg-[#5B5CE6] text-white'
-                                  : 'border-stone-200 bg-[#F8F6F1] text-[#5E554F] hover:text-[#181412]'
-                              }`}
-                            >
-                              <MessageCircle className="w-3.5 h-3.5" />
-                              MAX
-                            </motion.button>
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-semibold text-[#181412] mb-1">
-                            Что вы любите? (подсказка вашему Санте)
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={interests}
-                            onChange={(e) => setInterests(e.target.value)}
-                            placeholder="Чай с бергамотом, тёплые носки, свечи, мёд, настолки..."
-                            className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#D63348]"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-semibold text-[#181412] mb-1">
-                            Пожелания или на что есть аллергия
-                          </label>
-                          <textarea
-                            rows={2}
-                            required
-                            value={wishes}
-                            onChange={(e) => setWishes(e.target.value)}
-                            placeholder="Например: буду рада всему, только без орехов и горького шоколада"
-                            className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#D63348]"
-                          />
-                        </div>
-
-                        <div className="space-y-2.5 pt-1">
-                          <label className="flex items-start gap-2.5 text-xs text-[#5E554F] cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={isReserveSanta}
-                              onChange={(e) => setIsReserveSanta(e.target.checked)}
-                              className="mt-0.5 h-4 w-4 rounded border-stone-300 text-[#D63348]"
-                            />
-                            <span>
-                              Хочу быть запасным Сантой (если кто-то из соседей заболеет или не
-                              успеет, смогу выручить)
-                            </span>
-                          </label>
-
-                          <label className="flex items-start gap-2.5 text-xs text-[#5E554F] cursor-pointer">
-                            <input
-                              type="checkbox"
-                              required
-                              checked={consentGiven}
-                              onChange={(e) => setConsentGiven(e.target.checked)}
-                              className="mt-0.5 h-4 w-4 rounded border-stone-300 text-[#D63348]"
-                            />
-                            <span>
-                              Обещаю заказать подарок примерно на 500 ₽ с быстрой доставкой на
-                              WB/Ozon и помню, что после Нового года все заявки удалят
-                            </span>
-                          </label>
-                        </div>
-
-                        <motion.button
-                          type="submit"
-                          disabled={regBusy}
-                          whileHover={{ y: -1 }}
-                          whileTap={{ scale: 0.985 }}
-                          className="w-full py-3.5 text-sm font-bold text-white bg-[#D63348] hover:bg-[#BD2438] disabled:opacity-50 rounded-2xl transition-colors shadow-[0_12px_28px_-12px_rgba(214,51,72,0.55)]"
-                        >
-                          {regBusy ? 'Записываем...' : 'Готово, я в игре!'}
-                        </motion.button>
-                      </form>
-                    )}
-                  </motion.div>
-                ) : !cabinet ? (
+                {!cabinet && activeMode === 'cabinet' ? (
                   <motion.form
                     key="tab-login"
                     initial={{ opacity: 0, y: 10 }}
@@ -1180,11 +885,11 @@ export function PublicResidentSite({
                       e.preventDefault();
                       performLookup(loginNick, loginPin);
                     }}
-                    className="space-y-4"
+                    className="space-y-4 pt-1"
                   >
                     <p className="text-xs sm:text-sm text-[#5E554F]">
-                      Введите имя (или @ник) из заявки и 4 цифры PIN-кода, чтобы открыть личные
-                      карточки шагов игры.
+                      Введите имя (или @ник) из заявки и 4 цифры PIN-кода, чтобы продолжить с
+                      текущего шага.
                     </p>
 
                     {lookupError && (
@@ -1233,7 +938,7 @@ export function PublicResidentSite({
                       whileTap={{ scale: 0.985 }}
                       className="w-full py-3 text-sm font-bold text-white bg-[#181412] hover:bg-black rounded-2xl transition-colors"
                     >
-                      {lookupBusy ? 'Открываем...' : 'Войти в кабинет'}
+                      {lookupBusy ? 'Открываем...' : 'Войти и продолжить'}
                     </motion.button>
 
                     <div className="pt-2 border-t border-stone-100 space-y-2">
@@ -1262,54 +967,15 @@ export function PublicResidentSite({
                     </div>
                   </motion.form>
                 ) : (
-                  /* LOGGED-IN NEIGHBOR CABINET: ANIMATED STEP CARDS */
+                  /* UNIFIED STEP-BY-STEP CARDS FLOW (Step 1 Registration -> Step 2 Bot -> Step 3 Pairing -> Step 4 Santa -> Step 5 Your Gift) */
                   <motion.div
-                    key="tab-cabinet"
+                    key="steps-flow"
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -8 }}
                     transition={{ duration: 0.24, ease: EASE_OUT }}
-                    className="space-y-4"
+                    className="space-y-3"
                   >
-                    {/* Identity & Progress Bar */}
-                    <div className="space-y-3 pb-3 border-b border-stone-100">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <div className="text-sm sm:text-base font-extrabold text-[#181412]">
-                            {cabinet.participant.nick} · {getHouseName(cabinet.participant.building)}
-                            , подъезд {cabinet.participant.entrance}
-                          </div>
-                          <div className="text-xs text-[#5E554F] tabular-nums">
-                            PIN:{' '}
-                            <span className="font-mono font-bold text-[#181412]">
-                              {cabinet.participant.pinCode}
-                            </span>
-                            <span aria-hidden="true"> · </span>
-                            <span>
-                              Выполнено {completedStepsCount} из {totalStepsCount} шагов
-                            </span>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleLogoutCabinet}
-                          className="text-xs font-semibold text-[#5E554F] hover:text-[#181412]"
-                        >
-                          Сменить участника
-                        </button>
-                      </div>
-
-                      {/* Spring Progress Bar */}
-                      <div className="h-1.5 w-full bg-[#EFEAE2] rounded-full overflow-hidden">
-                        <motion.div
-                          initial={{ scaleX: 0 }}
-                          animate={{ scaleX: Math.max(0.08, progressRatio) }}
-                          transition={{ type: 'spring', stiffness: 260, damping: 28 }}
-                          className="h-full bg-[#166544] origin-left rounded-full"
-                        />
-                      </div>
-                    </div>
-
                     <AnimatePresence>
                       {actionMsg && (
                         <motion.div
@@ -1327,7 +993,7 @@ export function PublicResidentSite({
                       )}
                     </AnimatePresence>
 
-                    {/* STEP CARD 1: Link Messenger */}
+                    {/* STEP CARD 1: Registration / Participant Profile */}
                     {(() => {
                       const open = isStepExpanded('step1');
                       return (
@@ -1350,16 +1016,302 @@ export function PublicResidentSite({
                               {step1Phase === 'completed' ? (
                                 <CheckCircle2 className="w-4 h-4 text-[#166544] shrink-0" />
                               ) : (
-                                <Bell className="w-4 h-4 text-[#D63348] shrink-0" />
+                                <Gift className="w-4 h-4 text-[#D63348] shrink-0" />
                               )}
                               <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span className="text-sm font-bold text-[#181412]">
-                                  Шаг 1. Подключить бота
+                                  Шаг 1. Анкета участника
                                 </span>
                                 <span className="text-xs text-[#5E554F]">
-                                  {step1Phase === 'completed'
-                                    ? `· Выполнено (${linkedMessengerText})`
+                                  {cabinet
+                                    ? `· Выполнено (${cabinet.participant.nick}, ${getHouseName(cabinet.participant.building)})`
                                     : '· Активно сейчас'}
+                                </span>
+                              </div>
+                            </div>
+
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#5E554F] shrink-0">
+                              <span className="hidden sm:inline">
+                                {open ? 'Свернуть' : 'Открыть'}
+                              </span>
+                              <motion.span
+                                animate={{ rotate: open ? 180 : 0 }}
+                                transition={{ duration: 0.2 }}
+                                className="inline-flex"
+                              >
+                                <ChevronDown className="w-4 h-4" />
+                              </motion.span>
+                            </span>
+                          </button>
+
+                          <AnimatePresence initial={false}>
+                            {open && (
+                              <motion.div
+                                initial={{ opacity: 0, y: -6 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                exit={{ opacity: 0, y: -4 }}
+                                transition={{ duration: 0.2, ease: EASE_OUT }}
+                                className="px-4 sm:px-5 pb-5 pt-3 border-t border-stone-200/60 bg-white/85"
+                              >
+                                {cabinet ? (
+                                  <div className="space-y-3 text-xs text-[#5E554F]">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F8F6F1] border border-stone-200/80 rounded-xl px-3.5 py-2.5">
+                                      <div>
+                                        Ваш PIN для входа:{' '}
+                                        <strong className="font-mono text-sm text-[#181412] tabular-nums">
+                                          {cabinet.participant.pinCode}
+                                        </strong>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          copyValue(cabinet.participant.pinCode, 'cabpin')
+                                        }
+                                        className="inline-flex items-center gap-1 font-semibold text-[#166544]"
+                                      >
+                                        {copiedKey === 'cabpin' ? (
+                                          <Check className="w-3.5 h-3.5" />
+                                        ) : (
+                                          <Copy className="w-3.5 h-3.5" />
+                                        )}
+                                        {copiedKey === 'cabpin' ? 'Скопировано' : 'Копировать PIN'}
+                                      </button>
+                                    </div>
+                                    <div>
+                                      <strong className="text-[#181412]">Интересы:</strong>{' '}
+                                      {cabinet.participant.interests}
+                                    </div>
+                                    <div>
+                                      <strong className="text-[#181412]">Пожелания:</strong>{' '}
+                                      {cabinet.participant.wishes}
+                                    </div>
+                                  </div>
+                                ) : !stats.registrationOpen ? (
+                                  <div className="py-6 text-sm text-[#5E554F] text-center space-y-3">
+                                    <p>Набор участников на этот Новый год уже закрыт.</p>
+                                    <button
+                                      type="button"
+                                      onClick={() => setActiveMode('cabinet')}
+                                      className="px-4 py-2 text-xs font-bold text-white bg-[#181412] rounded-xl"
+                                    >
+                                      Войти по имени и PIN
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <form onSubmit={handleRegister} className="space-y-4">
+                                    {regError && (
+                                      <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700">
+                                        {regError}
+                                      </div>
+                                    )}
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                      <div>
+                                        <label className="block text-xs font-semibold text-[#181412] mb-1">
+                                          Как вас подписать?
+                                        </label>
+                                        <input
+                                          type="text"
+                                          required
+                                          value={nick}
+                                          onChange={(e) => setNick(e.target.value)}
+                                          placeholder="Анна И. или @ivan"
+                                          className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#D63348]"
+                                        />
+                                        <p className="text-[11px] text-[#5E554F] mt-1">
+                                          Можно просто имя
+                                        </p>
+                                      </div>
+
+                                      <div>
+                                        <label className="block text-xs font-semibold text-[#181412] mb-1">
+                                          Ваш дом
+                                        </label>
+                                        <select
+                                          value={building}
+                                          onChange={(e) =>
+                                            handleBuildingChange(Number(e.target.value))
+                                          }
+                                          className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl"
+                                        >
+                                          {YARD_HOUSES.map((h) => (
+                                            <option key={h.id} value={h.id}>
+                                              {h.name}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+
+                                      <div>
+                                        <label className="block text-xs font-semibold text-[#181412] mb-1">
+                                          Подъезд
+                                        </label>
+                                        <select
+                                          value={entrance}
+                                          onChange={(e) => setEntrance(Number(e.target.value))}
+                                          className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl"
+                                        >
+                                          {Array.from(
+                                            { length: maxEntrances },
+                                            (_, idx) => idx + 1,
+                                          ).map((ent) => (
+                                            <option key={ent} value={ent}>
+                                              Подъезд {ent}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    </div>
+
+                                    <div>
+                                      <label className="block text-xs font-semibold text-[#181412] mb-1.5">
+                                        Куда присылать уведомления и код?
+                                      </label>
+                                      <div className="grid grid-cols-2 gap-2.5">
+                                        <motion.button
+                                          type="button"
+                                          whileTap={{ scale: 0.98 }}
+                                          onClick={() => setPreferredMessenger('telegram')}
+                                          className={`flex items-center justify-center gap-2 py-2.5 px-3 text-xs sm:text-sm font-bold rounded-xl border transition-colors ${
+                                            preferredMessenger === 'telegram'
+                                              ? 'border-[#181412] bg-[#181412] text-white'
+                                              : 'border-stone-200 bg-[#F8F6F1] text-[#5E554F] hover:text-[#181412]'
+                                          }`}
+                                        >
+                                          <Send className="w-3.5 h-3.5" />
+                                          Telegram
+                                        </motion.button>
+                                        <motion.button
+                                          type="button"
+                                          whileTap={{ scale: 0.98 }}
+                                          onClick={() => setPreferredMessenger('max')}
+                                          className={`flex items-center justify-center gap-2 py-2.5 px-3 text-xs sm:text-sm font-bold rounded-xl border transition-colors ${
+                                            preferredMessenger === 'max'
+                                              ? 'border-[#5B5CE6] bg-[#5B5CE6] text-white'
+                                              : 'border-stone-200 bg-[#F8F6F1] text-[#5E554F] hover:text-[#181412]'
+                                          }`}
+                                        >
+                                          <MessageCircle className="w-3.5 h-3.5" />
+                                          MAX
+                                        </motion.button>
+                                      </div>
+                                    </div>
+
+                                    <div>
+                                      <label className="block text-xs font-semibold text-[#181412] mb-1">
+                                        Что вы любите? (подсказка вашему Санте)
+                                      </label>
+                                      <input
+                                        type="text"
+                                        required
+                                        value={interests}
+                                        onChange={(e) => setInterests(e.target.value)}
+                                        placeholder="Чай с бергамотом, тёплые носки, свечи, мёд, настолки..."
+                                        className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#D63348]"
+                                      />
+                                    </div>
+
+                                    <div>
+                                      <label className="block text-xs font-semibold text-[#181412] mb-1">
+                                        Пожелания или на что есть аллергия
+                                      </label>
+                                      <textarea
+                                        rows={2}
+                                        required
+                                        value={wishes}
+                                        onChange={(e) => setWishes(e.target.value)}
+                                        placeholder="Например: буду рада всему, только без орехов и горького шоколада"
+                                        className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#D63348]"
+                                      />
+                                    </div>
+
+                                    <div className="space-y-2.5 pt-1">
+                                      <label className="flex items-start gap-2.5 text-xs text-[#5E554F] cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={isReserveSanta}
+                                          onChange={(e) => setIsReserveSanta(e.target.checked)}
+                                          className="mt-0.5 h-4 w-4 rounded border-stone-300 text-[#D63348]"
+                                        />
+                                        <span>
+                                          Хочу быть запасным Сантой (если кто-то из соседей заболеет
+                                          или не успеет, смогу выручить)
+                                        </span>
+                                      </label>
+
+                                      <label className="flex items-start gap-2.5 text-xs text-[#5E554F] cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          required
+                                          checked={consentGiven}
+                                          onChange={(e) => setConsentGiven(e.target.checked)}
+                                          className="mt-0.5 h-4 w-4 rounded border-stone-300 text-[#D63348]"
+                                        />
+                                        <span>
+                                          Обещаю заказать подарок примерно на 500 ₽ с быстрой
+                                          доставкой на WB/Ozon и помню, что после Нового года все
+                                          заявки удалят
+                                        </span>
+                                      </label>
+                                    </div>
+
+                                    <motion.button
+                                      type="submit"
+                                      disabled={regBusy}
+                                      whileHover={{ y: -1 }}
+                                      whileTap={{ scale: 0.985 }}
+                                      className="w-full py-3.5 text-sm font-bold text-white bg-[#D63348] hover:bg-[#BD2438] disabled:opacity-50 rounded-2xl transition-colors shadow-[0_12px_28px_-12px_rgba(214,51,72,0.55)]"
+                                    >
+                                      {regBusy ? 'Сохраняем заявку...' : 'Готово — перейти к Шагу 2'}
+                                    </motion.button>
+                                  </form>
+                                )}
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </motion.div>
+                      );
+                    })()}
+
+                    {/* STEP CARD 2: Link Messenger */}
+                    {(() => {
+                      const open = isStepExpanded('step2');
+                      return (
+                        <motion.div
+                          layout
+                          transition={{ duration: 0.25, ease: EASE_OUT }}
+                          className={`rounded-2xl border overflow-hidden transition-colors ${
+                            step2Phase === 'completed'
+                              ? 'bg-[#F3FAF6] border-[#CBEBD9]'
+                              : step2Phase === 'active' || open
+                                ? 'bg-white border-[#D63348]/45 shadow-[0_14px_34px_-16px_rgba(214,51,72,0.28)]'
+                                : 'bg-[#F8F6F1]/90 border-stone-200/85'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => toggleStep('step2')}
+                            aria-expanded={open}
+                            className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              {step2Phase === 'completed' ? (
+                                <CheckCircle2 className="w-4 h-4 text-[#166544] shrink-0" />
+                              ) : step2Phase === 'active' ? (
+                                <Bell className="w-4 h-4 text-[#D63348] shrink-0" />
+                              ) : (
+                                <Lock className="w-4 h-4 text-stone-400 shrink-0" />
+                              )}
+                              <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span className="text-sm font-bold text-[#181412]">
+                                  Шаг 2. Подключить бота
+                                </span>
+                                <span className="text-xs text-[#5E554F]">
+                                  {step2Phase === 'completed'
+                                    ? `· Выполнено (${linkedMessengerText})`
+                                    : step2Phase === 'active'
+                                      ? '· Активно сейчас'
+                                      : '· Откроется сразу после Шага 1'}
                                 </span>
                               </div>
                             </div>
@@ -1387,89 +1339,106 @@ export function PublicResidentSite({
                                 transition={{ duration: 0.2, ease: EASE_OUT }}
                                 className="px-4 sm:px-5 pb-4 pt-2 border-t border-stone-200/60 bg-white/75 space-y-3"
                               >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <p className="text-xs text-[#5E554F] leading-relaxed">
-                                    {isAnyMessengerLinked
-                                      ? `Подключён ${linkedMessengerText}. Все уведомления о жеребьёвке и кодах выдачи придут туда.`
-                                      : 'Нажмите кнопку Telegram или MAX и нажмите «Start» («Запустить»). После этого откроются следующие шаги.'}
-                                  </p>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      performLookup(
-                                        cabinet.participant.nick,
-                                        cabinet.participant.pinCode,
-                                      )
-                                    }
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#181412] bg-[#F8F6F1] border border-stone-200 rounded-lg hover:bg-stone-100 shrink-0"
-                                  >
-                                    <RefreshCw className="w-3.5 h-3.5" />
-                                    Проверить
-                                  </button>
-                                </div>
-
-                                <div className="flex flex-wrap gap-2">
-                                  {cabinet.settings.telegramBotUsername ? (
-                                    <a
-                                      href={`https://t.me/${cabinet.settings.telegramBotUsername}?start=${cabinet.participant.linkToken}`}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#181412] hover:bg-black rounded-xl"
-                                    >
-                                      <Send className="w-3.5 h-3.5" />
-                                      {cabinet.participant.telegramConnected
-                                        ? 'Открыть Telegram'
-                                        : 'Подключить Telegram'}
-                                    </a>
-                                  ) : (
-                                    <span className="px-3 py-2 text-xs bg-[#F8F6F1] border border-stone-200 rounded-xl text-[#5E554F]">
-                                      Telegram-бот подключается...
-                                    </span>
-                                  )}
-
-                                  {cabinet.settings.maxBotUsername && (
-                                    <a
-                                      href={`https://max.ru/${cabinet.settings.maxBotUsername}?start=${cabinet.participant.linkToken}`}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#5B5CE6] hover:bg-[#4B4CD6] rounded-xl"
-                                    >
-                                      <MessageCircle className="w-3.5 h-3.5" />
-                                      {cabinet.participant.maxConnected
-                                        ? 'Открыть MAX'
-                                        : 'Подключить MAX'}
-                                    </a>
-                                  )}
-                                </div>
-
-                                {cabinet.participant.telegramConnected &&
-                                  cabinet.participant.maxConnected && (
-                                    <div className="flex items-center gap-2 text-xs text-[#5E554F] pt-1">
-                                      <span>Основной канал:</span>
+                                {!cabinet ? (
+                                  <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
+                                    <Lock className="w-4 h-4 text-stone-400 shrink-0 mt-0.5" />
+                                    <div>
+                                      <div className="font-semibold text-[#181412]">
+                                        Откроется сразу после отправки анкеты (Шаг 1)
+                                      </div>
+                                      <p className="mt-0.5">
+                                        После сохранения анкеты здесь появятся кнопки Telegram и MAX
+                                        с вашим личным токеном — просто нажмите «Запустить» (Start).
+                                      </p>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <p className="text-xs text-[#5E554F] leading-relaxed">
+                                        {isAnyMessengerLinked
+                                          ? `Подключён ${linkedMessengerText}. Все уведомления о жеребьёвке и кодах выдачи придут туда.`
+                                          : 'Нажмите кнопку Telegram или MAX и нажмите «Start» («Запустить»). После этого откроются следующие шаги.'}
+                                      </p>
                                       <button
                                         type="button"
-                                        onClick={() => handleSwitchMessenger('telegram')}
-                                        className={`px-2.5 py-1 rounded-lg font-semibold ${
-                                          cabinet.participant.preferredMessenger === 'telegram'
-                                            ? 'bg-[#181412] text-white'
-                                            : 'bg-[#F8F6F1] border border-stone-200 text-[#5E554F]'
-                                        }`}
+                                        onClick={() =>
+                                          performLookup(
+                                            cabinet.participant.nick,
+                                            cabinet.participant.pinCode,
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#181412] bg-[#F8F6F1] border border-stone-200 rounded-lg hover:bg-stone-100 shrink-0"
                                       >
-                                        Telegram
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSwitchMessenger('max')}
-                                        className={`px-2.5 py-1 rounded-lg font-semibold ${
-                                          cabinet.participant.preferredMessenger === 'max'
-                                            ? 'bg-[#5B5CE6] text-white'
-                                            : 'bg-[#F8F6F1] border border-stone-200 text-[#5E554F]'
-                                        }`}
-                                      >
-                                        MAX
+                                        <RefreshCw className="w-3.5 h-3.5" />
+                                        Проверить
                                       </button>
                                     </div>
-                                  )}
+
+                                    <div className="flex flex-wrap gap-2">
+                                      {cabinet.settings.telegramBotUsername ? (
+                                        <a
+                                          href={`https://t.me/${cabinet.settings.telegramBotUsername}?start=${cabinet.participant.linkToken}`}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#181412] hover:bg-black rounded-xl"
+                                        >
+                                          <Send className="w-3.5 h-3.5" />
+                                          {cabinet.participant.telegramConnected
+                                            ? 'Открыть Telegram'
+                                            : 'Подключить Telegram'}
+                                        </a>
+                                      ) : (
+                                        <span className="px-3 py-2 text-xs bg-[#F8F6F1] border border-stone-200 rounded-xl text-[#5E554F]">
+                                          Telegram-бот подключается...
+                                        </span>
+                                      )}
+
+                                      {cabinet.settings.maxBotUsername && (
+                                        <a
+                                          href={`https://max.ru/${cabinet.settings.maxBotUsername}?start=${cabinet.participant.linkToken}`}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#5B5CE6] hover:bg-[#4B4CD6] rounded-xl"
+                                        >
+                                          <MessageCircle className="w-3.5 h-3.5" />
+                                          {cabinet.participant.maxConnected
+                                            ? 'Открыть MAX'
+                                            : 'Подключить MAX'}
+                                        </a>
+                                      )}
+                                    </div>
+
+                                    {cabinet.participant.telegramConnected &&
+                                      cabinet.participant.maxConnected && (
+                                        <div className="flex items-center gap-2 text-xs text-[#5E554F] pt-1">
+                                          <span>Основной канал:</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleSwitchMessenger('telegram')}
+                                            className={`px-2.5 py-1 rounded-lg font-semibold ${
+                                              cabinet.participant.preferredMessenger === 'telegram'
+                                                ? 'bg-[#181412] text-white'
+                                                : 'bg-[#F8F6F1] border border-stone-200 text-[#5E554F]'
+                                            }`}
+                                          >
+                                            Telegram
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleSwitchMessenger('max')}
+                                            className={`px-2.5 py-1 rounded-lg font-semibold ${
+                                              cabinet.participant.preferredMessenger === 'max'
+                                                ? 'bg-[#5B5CE6] text-white'
+                                                : 'bg-[#F8F6F1] border border-stone-200 text-[#5E554F]'
+                                            }`}
+                                          >
+                                            MAX
+                                          </button>
+                                        </div>
+                                      )}
+                                  </>
+                                )}
                               </motion.div>
                             )}
                           </AnimatePresence>
@@ -1477,15 +1446,15 @@ export function PublicResidentSite({
                       );
                     })()}
 
-                    {/* STEP CARD 2: Pairing */}
+                    {/* STEP CARD 3: Pairing */}
                     {(() => {
-                      const open = isStepExpanded('step2');
+                      const open = isStepExpanded('step3');
                       return (
                         <motion.div
                           layout
                           transition={{ duration: 0.25, ease: EASE_OUT }}
                           className={`rounded-2xl border overflow-hidden transition-colors ${
-                            step2Phase === 'completed'
+                            step3Phase === 'completed'
                               ? 'bg-[#F3FAF6] border-[#CBEBD9]'
                               : open
                                 ? 'bg-white border-[#D63348]/45 shadow-[0_14px_34px_-16px_rgba(214,51,72,0.22)]'
@@ -1494,27 +1463,27 @@ export function PublicResidentSite({
                         >
                           <button
                             type="button"
-                            onClick={() => toggleStep('step2')}
+                            onClick={() => toggleStep('step3')}
                             aria-expanded={open}
                             className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left"
                           >
                             <div className="flex items-center gap-3 min-w-0">
-                              {step2Phase === 'completed' ? (
+                              {step3Phase === 'completed' ? (
                                 <CheckCircle2 className="w-4 h-4 text-[#166544] shrink-0" />
                               ) : (
                                 <CalendarClock className="w-4 h-4 text-[#D63348] shrink-0" />
                               )}
                               <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span className="text-sm font-bold text-[#181412]">
-                                  Шаг 2. Жеребьёвка
+                                  Шаг 3. Жеребьёвка
                                 </span>
                                 <span className="text-xs text-[#5E554F] tabular-nums">
-                                  {step2Phase === 'completed'
+                                  {step3Phase === 'completed'
                                     ? rec
                                       ? `· Выполнено (дарите ${rec.nick})`
                                       : '· Выполнено (вы в резерве)'
-                                    : !isAnyMessengerLinked
-                                      ? '· Откроется после Шага 1'
+                                    : !cabinet || !isAnyMessengerLinked
+                                      ? `· После Шага 2 · ${pairingCountdownText}`
                                       : `· ${pairingCountdownText}`}
                                 </span>
                               </div>
@@ -1543,16 +1512,16 @@ export function PublicResidentSite({
                                 transition={{ duration: 0.2, ease: EASE_OUT }}
                                 className="px-4 sm:px-5 pb-4 pt-2.5 border-t border-stone-200/60 bg-white/65"
                               >
-                                {!isAnyMessengerLinked ? (
+                                {!cabinet || !isAnyMessengerLinked ? (
                                   <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
                                     <Lock className="w-4 h-4 text-stone-400 shrink-0 mt-0.5" />
                                     <div>
                                       <div className="font-semibold text-[#181412]">
-                                        Откроется после подключения бота (Шаг 1)
+                                        Откроется после Шага 2 · {pairingCountdownText}
                                       </div>
                                       <p className="mt-0.5">
-                                        Жеребьёвка пройдёт 11 декабря — анкета соседа придёт прямо в
-                                        ваш мессенджер и откроется здесь.
+                                        11 декабря система распределит пары и пришлёт имя соседа с
+                                        пожеланиями в ваш мессенджер и сюда.
                                       </p>
                                     </div>
                                   </div>
@@ -1599,12 +1568,12 @@ export function PublicResidentSite({
                       );
                     })()}
 
-                    {/* STEP CARD 3: Santa Ordering & Code Transfer */}
-                    {step3Visible &&
+                    {/* STEP CARD 4: Santa Ordering & Code Transfer */}
+                    {step4Visible &&
                       (() => {
-                        const open = isStepExpanded('step3');
-                        const subStepHint = !isAnyMessengerLinked
-                          ? 'Откроется после Шага 1 и жеребьёвки'
+                        const open = isStepExpanded('step4');
+                        const subStepHint = !cabinet || !isAnyMessengerLinked
+                          ? 'Откроется после жеребьёвки 11 декабря'
                           : !rec
                             ? pairingCountdownText
                             : rec.giftStatus === 'pending' || rec.giftStatus === 'issue'
@@ -1626,30 +1595,30 @@ export function PublicResidentSite({
                             layout
                             transition={{ duration: 0.25, ease: EASE_OUT }}
                             className={`rounded-2xl border overflow-hidden transition-colors ${
-                              step3Phase === 'completed'
+                              step4Phase === 'completed'
                                 ? 'bg-[#F3FAF6] border-[#CBEBD9]'
-                                : step3Phase === 'active' || open
+                                : step4Phase === 'active' || open
                                   ? 'bg-white border-[#D63348]/45 shadow-[0_14px_34px_-16px_rgba(214,51,72,0.28)]'
                                   : 'bg-[#F8F6F1]/90 border-stone-200/85'
                             }`}
                           >
                             <button
                               type="button"
-                              onClick={() => toggleStep('step3')}
+                              onClick={() => toggleStep('step4')}
                               aria-expanded={open}
                               className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left"
                             >
                               <div className="flex items-center gap-3 min-w-0">
-                                {step3Phase === 'completed' ? (
+                                {step4Phase === 'completed' ? (
                                   <CheckCircle2 className="w-4 h-4 text-[#166544] shrink-0" />
-                                ) : step3Phase === 'active' ? (
+                                ) : step4Phase === 'active' ? (
                                   <ShoppingBag className="w-4 h-4 text-[#D63348] shrink-0" />
                                 ) : (
                                   <Lock className="w-4 h-4 text-stone-400 shrink-0" />
                                 )}
                                 <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                   <span className="text-sm font-bold text-[#181412]">
-                                    Шаг 3. Заказ и код для соседа
+                                    Шаг 4. Заказ WB / Ozon и код соседу
                                   </span>
                                   <span className="text-xs text-[#5E554F] tabular-nums">
                                     · {subStepHint}
@@ -1680,13 +1649,13 @@ export function PublicResidentSite({
                                   transition={{ duration: 0.2, ease: EASE_OUT }}
                                   className="px-4 sm:px-5 pb-5 pt-3 border-t border-stone-200/60 bg-white/80 space-y-3"
                                 >
-                                  {!isAnyMessengerLinked || !rec ? (
+                                  {!cabinet || !isAnyMessengerLinked || !rec ? (
                                     <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
                                       <CalendarClock className="w-4 h-4 text-stone-400 shrink-0 mt-0.5" />
                                       <div>
                                         <div className="font-semibold text-[#181412]">
-                                          {!isAnyMessengerLinked
-                                            ? 'Откроется после Шага 1 и жеребьёвки 11 декабря'
+                                          {!cabinet || !isAnyMessengerLinked
+                                            ? 'Откроется после жеребьёвки 11 декабря'
                                             : `${pairingCountdownText} — сразу после жеребьёвки`}
                                         </div>
                                         <p className="mt-0.5">
@@ -2007,12 +1976,12 @@ export function PublicResidentSite({
                         );
                       })()}
 
-                    {/* STEP CARD 4: Incoming Gift (Recipient Side) */}
-                    {step4Visible &&
+                    {/* STEP CARD 5: Incoming Gift (Recipient Side) */}
+                    {step5Visible &&
                       (() => {
-                        const open = isStepExpanded('step4');
-                        const step4Hint = !isAnyMessengerLinked
-                          ? 'Откроется после Шага 1 и жеребьёвки'
+                        const open = isStepExpanded('step5');
+                        const step5Hint = !cabinet || !isAnyMessengerLinked
+                          ? 'Откроется после жеребьёвки 11 декабря'
                           : !isPaired
                             ? pairingCountdownText
                             : myStatus === 'pending'
@@ -2034,33 +2003,33 @@ export function PublicResidentSite({
                             layout
                             transition={{ duration: 0.25, ease: EASE_OUT }}
                             className={`rounded-2xl border overflow-hidden transition-colors ${
-                              step4Phase === 'completed'
+                              step5Phase === 'completed'
                                 ? 'bg-[#F3FAF6] border-[#CBEBD9]'
-                                : step4Phase === 'active' || open
+                                : step5Phase === 'active' || open
                                   ? 'bg-white border-[#D63348]/45 shadow-[0_14px_34px_-16px_rgba(214,51,72,0.28)]'
                                   : 'bg-[#F8F6F1]/90 border-stone-200/85'
                             }`}
                           >
                             <button
                               type="button"
-                              onClick={() => toggleStep('step4')}
+                              onClick={() => toggleStep('step5')}
                               aria-expanded={open}
                               className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left"
                             >
                               <div className="flex items-center gap-3 min-w-0">
-                                {step4Phase === 'completed' ? (
+                                {step5Phase === 'completed' ? (
                                   <CheckCircle2 className="w-4 h-4 text-[#166544] shrink-0" />
-                                ) : step4Phase === 'active' ? (
+                                ) : step5Phase === 'active' ? (
                                   <Gift className="w-4 h-4 text-[#D63348] shrink-0" />
                                 ) : (
                                   <CalendarClock className="w-4 h-4 text-stone-400 shrink-0" />
                                 )}
                                 <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                   <span className="text-sm font-bold text-[#181412]">
-                                    Шаг 4. Ваш подарок от Санты
+                                    Шаг 5. Ваш подарок от Санты
                                   </span>
                                   <span className="text-xs text-[#5E554F] tabular-nums">
-                                    · {step4Hint}
+                                    · {step5Hint}
                                   </span>
                                 </div>
                               </div>
@@ -2088,13 +2057,13 @@ export function PublicResidentSite({
                                   transition={{ duration: 0.2, ease: EASE_OUT }}
                                   className="px-4 sm:px-5 pb-5 pt-3 border-t border-stone-200/60 bg-white/80 space-y-3"
                                 >
-                                  {!isAnyMessengerLinked || !isPaired ? (
+                                  {!cabinet || !isAnyMessengerLinked || !isPaired ? (
                                     <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
                                       <CalendarClock className="w-4 h-4 text-stone-400 shrink-0 mt-0.5" />
                                       <div>
                                         <div className="font-semibold text-[#181412]">
-                                          {!isAnyMessengerLinked
-                                            ? 'Откроется после Шага 1 и жеребьёвки 11 декабря'
+                                          {!cabinet || !isAnyMessengerLinked
+                                            ? 'Откроется после жеребьёвки 11 декабря'
                                             : `${pairingCountdownText} — после жеребьёвки`}
                                         </div>
                                         <p className="mt-0.5">
@@ -2276,89 +2245,25 @@ export function PublicResidentSite({
                         );
                       })()}
 
-                    {/* Secondary Drawers: Messages History & Help */}
-                    <div className="pt-2 border-t border-stone-100 space-y-2">
-                      <div className="rounded-2xl border border-stone-200/75 bg-[#F8F6F1]/75 overflow-hidden">
-                        <button
-                          type="button"
-                          onClick={() => setInboxExpanded(!inboxExpanded)}
-                          aria-expanded={inboxExpanded}
-                          className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left"
-                        >
-                          <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#181412]">
-                            <Mail className="w-4 h-4 text-[#D63348]" />
-                            <span>Сообщения от Санты</span>
-                            <span className="text-[#5E554F] font-normal tabular-nums">
-                              · {cabinet.notifications.length}
-                            </span>
-                          </span>
-                          <motion.span
-                            animate={{ rotate: inboxExpanded ? 180 : 0 }}
-                            transition={{ duration: 0.2 }}
-                            className="inline-flex text-[#5E554F]"
-                          >
-                            <ChevronDown className="w-4 h-4" />
-                          </motion.span>
-                        </button>
-
-                        <AnimatePresence initial={false}>
-                          {inboxExpanded && (
-                            <motion.div
-                              initial={{ opacity: 0, y: -4 }}
-                              animate={{ opacity: 1, y: 0 }}
-                              exit={{ opacity: 0, y: -4 }}
-                              transition={{ duration: 0.18, ease: EASE_OUT }}
-                              className="px-4 pb-4 pt-1 space-y-2 max-h-60 overflow-y-auto"
-                            >
-                              {cabinet.notifications.length === 0 ? (
-                                <div className="text-xs text-[#5E554F]">
-                                  Пока сообщений нет. Письма появятся здесь и в боте после
-                                  жеребьёвки 11 декабря.
-                                </div>
-                              ) : (
-                                cabinet.notifications.map((n) => (
-                                  <div
-                                    key={n.id}
-                                    className="p-3 bg-white border border-stone-200/70 rounded-xl space-y-1"
-                                  >
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span className="text-xs font-bold text-[#181412]">
-                                        {n.title}
-                                      </span>
-                                      <span className="text-[10px] text-[#5E554F] tabular-nums shrink-0">
-                                        {new Date(n.createdAt).toLocaleString('ru-RU', {
-                                          day: '2-digit',
-                                          month: '2-digit',
-                                          hour: '2-digit',
-                                          minute: '2-digit',
-                                        })}
-                                      </span>
-                                    </div>
-                                    <p className="text-xs text-[#5E554F] whitespace-pre-line leading-relaxed">
-                                      {n.body}
-                                    </p>
-                                  </div>
-                                ))
-                              )}
-                            </motion.div>
-                          )}
-                        </AnimatePresence>
-                      </div>
-
-                      {!cabinet.participant.isReserveSanta && (
+                    {/* Secondary Drawers: Messages History & Help (shown when logged in) */}
+                    {cabinet && (
+                      <div className="pt-2 border-t border-stone-100 space-y-2">
                         <div className="rounded-2xl border border-stone-200/75 bg-[#F8F6F1]/75 overflow-hidden">
                           <button
                             type="button"
-                            onClick={() => setIssueDrawerOpen(!issueDrawerOpen)}
-                            aria-expanded={issueDrawerOpen}
+                            onClick={() => setInboxExpanded(!inboxExpanded)}
+                            aria-expanded={inboxExpanded}
                             className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left"
                           >
-                            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#5E554F]">
-                              <AlertCircle className="w-4 h-4 text-[#D63348]" />
-                              <span>Нужна помощь или не пришёл подарок?</span>
+                            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#181412]">
+                              <Mail className="w-4 h-4 text-[#D63348]" />
+                              <span>Сообщения от Санты</span>
+                              <span className="text-[#5E554F] font-normal tabular-nums">
+                                · {cabinet.notifications.length}
+                              </span>
                             </span>
                             <motion.span
-                              animate={{ rotate: issueDrawerOpen ? 180 : 0 }}
+                              animate={{ rotate: inboxExpanded ? 180 : 0 }}
                               transition={{ duration: 0.2 }}
                               className="inline-flex text-[#5E554F]"
                             >
@@ -2367,44 +2272,110 @@ export function PublicResidentSite({
                           </button>
 
                           <AnimatePresence initial={false}>
-                            {issueDrawerOpen && (
-                              <motion.form
+                            {inboxExpanded && (
+                              <motion.div
                                 initial={{ opacity: 0, y: -4 }}
                                 animate={{ opacity: 1, y: 0 }}
                                 exit={{ opacity: 0, y: -4 }}
                                 transition={{ duration: 0.18, ease: EASE_OUT }}
-                                onSubmit={handleReportIssue}
-                                className="px-4 pb-4 pt-1 space-y-2.5"
+                                className="px-4 pb-4 pt-1 space-y-2 max-h-60 overflow-y-auto"
                               >
-                                {issueDone ? (
-                                  <div className="text-xs font-semibold text-[#166544]">
-                                    Передали организатору @mondarink — скоро подхватит запасной
-                                    Санта!
+                                {cabinet.notifications.length === 0 ? (
+                                  <div className="text-xs text-[#5E554F]">
+                                    Пока сообщений нет. Письма появятся здесь и в боте после
+                                    жеребьёвки 11 декабря.
                                   </div>
                                 ) : (
-                                  <div className="flex flex-col sm:flex-row gap-2">
-                                    <input
-                                      type="text"
-                                      value={issueNote}
-                                      onChange={(e) => setIssueNote(e.target.value)}
-                                      placeholder="Опишите ситуацию (необязательно)..."
-                                      className="flex-1 px-3 py-2 text-xs bg-white border border-stone-200 rounded-xl"
-                                    />
-                                    <button
-                                      type="submit"
-                                      disabled={issueBusy}
-                                      className="px-4 py-2 text-xs font-bold text-white bg-[#D63348] hover:bg-[#BD2438] rounded-xl whitespace-nowrap"
+                                  cabinet.notifications.map((n) => (
+                                    <div
+                                      key={n.id}
+                                      className="p-3 bg-white border border-stone-200/70 rounded-xl space-y-1"
                                     >
-                                      Нужна помощь
-                                    </button>
-                                  </div>
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-bold text-[#181412]">
+                                          {n.title}
+                                        </span>
+                                        <span className="text-[10px] text-[#5E554F] tabular-nums shrink-0">
+                                          {new Date(n.createdAt).toLocaleString('ru-RU', {
+                                            day: '2-digit',
+                                            month: '2-digit',
+                                            hour: '2-digit',
+                                            minute: '2-digit',
+                                          })}
+                                        </span>
+                                      </div>
+                                      <p className="text-xs text-[#5E554F] whitespace-pre-line leading-relaxed">
+                                        {n.body}
+                                      </p>
+                                    </div>
+                                  ))
                                 )}
-                              </motion.form>
+                              </motion.div>
                             )}
                           </AnimatePresence>
                         </div>
-                      )}
-                    </div>
+
+                        {!cabinet.participant.isReserveSanta && (
+                          <div className="rounded-2xl border border-stone-200/75 bg-[#F8F6F1]/75 overflow-hidden">
+                            <button
+                              type="button"
+                              onClick={() => setIssueDrawerOpen(!issueDrawerOpen)}
+                              aria-expanded={issueDrawerOpen}
+                              className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left"
+                            >
+                              <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#5E554F]">
+                                <AlertCircle className="w-4 h-4 text-[#D63348]" />
+                                <span>Нужна помощь или не пришёл подарок?</span>
+                              </span>
+                              <motion.span
+                                animate={{ rotate: issueDrawerOpen ? 180 : 0 }}
+                                transition={{ duration: 0.2 }}
+                                className="inline-flex text-[#5E554F]"
+                              >
+                                <ChevronDown className="w-4 h-4" />
+                              </motion.span>
+                            </button>
+
+                            <AnimatePresence initial={false}>
+                              {issueDrawerOpen && (
+                                <motion.form
+                                  initial={{ opacity: 0, y: -4 }}
+                                  animate={{ opacity: 1, y: 0 }}
+                                  exit={{ opacity: 0, y: -4 }}
+                                  transition={{ duration: 0.18, ease: EASE_OUT }}
+                                  onSubmit={handleReportIssue}
+                                  className="px-4 pb-4 pt-1 space-y-2.5"
+                                >
+                                  {issueDone ? (
+                                    <div className="text-xs font-semibold text-[#166544]">
+                                      Передали организатору @mondarink — скоро подхватит запасной
+                                      Санта!
+                                    </div>
+                                  ) : (
+                                    <div className="flex flex-col sm:flex-row gap-2">
+                                      <input
+                                        type="text"
+                                        value={issueNote}
+                                        onChange={(e) => setIssueNote(e.target.value)}
+                                        placeholder="Опишите ситуацию (необязательно)..."
+                                        className="flex-1 px-3 py-2 text-xs bg-white border border-stone-200 rounded-xl"
+                                      />
+                                      <button
+                                        type="submit"
+                                        disabled={issueBusy}
+                                        className="px-4 py-2 text-xs font-bold text-white bg-[#D63348] hover:bg-[#BD2438] rounded-xl whitespace-nowrap"
+                                      >
+                                        Нужна помощь
+                                      </button>
+                                    </div>
+                                  )}
+                                </motion.form>
+                              )}
+                            </AnimatePresence>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </motion.div>
                 )}
               </AnimatePresence>
