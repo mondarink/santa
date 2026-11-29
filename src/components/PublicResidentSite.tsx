@@ -4,6 +4,7 @@ import {
   Bell,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Gift,
   HeartHandshake,
@@ -33,7 +34,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'Как заказать подарок на WB или Ozon и не перепутать его со своими личными вещами?',
-    a: 'Если вы закажете подарок на тот же пункт выдачи, где получаете свои личные вещи, сотрудник выдаст вам всё разом и сюрприз пропадет. Закажите подарок строго на один из этих разрешенных пунктов выдачи в нашем микрорайоне, где у вас нет личных заказов: Подзолкова 3в, Подзолкова 5б, Подзолкова 5а или Подзолкова 3и.',
+    a: '1. Заказывайте строго на один из разрешенных пунктов выдачи в нашем микрорайоне, где у вас нет личных заказов: Подзолкова 3в, Подзолкова 5б, Подзолкова 5а или Подзолкова 3и (чтобы не забрать его вместе со своими вещами). 2. Выбирайте товары со сроком доставки 1–3 дня (склад в РФ), чтобы они гарантированно успели приехать до 27 декабря. Товары из-за рубежа с доставкой по месяцу заказывать нельзя!',
   },
   {
     q: 'Какой порядок участия по шагам?',
@@ -336,6 +337,23 @@ export function PublicResidentSite({
         <section className="max-w-5xl mx-auto px-4 sm:px-6 pt-8 pb-6">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
             <div className="lg:col-span-7 space-y-5">
+              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 bg-[#D93B4E]/10 border border-[#D93B4E]/20 rounded-full text-xs font-bold text-[#D93B4E]">
+                <Clock className="w-3.5 h-3.5 animate-pulse" />
+                <span>
+                  До жеребьёвки 11 декабря осталось:{' '}
+                  <strong className="font-mono text-sm">
+                    {Math.max(
+                      0,
+                      Math.ceil(
+                        (new Date('2026-12-11T00:00:00').getTime() - Date.now()) /
+                          (1000 * 60 * 60 * 24),
+                      ),
+                    )}{' '}
+                    дн.
+                  </strong>
+                </span>
+              </div>
+
               <h1
                 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-[#221D1A] leading-[1.08]"
                 style={{ textWrap: 'balance' }}
