@@ -38,6 +38,14 @@ export interface ParticipantRow {
   pickup_code: string | null;
   assigned_recipient_id: string | null;
   gift_status: string;
+  order_marketplace: string | null;
+  order_pvz_address: string | null;
+  pickup_target_date: string | null;
+  pickup_day_label: string | null;
+  pickup_code_text: string | null;
+  pickup_qr_image: string | null;
+  santa_reminded_day: string | null;
+  awaiting_bot_input: string | null;
   issue_note: string | null;
   covered_by_reserve_id: string | null;
   registered_at: string;
@@ -49,24 +57,24 @@ function defaultSettings(): EventSettings {
     eventName: 'Тайный Санта',
     chatSize: 605,
     buildingsCount: YARD_HOUSES.length,
-    budget: '500 ₽ (можно хендмейд + открытка)',
-    pickupLocation: 'ПВЗ Wildberries (ВБ) в нашем дворе — у сотрудника-соседа',
+    budget: '500 ₽',
+    pickupLocation: 'WB / Ozon: Подзолкова 3в, 5а, 5б или 3и (выбирайте ПВЗ без своих личных заказов)',
     pickupHours: 'Ежедневно 09:00–21:00',
     registrationOpen: true,
     pairedAt: null,
     pvzAnnouncedAt: null,
     helpers: [
       { id: 'h-1', nick: '@mondarink', building: 1, role: 'Главный организатор' },
-      { id: 'h-2', nick: '@anna_helper', building: 5, role: 'Приём коробок в ПВЗ ВБ' },
-      { id: 'h-3', nick: '@igor_reserve', building: 4, role: 'Резервный Санта и разбор проблем' },
+      { id: 'h-2', nick: '@anna_helper', building: 5, role: 'Соорганизатор' },
+      { id: 'h-3', nick: '@igor_reserve', building: 4, role: 'Резервный Санта и подстраховка' },
     ],
     checklist: [
       { id: 'c-1', label: 'Написать анонс в дворовый чат (605 участников)', deadline: 'Сегодня', done: true },
       { id: 'c-2', label: 'Собрать 2–3 резервных Сант', deadline: 'До 3 дек', done: true },
-      { id: 'c-3', label: 'Согласовать полку для коробок в ПВЗ ВБ с другом двора', deadline: 'До 5 дек', done: false },
-      { id: 'c-4', label: 'Запустить santa.cuddle.su и подключить ботов Telegram и MAX', deadline: 'До 10 дек', done: false },
-      { id: 'c-5', label: 'Закрыть запись 10 дек и провести жеребьёвку 11 дек', deadline: '10–11 дек', done: false },
-      { id: 'c-6', label: 'В день выдачи нажать массовую рассылку «Подарки в ПВЗ ВБ»', deadline: '25 дек', done: false },
+      { id: 'c-3', label: 'Проверить ботов Telegram и MAX перед набором', deadline: 'До 5 дек', done: true },
+      { id: 'c-4', label: 'Закрыть запись 10 дек и провести жеребьёвку 11 дек', deadline: '10–11 дек', done: false },
+      { id: 'c-5', label: 'Контролировать заказы на WB/Ozon (быстрая доставка до 27 дек)', deadline: '12–24 дек', done: false },
+      { id: 'c-6', label: 'Подключить резервных Сант по оставшимся заказам', deadline: '25–27 дек', done: false },
       { id: 'c-7', label: 'Удалить анкеты и личные данные после раздачи', deadline: '28+ дек', done: false },
     ],
   };
@@ -75,6 +83,10 @@ function defaultSettings(): EventSettings {
 function mapParticipant(row: ParticipantRow): Participant {
   const preferred: MessengerChannel =
     row.preferred_messenger === 'max' ? 'max' : 'telegram';
+  const mp =
+    row.order_marketplace === 'wb' || row.order_marketplace === 'ozon'
+      ? row.order_marketplace
+      : null;
   return {
     id: row.id,
     nick: row.nick,
@@ -92,6 +104,12 @@ function mapParticipant(row: ParticipantRow): Participant {
     pickupCode: row.pickup_code,
     assignedRecipientId: row.assigned_recipient_id,
     giftStatus: row.gift_status as GiftStatus,
+    orderMarketplace: mp,
+    orderPvzAddress: row.order_pvz_address ?? null,
+    pickupTargetDate: row.pickup_target_date ?? null,
+    pickupDayLabel: row.pickup_day_label ?? null,
+    pickupCodeText: row.pickup_code_text ?? null,
+    hasPickupQrImage: Boolean(row.pickup_qr_image),
     issueNote: row.issue_note,
     coveredByReserveId: row.covered_by_reserve_id,
     registeredAt: row.registered_at,
@@ -191,6 +209,14 @@ export async function initDatabase(): Promise<void> {
 
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS preferred_messenger TEXT NOT NULL DEFAULT 'telegram';
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS max_chat_id TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS order_marketplace TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS order_pvz_address TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS pickup_target_date TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS pickup_day_label TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS pickup_code_text TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS pickup_qr_image TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS santa_reminded_day TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS awaiting_bot_input TEXT;
 
       CREATE TABLE IF NOT EXISTS notifications (
         id TEXT PRIMARY KEY,
@@ -244,6 +270,14 @@ export async function initDatabase(): Promise<void> {
         pickup_code TEXT,
         assigned_recipient_id TEXT,
         gift_status TEXT NOT NULL DEFAULT 'pending',
+        order_marketplace TEXT,
+        order_pvz_address TEXT,
+        pickup_target_date TEXT,
+        pickup_day_label TEXT,
+        pickup_code_text TEXT,
+        pickup_qr_image TEXT,
+        santa_reminded_day TEXT,
+        awaiting_bot_input TEXT,
         issue_note TEXT,
         covered_by_reserve_id TEXT,
         registered_at TEXT NOT NULL,
@@ -277,11 +311,23 @@ export async function initDatabase(): Promise<void> {
     // Safe column additions for existing SQLite files
     const pCols = sdb.prepare('PRAGMA table_info(participants)').all() as Array<{ name: string }>;
     const pColNames = new Set(pCols.map((c) => c.name));
-    if (!pColNames.has('preferred_messenger')) {
-      sdb.exec("ALTER TABLE participants ADD COLUMN preferred_messenger TEXT NOT NULL DEFAULT 'telegram'");
-    }
-    if (!pColNames.has('max_chat_id')) {
-      sdb.exec('ALTER TABLE participants ADD COLUMN max_chat_id TEXT');
+    const extraCols = [
+      "preferred_messenger TEXT NOT NULL DEFAULT 'telegram'",
+      'max_chat_id TEXT',
+      'order_marketplace TEXT',
+      'order_pvz_address TEXT',
+      'pickup_target_date TEXT',
+      'pickup_day_label TEXT',
+      'pickup_code_text TEXT',
+      'pickup_qr_image TEXT',
+      'santa_reminded_day TEXT',
+      'awaiting_bot_input TEXT',
+    ];
+    for (const colDef of extraCols) {
+      const colName = colDef.split(' ')[0];
+      if (!pColNames.has(colName)) {
+        sdb.exec(`ALTER TABLE participants ADD COLUMN ${colDef}`);
+      }
     }
 
     const bCols = sdb.prepare('PRAGMA table_info(broadcasts)').all() as Array<{ name: string }>;
@@ -323,6 +369,11 @@ export async function getSettings(): Promise<EventSettings> {
   }
   if (parsed.pvzAnnouncedAt === undefined) {
     parsed.pvzAnnouncedAt = null;
+    changed = true;
+  }
+  if (parsed.pickupLocation.includes('сотрудника-соседа')) {
+    parsed.pickupLocation =
+      'WB / Ozon: Подзолкова 3в, 5а, 5б или 3и (выбирайте ПВЗ без своих личных заказов)';
     changed = true;
   }
   if (changed) {
@@ -494,7 +545,12 @@ export async function deleteParticipantById(targetId: string): Promise<void> {
     await pool.query('DELETE FROM participants WHERE id = $1', [targetId]);
     if (Number(refRes.rows[0]?.cnt || 0) > 0) {
       await pool.query(
-        "UPDATE participants SET assigned_recipient_id = NULL, pickup_code = NULL, gift_status = 'pending', issue_note = NULL, covered_by_reserve_id = NULL",
+        `UPDATE participants SET
+          assigned_recipient_id = NULL, pickup_code = NULL, gift_status = 'pending',
+          order_marketplace = NULL, order_pvz_address = NULL, pickup_target_date = NULL,
+          pickup_day_label = NULL, pickup_code_text = NULL, pickup_qr_image = NULL,
+          santa_reminded_day = NULL, awaiting_bot_input = NULL,
+          issue_note = NULL, covered_by_reserve_id = NULL`,
       );
       const settings = await getSettings();
       settings.pairedAt = null;
@@ -509,7 +565,12 @@ export async function deleteParticipantById(targetId: string): Promise<void> {
     sdb.prepare('DELETE FROM participants WHERE id = ?').run(targetId);
     if (hadRef.cnt > 0) {
       sdb.exec(
-        "UPDATE participants SET assigned_recipient_id = NULL, pickup_code = NULL, gift_status = 'pending', issue_note = NULL, covered_by_reserve_id = NULL",
+        `UPDATE participants SET
+          assigned_recipient_id = NULL, pickup_code = NULL, gift_status = 'pending',
+          order_marketplace = NULL, order_pvz_address = NULL, pickup_target_date = NULL,
+          pickup_day_label = NULL, pickup_code_text = NULL, pickup_qr_image = NULL,
+          santa_reminded_day = NULL, awaiting_bot_input = NULL,
+          issue_note = NULL, covered_by_reserve_id = NULL`,
       );
       const settings = await getSettings();
       settings.pairedAt = null;
@@ -527,7 +588,11 @@ export async function updatePairingAssignments(
     for (const u of updates) {
       await pool.query(
         `UPDATE participants
-         SET pickup_code = $1, assigned_recipient_id = $2, gift_status = 'pending', issue_note = NULL, covered_by_reserve_id = NULL
+         SET pickup_code = $1, assigned_recipient_id = $2, gift_status = 'pending',
+             order_marketplace = NULL, order_pvz_address = NULL, pickup_target_date = NULL,
+             pickup_day_label = NULL, pickup_code_text = NULL, pickup_qr_image = NULL,
+             santa_reminded_day = NULL, awaiting_bot_input = NULL,
+             issue_note = NULL, covered_by_reserve_id = NULL
          WHERE id = $3`,
         [u.pickupCode, u.assignedRecipientId, u.id],
       );
@@ -535,7 +600,11 @@ export async function updatePairingAssignments(
   } else {
     const stmt = getSqlite().prepare(
       `UPDATE participants
-       SET pickup_code = ?, assigned_recipient_id = ?, gift_status = 'pending', issue_note = NULL, covered_by_reserve_id = NULL
+       SET pickup_code = ?, assigned_recipient_id = ?, gift_status = 'pending',
+           order_marketplace = NULL, order_pvz_address = NULL, pickup_target_date = NULL,
+           pickup_day_label = NULL, pickup_code_text = NULL, pickup_qr_image = NULL,
+           santa_reminded_day = NULL, awaiting_bot_input = NULL,
+           issue_note = NULL, covered_by_reserve_id = NULL
        WHERE id = ?`,
     );
     for (const u of updates) {
@@ -588,6 +657,217 @@ export async function reportIssueById(id: string, note: string): Promise<void> {
       .prepare('UPDATE participants SET gift_status = ?, issue_note = ? WHERE id = ?')
       .run('issue', note, id);
   }
+}
+
+export async function getActiveSantaForRecipient(
+  recipient: ParticipantRow,
+): Promise<ParticipantRow | undefined> {
+  if (recipient.covered_by_reserve_id) {
+    const reserve = await getParticipantRowById(recipient.covered_by_reserve_id);
+    if (reserve) return reserve;
+  }
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      'SELECT * FROM participants WHERE assigned_recipient_id = $1 LIMIT 1',
+      [recipient.id],
+    );
+    return res.rows[0] as ParticipantRow | undefined;
+  }
+  return getSqlite()
+    .prepare('SELECT * FROM participants WHERE assigned_recipient_id = ? LIMIT 1')
+    .get(recipient.id) as unknown as ParticipantRow | undefined;
+}
+
+export async function markGiftOrdered(params: {
+  recipientId: string;
+  marketplace: 'wb' | 'ozon';
+  pvzAddress: string;
+}): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET gift_status = 'ordered', order_marketplace = $1, order_pvz_address = $2, issue_note = NULL
+       WHERE id = $3`,
+      [params.marketplace, params.pvzAddress, params.recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET gift_status = 'ordered', order_marketplace = ?, order_pvz_address = ?, issue_note = NULL
+         WHERE id = ?`,
+      )
+      .run(params.marketplace, params.pvzAddress, params.recipientId);
+  }
+}
+
+export async function markGiftArrivedPvz(params: {
+  recipientId: string;
+  marketplace?: 'wb' | 'ozon' | null;
+  pvzAddress?: string | null;
+}): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET gift_status = 'arrived_pvz',
+           order_marketplace = COALESCE($1, order_marketplace),
+           order_pvz_address = COALESCE($2, order_pvz_address),
+           pickup_target_date = NULL,
+           pickup_day_label = NULL,
+           santa_reminded_day = NULL
+       WHERE id = $3`,
+      [params.marketplace ?? null, params.pvzAddress ?? null, params.recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET gift_status = 'arrived_pvz',
+             order_marketplace = COALESCE(?, order_marketplace),
+             order_pvz_address = COALESCE(?, order_pvz_address),
+             pickup_target_date = NULL,
+             pickup_day_label = NULL,
+             santa_reminded_day = NULL
+         WHERE id = ?`,
+      )
+      .run(params.marketplace ?? null, params.pvzAddress ?? null, params.recipientId);
+  }
+}
+
+export async function setRecipientPickupDay(params: {
+  recipientId: string;
+  targetDate: string;
+  dayLabel: string;
+}): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET gift_status = 'pickup_day_chosen',
+           pickup_target_date = $1,
+           pickup_day_label = $2,
+           santa_reminded_day = NULL
+       WHERE id = $3`,
+      [params.targetDate, params.dayLabel, params.recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET gift_status = 'pickup_day_chosen',
+             pickup_target_date = ?,
+             pickup_day_label = ?,
+             santa_reminded_day = NULL
+         WHERE id = ?`,
+      )
+      .run(params.targetDate, params.dayLabel, params.recipientId);
+  }
+}
+
+export async function saveGiftPickupCode(params: {
+  recipientId: string;
+  codeText: string | null;
+  qrImage: string | null;
+}): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET gift_status = 'code_sent',
+           pickup_code_text = COALESCE($1, pickup_code_text),
+           pickup_qr_image = COALESCE($2, pickup_qr_image)
+       WHERE id = $3`,
+      [params.codeText, params.qrImage, params.recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET gift_status = 'code_sent',
+             pickup_code_text = COALESCE(?, pickup_code_text),
+             pickup_qr_image = COALESCE(?, pickup_qr_image)
+         WHERE id = ?`,
+      )
+      .run(params.codeText, params.qrImage, params.recipientId);
+  }
+}
+
+export async function markGiftPickedUp(recipientId: string): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants SET gift_status = 'picked_up', issue_note = NULL WHERE id = $1`,
+      [recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare(`UPDATE participants SET gift_status = 'picked_up', issue_note = NULL WHERE id = ?`)
+      .run(recipientId);
+  }
+}
+
+export async function markCodeInvalidByRecipient(recipientId: string): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants SET gift_status = 'pickup_day_chosen' WHERE id = $1`,
+      [recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare(`UPDATE participants SET gift_status = 'pickup_day_chosen' WHERE id = ?`)
+      .run(recipientId);
+  }
+}
+
+export async function setAwaitingBotInput(
+  participantId: string,
+  state: string | null,
+): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET awaiting_bot_input = $1 WHERE id = $2', [
+      state,
+      participantId,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET awaiting_bot_input = ? WHERE id = ?')
+      .run(state, participantId);
+  }
+}
+
+export async function setSantaRemindedDay(recipientId: string, dateIso: string): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET santa_reminded_day = $1 WHERE id = $2', [
+      dateIso,
+      recipientId,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET santa_reminded_day = ? WHERE id = ?')
+      .run(dateIso, recipientId);
+  }
+}
+
+export async function getDuePickupReminders(todayIso: string): Promise<ParticipantRow[]> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      `SELECT * FROM participants
+       WHERE is_reserve_santa = 0
+         AND gift_status = 'pickup_day_chosen'
+         AND pickup_target_date IS NOT NULL
+         AND pickup_target_date <= $1
+         AND (santa_reminded_day IS NULL OR santa_reminded_day <> $1)`,
+      [todayIso],
+    );
+    return res.rows as ParticipantRow[];
+  }
+  return getSqlite()
+    .prepare(
+      `SELECT * FROM participants
+       WHERE is_reserve_santa = 0
+         AND gift_status = 'pickup_day_chosen'
+         AND pickup_target_date IS NOT NULL
+         AND pickup_target_date <= ?
+         AND (santa_reminded_day IS NULL OR santa_reminded_day <> ?)`,
+    )
+    .all(todayIso, todayIso) as unknown as ParticipantRow[];
 }
 
 export async function getParticipantRowByMaxChatId(

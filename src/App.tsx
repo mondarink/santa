@@ -40,7 +40,7 @@ const ADMIN_NAV_ITEMS: Array<{
   { id: 'overview', label: 'Обзор и План', icon: LayoutDashboard },
   { id: 'participants', label: 'Участники', icon: Users },
   { id: 'pairing', label: 'Жеребьёвка', icon: Shuffle },
-  { id: 'pickup', label: 'Выдача в ПВЗ', icon: PackageCheck },
+  { id: 'pickup', label: 'Заказы и коды', icon: PackageCheck },
   { id: 'bot', label: 'ТГ / MAX и Рассылки', icon: Bot },
   { id: 'deploy', label: 'Деплой на santa.cuddle.su', icon: Server },
 ];
@@ -49,7 +49,7 @@ const ADMIN_TITLES: Record<AdminTab, string> = {
   overview: 'Обзор и План запуска',
   participants: 'Участники и анкеты',
   pairing: 'Жеребьёвка по всему двору',
-  pickup: 'Выдача в ПВЗ и проблемы',
+  pickup: 'Заказы WB / Ozon и коды выдачи',
   bot: 'Уведомления в Telegram и MAX',
   deploy: 'Запуск на домене santa.cuddle.su',
 };
@@ -346,7 +346,7 @@ export default function App() {
             </div>
             <h1 className="text-xl font-bold text-slate-900">Вход в админку Тайного Санты</h1>
             <p className="text-xs text-slate-500">
-              Закрытый раздел для @mondarink и соорганизаторов: участники, жеребьёвка, ПВЗ ВБ и рассылки.
+              Закрытый раздел для @mondarink и соорганизаторов: участники, жеребьёвка, заказы WB / Ozon и рассылки.
             </p>
           </div>
 

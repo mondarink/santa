@@ -43,22 +43,22 @@ const TEMPLATES: Array<{
   text: string;
 }> = [
   {
-    id: 'remind-drop',
-    title: 'Напоминание: сдай подарок до 24 декабря',
-    audience: 'main',
-    text: 'Напоминание от «Тайного Санты»: пожалуйста, принесите подарок в наш ПВЗ ВБ до 24 декабря включительно. На бирке напишите @ник_получателя и его код SNT-XXXX!',
+    id: 'remind-order',
+    title: 'Напоминание: оформи заказ на WB / Ozon',
+    audience: 'not_ordered',
+    text: 'Напоминание от «Тайного Санты»: пожалуйста, закажите подарок (~500 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров!) на один из ПВЗ без ваших личных заказов: Подзолкова 3в, 5а, 5б или 3и. После заказа отметьте его в боте или на santa.cuddle.su.',
   },
   {
-    id: 'pickup-ready',
-    title: 'Подарки в ПВЗ ВБ: можно забирать 25–27 дек',
+    id: 'remind-code',
+    title: 'Утро выдачи: проверьте кнопку «Передать код»',
     audience: 'main',
-    text: 'Подарки «Тайного Санты» уже ждут в нашем ПВЗ ВБ! Приходите 25–27 декабря, скажите сотруднику «Тайный Санта» и ваш личный код SNT-XXXX (он есть в сообщении от бота).',
+    text: 'Если ваш сосед уже выбрал день похода в ПВЗ на сегодня — пожалуйста, откройте бота (кнопка «Передать код сейчас») или кабинет на santa.cuddle.su и отправьте цифры кода или скриншот QR!',
   },
   {
     id: 'reserve-alert',
     title: 'Сигнал резервным Сантам по проблемам',
     audience: 'reserve',
-    text: 'Привет, команда резервных Сант! У нас есть участники, чей подарок ещё не доехал до ПВЗ ВБ. Свяжитесь с @mondarink, чтобы подстраховать соседей.',
+    text: 'Привет, команда резервных Сант! Есть участники, которым нужна подстраховка с заказом на WB/Ozon. Свяжитесь с @mondarink или проверьте сообщения бота.',
   },
 ];
 
@@ -105,6 +105,7 @@ export function BotAndBroadcastView({
       if (audience === 'all') return true;
       if (audience === 'main') return !p.isReserveSanta;
       if (audience === 'reserve') return p.isReserveSanta;
+      if (audience === 'not_ordered') return !p.isReserveSanta && p.giftStatus === 'pending';
       if (audience === 'issues') return p.giftStatus === 'issue';
       if (audience === 'unlinked') return !p.telegramConnected && !p.maxConnected;
       return false;
@@ -187,7 +188,7 @@ export function BotAndBroadcastView({
           consentGiven: true,
         });
         pushBot(
-          `Анкета сохранена в базу! 11 декабря сюда придёт получатель и код выдачи. Сдать подарок нужно до 24 декабря в ${settings.pickupLocation}.`,
+          'Анкета сохранена в базу! 11 декабря сюда придёт ваш получатель. После этого закажите подарок на WB или Ozon на удобный ПВЗ (Подзолкова 3в, 5а, 5б или 3и) и передайте код в выбранный соседом день.',
         );
         setSimStep('done');
       } catch (err) {
@@ -271,6 +272,7 @@ export function BotAndBroadcastView({
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
                 >
                   <option value="main">Все основные участники</option>
+                  <option value="not_ordered">Только кто ещё не отметил заказ (Санта)</option>
                   <option value="all">Все (включая резервных Сант)</option>
                   <option value="reserve">Только резервные Санты</option>
                   <option value="issues">Только обращения с проблемами</option>
@@ -311,8 +313,8 @@ export function BotAndBroadcastView({
             <h3 className="text-sm font-bold text-slate-900 mb-3">Журнал рассылок</h3>
             {broadcasts.length === 0 ? (
               <p className="text-xs text-slate-500">
-                Рассылки ещё не отправлялись. Для дня выдачи используйте также кнопку во вкладке
-                «Выдача в ПВЗ» — она автоматически подставляет каждому свой код SNT-XXXX.
+                Рассылки ещё не отправлялись. Напомнить не заказавшим Сантам о покупке на WB/Ozon
+                можно также в один клик во вкладке «Заказы и коды».
               </p>
             ) : (
               <div className="divide-y divide-slate-100">

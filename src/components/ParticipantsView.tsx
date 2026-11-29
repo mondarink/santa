@@ -21,17 +21,25 @@ interface ParticipantsViewProps {
 }
 
 const STATUS_LABEL: Record<GiftStatus, string> = {
-  pending: 'Ожидает выдачи',
-  ready_for_pickup: 'Рассылка ПВЗ ушла',
+  pending: 'Ожидает заказа',
+  ordered: 'Заказан на ВБ / Ozon',
+  arrived_pvz: 'Приехал в ПВЗ',
+  pickup_day_chosen: 'День выбран (ждёт код)',
+  code_sent: 'Код отправлен',
   picked_up: 'Получен',
   issue: 'Проблема / жалоба',
+  ready_for_pickup: 'Готов к выдаче',
 };
 
 const STATUS_TEXT_CLASS: Record<GiftStatus, string> = {
   pending: 'text-slate-600',
-  ready_for_pickup: 'text-emerald-700 font-medium',
+  ordered: 'text-sky-700 font-medium',
+  arrived_pvz: 'text-amber-700 font-medium',
+  pickup_day_chosen: 'text-orange-700 font-medium',
+  code_sent: 'text-emerald-700 font-semibold',
   picked_up: 'text-slate-600',
   issue: 'text-red-700 font-semibold',
+  ready_for_pickup: 'text-emerald-700 font-medium',
 };
 
 export function ParticipantsView({
@@ -66,7 +74,8 @@ export function ParticipantsView({
         getHouseName(p.building).toLowerCase().includes(q) ||
         p.interests.toLowerCase().includes(q) ||
         p.wishes.toLowerCase().includes(q) ||
-        (p.pickupCode ?? '').toLowerCase().includes(q)
+        (p.orderPvzAddress ?? '').toLowerCase().includes(q) ||
+        (p.pickupCodeText ?? '').toLowerCase().includes(q)
       );
     });
   }, [participants, search, buildingFilter, roleFilter]);
@@ -117,7 +126,7 @@ export function ParticipantsView({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Поиск по @нику, дому, коду..."
+              placeholder="Поиск по @нику, дому, ПВЗ или коду..."
               className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
             />
           </div>
@@ -231,7 +240,7 @@ export function ParticipantsView({
                   <th className="py-3 px-4">Участник и дом</th>
                   <th className="py-3 px-4">Интересы и пожелания</th>
                   <th className="py-3 px-4">PIN и мессенджер</th>
-                  <th className="py-3 px-4">Код выдачи</th>
+                  <th className="py-3 px-4">Заказ и ПВЗ (для соседа)</th>
                   <th className="py-3 px-4">Кому дарит</th>
                   <th className="py-3 px-4">Статус</th>
                   <th className="py-3 px-4 text-right">Действие</th>
@@ -275,15 +284,32 @@ export function ParticipantsView({
                           </div>
                         )}
                       </td>
-                      <td className="py-3 px-4 align-top font-mono text-xs tabular-nums text-slate-800 whitespace-nowrap">
-                        {p.pickupCode ?? '—'}
+                      <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">
+                        {p.isReserveSanta ? (
+                          <span className="text-slate-400">—</span>
+                        ) : p.orderMarketplace ? (
+                          <div>
+                            <div className="font-semibold text-slate-900">
+                              {p.orderMarketplace === 'ozon' ? 'Ozon' : 'Wildberries'}
+                            </div>
+                            <div className="text-slate-500">{p.orderPvzAddress}</div>
+                            {p.pickupDayLabel && (
+                              <div className="text-orange-700 mt-0.5">{p.pickupDayLabel}</div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">Ещё не заказан</span>
+                        )}
                       </td>
                       <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">
                         {recipient ? (
                           <div>
                             <div className="font-medium text-slate-900">{recipient.nick}</div>
                             <div className="text-slate-500 tabular-nums">
-                              {getHouseName(recipient.building)} · {recipient.pickupCode}
+                              {getHouseName(recipient.building)} ·{' '}
+                              {recipient.orderMarketplace
+                                ? `${recipient.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'}`
+                                : 'не заказан'}
                             </div>
                           </div>
                         ) : (

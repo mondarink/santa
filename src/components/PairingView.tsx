@@ -131,7 +131,7 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
             <h3 className="text-sm font-bold text-slate-900">Жеребьёвка ещё не проведена</h3>
             <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
               Нажмите «Запустить жеребьёвку (/pair)» выше, чтобы распределить{' '}
-              {mainParticipants.length} участников и сгенерировать коды выдачи формата SNT-XXXX.
+              {mainParticipants.length} участников и отправить анкеты получателей в Telegram и MAX.
             </p>
           </div>
         ) : (
@@ -142,9 +142,9 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                   <th className="py-3 px-4">Санта (даритель)</th>
                   <th className="py-3 px-4">Получатель</th>
                   <th className="py-3 px-4">Канал Санты</th>
-                  <th className="py-3 px-4">Код на бирку</th>
+                  <th className="py-3 px-4">Заказ и ПВЗ</th>
                   <th className="py-3 px-4">Пожелания получателя</th>
-                  <th className="py-3 px-4 text-right">Сообщения и бирка</th>
+                  <th className="py-3 px-4 text-right">Карточка</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -177,8 +177,17 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                           <span className="text-amber-700">Не привязан</span>
                         )}
                       </td>
-                      <td className="py-3 px-4 align-top font-mono text-xs font-semibold text-orange-700 tabular-nums whitespace-nowrap">
-                        {rec.pickupCode}
+                      <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
+                        {rec.orderMarketplace ? (
+                          <div>
+                            <span className="font-semibold text-slate-900">
+                              {rec.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'}
+                            </span>
+                            <div className="text-slate-500">{rec.orderPvzAddress}</div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">Ещё не заказан</span>
+                        )}
                       </td>
                       <td className="py-3 px-4 align-top text-xs text-slate-600 max-w-xs truncate">
                         {rec.wishes}
@@ -201,14 +210,14 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
         )}
       </section>
 
-      {/* Santa Message & Gift Tag Modal */}
+      {/* Santa Message & Delivery Card Modal */}
       {selectedSanta && selectedRecipient && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
           <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full p-6 space-y-5 shadow-xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between gap-4">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
-                  Уведомление и бирка для {selectedSanta.nick}
+                  Карточка пары для {selectedSanta.nick}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Сообщение отправляется в Telegram или MAX после нажатия /pair
@@ -223,7 +232,6 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
               </button>
             </div>
 
-            {/* Message to Santa */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-slate-700">
@@ -232,7 +240,7 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                 <button
                   onClick={() =>
                     copyText(
-                      `Тайный Санта! Вы дарите подарок соседу ${selectedRecipient.nick} (${getHouseName(selectedRecipient.building)}, подъезд ${selectedRecipient.entrance}).\nИнтересы: ${selectedRecipient.interests}\nПожелания: ${selectedRecipient.wishes}\nНа бирке напишите: ${selectedRecipient.nick} и код ${selectedRecipient.pickupCode}\nСдать подарок: 20–24 декабря (${settings.pickupLocation}).\nВаш личный код для получения своего подарка 25–27 дек: ${selectedSanta.pickupCode}`,
+                      `Тайный Санта! Вы дарите подарок соседу ${selectedRecipient.nick} (${getHouseName(selectedRecipient.building)}, подъезд ${selectedRecipient.entrance}).\nИнтересы: ${selectedRecipient.interests}\nПожелания: ${selectedRecipient.wishes}\nЗакажите подарок (~500 ₽) с быстрой доставкой (до 27 дек) на WB или Ozon на ПВЗ Подзолкова 3в, 5а, 5б или 3и (где нет ваших личных заказов), а затем отметьте в боте или на santa.cuddle.su.`,
                       'santa-msg',
                     )
                   }
@@ -261,47 +269,30 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                   <strong>Пожелания:</strong> {selectedRecipient.wishes}
                 </p>
                 <p>
-                  <strong>Бирка на подарок:</strong>{' '}
-                  <span className="font-mono font-semibold text-slate-900">
-                    {selectedRecipient.nick} · {selectedRecipient.pickupCode}
-                  </span>
-                </p>
-                <p>
-                  <strong>Сдача:</strong> 20–24 декабря · {settings.pickupLocation}
+                  <strong>Способ вручения:</strong> заказ на WB или Ozon на ПВЗ Подзолкова 3в, 5а,
+                  5б или 3и + передача кода выдачи в боте в выбранный день.
                 </p>
               </div>
             </div>
 
-            {/* Gift Tag Preview */}
-            <div className="space-y-2">
-              <div className="text-xs font-semibold text-slate-700">
-                Образец бумажной бирки на коробку
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 space-y-1">
+              <div>
+                <strong>Текущий статус заказа:</strong>{' '}
+                {selectedRecipient.orderMarketplace
+                  ? `${selectedRecipient.orderMarketplace === 'ozon' ? 'Ozon' : 'Wildberries'} · ${selectedRecipient.orderPvzAddress}`
+                  : 'Ещё не оформлен'}
               </div>
-              <div className="border-2 border-dashed border-slate-300 rounded-xl p-5 bg-orange-50/30 flex items-center justify-between gap-4">
+              {selectedRecipient.pickupDayLabel && (
                 <div>
-                  <div className="text-xs text-slate-500">Тайный Санта · Получатель</div>
-                  <div className="text-lg font-bold text-slate-900 mt-0.5">
-                    {selectedRecipient.nick}
-                  </div>
-                  <div className="text-xs text-slate-500 mt-1">
-                    {getHouseName(selectedRecipient.building)} · Забрать 25–27 дек
-                  </div>
+                  <strong>Выбранный день получения:</strong> {selectedRecipient.pickupDayLabel}
                 </div>
-                <div className="text-right">
-                  <div className="text-xs text-slate-500">Код выдачи</div>
-                  <div className="text-xl font-mono font-bold text-orange-700 tabular-nums mt-0.5">
-                    {selectedRecipient.pickupCode}
-                  </div>
+              )}
+              {selectedRecipient.pickupCodeText && (
+                <div>
+                  <strong>Переданный код выдачи:</strong>{' '}
+                  <span className="font-mono font-semibold">{selectedRecipient.pickupCodeText}</span>
                 </div>
-              </div>
-            </div>
-
-            {/* Recipient Personal Code */}
-            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700">
-              Личный код {selectedSanta.nick} для получения собственного подарка 25–27 декабря:{' '}
-              <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                {selectedSanta.pickupCode}
-              </span>
+              )}
             </div>
           </div>
         </div>

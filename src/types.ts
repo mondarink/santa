@@ -1,4 +1,14 @@
-export type GiftStatus = 'pending' | 'ready_for_pickup' | 'picked_up' | 'issue';
+export type GiftStatus =
+  | 'pending'
+  | 'ordered'
+  | 'arrived_pvz'
+  | 'pickup_day_chosen'
+  | 'code_sent'
+  | 'picked_up'
+  | 'issue'
+  | 'ready_for_pickup'; // legacy alias kept for backwards DB safety
+
+export type MarketplaceType = 'wb' | 'ozon';
 export type MessengerChannel = 'telegram' | 'max';
 
 export interface Participant {
@@ -19,6 +29,12 @@ export interface Participant {
   pickupCode: string | null;
   assignedRecipientId: string | null;
   giftStatus: GiftStatus;
+  orderMarketplace: MarketplaceType | null;
+  orderPvzAddress: string | null;
+  pickupTargetDate: string | null;
+  pickupDayLabel: string | null;
+  pickupCodeText: string | null;
+  hasPickupQrImage: boolean;
   issueNote: string | null;
   coveredByReserveId: string | null;
   isDemo?: boolean;
@@ -59,7 +75,8 @@ export type BroadcastAudience =
   | 'main'
   | 'reserve'
   | 'issues'
-  | 'unlinked';
+  | 'unlinked'
+  | 'not_ordered';
 
 export interface BroadcastLog {
   id: string;
@@ -112,17 +129,29 @@ export interface NeighborLookupResponse {
     linkToken: string;
     telegramConnected: boolean;
     maxConnected: boolean;
-    pickupCode: string | null;
     giftStatus: GiftStatus;
+    orderMarketplace: MarketplaceType | null;
+    orderPvzAddress: string | null;
+    pickupTargetDate: string | null;
+    pickupDayLabel: string | null;
+    pickupCodeText: string | null;
+    pickupQrImage: string | null;
     issueNote: string | null;
   };
   recipient: {
+    id: string;
     nick: string;
     building: number;
     entrance: number;
     interests: string;
     wishes: string;
-    pickupCode: string | null;
+    giftStatus: GiftStatus;
+    orderMarketplace: MarketplaceType | null;
+    orderPvzAddress: string | null;
+    pickupTargetDate: string | null;
+    pickupDayLabel: string | null;
+    pickupCodeText: string | null;
+    hasPickupQrImage: boolean;
   } | null;
   notifications: NeighborNotificationItem[];
   settings: {

@@ -152,30 +152,32 @@ export function OverviewPlaybook({
     });
   };
 
+  const orderedCount = mainParticipants.filter((p) => p.giftStatus !== 'pending').length;
+
   const timeline = [
     {
       dates: 'Сейчас — 10 дек',
       title: 'Анкета + привязка ТГ/MAX',
-      detail: 'Анонс в чате на 605 чел., привязка ботов Telegram/MAX с сайта santa.cuddle.su.',
+      detail: 'Запись на santa.cuddle.su и обязательная привязка Telegram или MAX.',
       active: !settings.pairedAt,
     },
     {
       dates: '11 дек',
       title: 'Жеребьёвка',
-      detail: 'Случайный обмен по всем 7 домам ул. Подзолкова. Анкета и код приходят в ТГ/MAX.',
-      active: Boolean(settings.pairedAt) && !settings.pvzAnnouncedAt,
+      detail: 'Случайный обмен по всем 7 домам ул. Подзолкова. Анкета соседа приходит в ТГ/MAX.',
+      active: Boolean(settings.pairedAt) && orderedCount === 0,
     },
     {
-      dates: '20–24 дек',
-      title: 'Сдача в ПВЗ ВБ',
-      detail: 'Соседи приносят пакеты с биркой (@ник + SNT-XXXX) на полку в ПВЗ ВБ.',
-      active: false,
+      dates: '12–24 дек',
+      title: 'Заказ на WB / Ozon',
+      detail: 'Быстрая доставка (до 27 дек) на 1 из 4 ПВЗ без личных покупок: 3в, 5а, 5б или 3и.',
+      active: Boolean(settings.pairedAt) && orderedCount < mainParticipants.length,
     },
     {
-      dates: '25–27 дек',
-      title: 'Рассылка и выдача',
-      detail: 'Одна общая рассылка «Подарки в ПВЗ» в ТГ/MAX с кодами. Резерв закрывает сбои.',
-      active: Boolean(settings.pvzAnnouncedAt),
+      dates: 'До 27 дек',
+      title: 'Передача кода в боте',
+      detail: 'Получатель выбирает день, утром этого дня Санта шлёт код/QR через бота или сайт.',
+      active: Boolean(settings.pairedAt) && orderedCount > 0,
     },
     {
       dates: '28+ дек',
@@ -215,13 +217,13 @@ export function OverviewPlaybook({
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500">Статус выдачи ПВЗ ВБ</div>
+          <div className="text-xs font-medium text-slate-500">Заказы на WB / Ozon</div>
           <div className="mt-2 flex items-baseline justify-between">
-            <span className="text-2xl font-bold text-slate-900">
-              {settings.pvzAnnouncedAt ? 'Открыта' : settings.pairedAt ? 'Ждём 25 дек' : 'До 11 дек'}
+            <span className="text-2xl font-bold text-slate-900 tabular-nums">
+              {settings.pairedAt ? `${orderedCount} / ${mainParticipants.length}` : 'До 11 дек'}
             </span>
             <span className="text-xs text-slate-500">
-              {settings.pvzAnnouncedAt ? 'рассылка ушла' : 'общая рассылка'}
+              {settings.pairedAt ? 'оформили подарки' : 'ждём жеребьёвку'}
             </span>
           </div>
         </div>
@@ -304,7 +306,7 @@ export function OverviewPlaybook({
                 {!imageFailed ? (
                   <img
                     src={giftPackageImg}
-                    alt="Пример упаковки подарка для Тайного Санты с биркой"
+                    alt="Подарок Тайного Санты для соседа"
                     referrerPolicy="no-referrer"
                     onError={() => setImageFailed(true)}
                     className="w-full h-full object-cover"
@@ -313,7 +315,7 @@ export function OverviewPlaybook({
                   <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-gradient-to-br from-orange-50 to-slate-100">
                     <Gift className="w-8 h-8 text-orange-600 mb-2" />
                     <div className="text-sm font-semibold text-slate-800">
-                      Коробка + бирка с кодом
+                      Заказ WB / Ozon + код в боте
                     </div>
                   </div>
                 )}
@@ -322,7 +324,7 @@ export function OverviewPlaybook({
               <div className="md:col-span-7 p-6 space-y-4">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
-                    Как устроены уведомления и ПВЗ ВБ
+                    Как устроен обмен через WB / Ozon и ботов
                   </h2>
                   <p className="text-sm text-slate-600 mt-1">
                     7 домов (Подзолкова 3а, 3б, 3в, 5, 5а, 5б, 5в), без привязки к одному дому —
@@ -332,21 +334,21 @@ export function OverviewPlaybook({
 
                 <div className="space-y-3 text-sm text-slate-700">
                   <div>
-                    <span className="font-semibold text-slate-900">1. Уведомления только в ТГ или MAX: </span>
-                    при записи на сайте сосед выбирает Telegram или MAX и в 1 клик привязывает бота.
+                    <span className="font-semibold text-slate-900">1. Заказ без личных посылок: </span>
+                    Санта заказывает подарок на WB или Ozon на один из 4 разрешённых ПВЗ
+                    (Подзолкова 3в, 5а, 5б, 3и), где у него нет своих покупок, с быстрой доставкой
+                    до 27 декабря.
                   </div>
                   <div>
-                    <span className="font-semibold text-slate-900">2. Без ручного учёта каждой коробки: </span>
-                    отмечать 200+ коробок вручную в ПВЗ не нужно — 25 декабря вы нажимаете одну
-                    кнопку во вкладке «Выдача в ПВЗ», и всем в ТГ/MAX уходит сигнал с их личным
-                    кодом <span className="font-mono text-xs">SNT-XXXX</span>.
+                    <span className="font-semibold text-slate-900">2. Выбор дня и утренний код: </span>
+                    когда заказ приезжает, Санта жмёт «Подарок приехал в ПВЗ». Получатель
+                    выбирает день («Сегодня / Завтра / Послезавтра»), а утром этого дня бот
+                    напоминает Санте отправить свежий код или скриншот QR.
                   </div>
                   <div>
-                    <span className="font-semibold text-slate-900">3. Бирка на коробке: </span>
-                    <span className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">
-                      @ник_получателя · SNT-XXXX
-                    </span>
-                    . На стойке ПВЗ ВБ говорят «Тайный Санта» и показывают код.
+                    <span className="font-semibold text-slate-900">3. Двойное подтверждение: </span>
+                    получатель жмёт «Я забрал подарок», а если забудет — Санта сам закрывает статус
+                    кнопкой «Заказ уже забрали».
                   </div>
                 </div>
               </div>
@@ -382,7 +384,7 @@ export function OverviewPlaybook({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Напоминание 20 дек
+                  Напоминание про заказ
                 </button>
               </div>
             </div>
@@ -476,7 +478,7 @@ export function OverviewPlaybook({
               <div className="space-y-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1">
-                    Место выдачи (ПВЗ ВБ)
+                    Место выдачи (ПВЗ рядом с домом)
                   </label>
                   <input
                     type="text"
@@ -507,7 +509,7 @@ export function OverviewPlaybook({
               <div className="space-y-2 text-sm">
                 <div className="font-medium text-slate-900">{settings.pickupLocation}</div>
                 <div className="text-xs text-slate-500">
-                  График: {settings.pickupHours} · Приём 20–24 дек · Выдача 25–27 дек
+                  График ПВЗ: {settings.pickupHours} · Доставка до 27 дек
                 </div>
               </div>
             )}
@@ -521,7 +523,7 @@ export function OverviewPlaybook({
             </div>
             <p className="text-xs text-slate-500 mb-3 leading-relaxed">
               Список команды двора. Чтобы девушка-соорганизатор могла заходить сюда в{' '}
-              <span className="font-mono">/#admin</span>, включите ей{' '}
+              <span className="font-mono">/admin</span>, включите ей{' '}
               <strong className="text-slate-700">«Доступ в админку»</strong> и передайте её личный
               код входа.
             </p>
@@ -584,7 +586,7 @@ export function OverviewPlaybook({
                     <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-emerald-50/60 border border-emerald-200/80 rounded-lg text-xs">
                       <span className="inline-flex items-center gap-1.5 text-emerald-900 min-w-0">
                         <KeyRound className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span>Код входа в /#admin:</span>
+                        <span>Код входа в /admin:</span>
                         <span className="font-mono font-bold select-all truncate">
                           {h.adminCode}
                         </span>
@@ -657,7 +659,7 @@ export function OverviewPlaybook({
                   onChange={(e) => setNewHelperCanAdmin(e.target.checked)}
                   className="rounded border-slate-300 text-orange-600 focus:ring-orange-500"
                 />
-                <span>Дать вход в админку (/#admin)</span>
+                <span>Дать вход в админку (/admin)</span>
               </label>
 
               {newHelperCanAdmin && (

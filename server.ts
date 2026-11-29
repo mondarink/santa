@@ -7,12 +7,18 @@ import type {
   AdminStateResponse,
   BroadcastAudience,
   GiftStatus,
+  MarketplaceType,
   MessengerChannel,
   NeighborLookupResponse,
   Participant,
   PublicStatsResponse,
 } from './src/types.ts';
-import { getHouseName, getMaxEntrances, YARD_HOUSES } from './src/lib/houses.ts';
+import {
+  ALLOWED_PVZ_ADDRESSES,
+  getHouseName,
+  getMaxEntrances,
+  YARD_HOUSES,
+} from './src/lib/houses.ts';
 import {
   createLinkToken,
   createPinCode,
@@ -28,7 +34,7 @@ import {
   initDatabase,
   insertBroadcast,
   insertParticipant,
-  markAllGiftsReadyForPickup,
+  type ParticipantRow,
   reportIssueById,
   resetToDemoDataset,
   saveSettings,
@@ -38,13 +44,22 @@ import {
   wipeAllData,
 } from './server/db.ts';
 import {
+  formatGiftStatusRussian,
+  formatMarketplaceLabel,
   getEffectiveMaxBotUsername,
   isMaxEnabled,
   isTelegramEnabled,
   notifyParticipant,
+  processConfirmPickedUp,
+  processRecipientBadCode,
+  processRecipientChooseDay,
+  processSantaArrivedPvz,
+  processSantaOrdered,
+  processSantaSendCode,
   sendMaxText,
   sendTelegramText,
   startMaxPolling,
+  startPickupDayReminderLoop,
   startTelegramPolling,
   TELEGRAM_BOT_USERNAME,
 } from './server/messengers.ts';
@@ -91,18 +106,43 @@ function shuffle<T>(arr: T[]): T[] {
   return copy;
 }
 
-function generateUniqueCode(used: Set<string>): string {
-  for (let attempt = 0; attempt < 5000; attempt += 1) {
-    const num = Math.floor(1000 + Math.random() * 9000);
-    const code = `SNT-${num}`;
-    if (!used.has(code)) {
-      used.add(code);
-      return code;
+async function resolveRecipientRowForSanta(
+  row: ParticipantRow,
+): Promise<ParticipantRow | undefined> {
+  if (row.assigned_recipient_id) {
+    const rec = await getParticipantRowById(row.assigned_recipient_id);
+    if (rec) return rec;
+  }
+  if (row.is_reserve_santa) {
+    const all = await getAllParticipants();
+    const covered = all.find((p) => p.coveredByReserveId === row.id);
+    if (covered) {
+      return getParticipantRowById(covered.id);
     }
   }
-  const fallback = `SNT-${Date.now().toString().slice(-4)}`;
-  used.add(fallback);
-  return fallback;
+  return undefined;
+}
+
+async function authenticateResident(
+  req: express.Request,
+  res: express.Response,
+): Promise<ParticipantRow | null> {
+  const { nick, pinCode } = req.body ?? {};
+  const cleanNick = normalizeNick(String(nick ?? ''));
+  const cleanPin = String(pinCode ?? '').trim();
+
+  if (!cleanNick || !cleanPin) {
+    res.status(400).json({ error: 'Введите имя (или @ник) и 4 цифры PIN-кода.' });
+    return null;
+  }
+
+  const row = await getParticipantRowByNick(cleanNick);
+  if (!row || row.pin_code !== cleanPin) {
+    res.status(401).json({ error: 'Неверный ник или PIN-код.' });
+    return null;
+  }
+
+  return row;
 }
 
 async function buildAdminState(): Promise<AdminStateResponse & { dbEngine: 'postgres' | 'sqlite' }> {
@@ -162,7 +202,7 @@ async function startServer() {
   await initDatabase();
 
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '4mb' }));
 
   if (isTelegramEnabled()) {
     startTelegramPolling();
@@ -170,6 +210,7 @@ async function startServer() {
   if (isMaxEnabled()) {
     startMaxPolling();
   }
+  startPickupDayReminderLoop();
 
   // ---- PUBLIC RESIDENT ENDPOINTS ----
 
@@ -254,25 +295,11 @@ async function startServer() {
   });
 
   app.post('/api/public/lookup', async (req, res) => {
-    const { nick, pinCode } = req.body ?? {};
-    const cleanNick = normalizeNick(String(nick ?? ''));
-    const cleanPin = String(pinCode ?? '').trim();
-
-    if (!cleanNick || !cleanPin) {
-      res.status(400).json({ error: 'Введите ник и 4-значный PIN-код.' });
-      return;
-    }
-
-    const row = await getParticipantRowByNick(cleanNick);
-    if (!row || row.pin_code !== cleanPin) {
-      res.status(401).json({ error: 'Неверный ник или PIN-код.' });
-      return;
-    }
+    const row = await authenticateResident(req, res);
+    if (!row) return;
 
     const settings = await getSettings();
-    const recRow = row.assigned_recipient_id
-      ? await getParticipantRowById(row.assigned_recipient_id)
-      : undefined;
+    const recRow = await resolveRecipientRowForSanta(row);
     const notifications = await getNotificationsForParticipant(row.id);
 
     const payload: NeighborLookupResponse = {
@@ -289,18 +316,36 @@ async function startServer() {
         linkToken: row.telegram_link_token,
         telegramConnected: Boolean(row.telegram_chat_id),
         maxConnected: Boolean(row.max_chat_id),
-        pickupCode: row.pickup_code,
         giftStatus: row.gift_status as GiftStatus,
+        orderMarketplace:
+          row.order_marketplace === 'wb' || row.order_marketplace === 'ozon'
+            ? row.order_marketplace
+            : null,
+        orderPvzAddress: row.order_pvz_address ?? null,
+        pickupTargetDate: row.pickup_target_date ?? null,
+        pickupDayLabel: row.pickup_day_label ?? null,
+        pickupCodeText: row.pickup_code_text ?? null,
+        pickupQrImage: row.pickup_qr_image ?? null,
         issueNote: row.issue_note,
       },
       recipient: recRow
         ? {
+            id: recRow.id,
             nick: recRow.nick,
             building: Number(recRow.building),
             entrance: Number(recRow.entrance),
             interests: recRow.interests,
             wishes: recRow.wishes,
-            pickupCode: recRow.pickup_code,
+            giftStatus: recRow.gift_status as GiftStatus,
+            orderMarketplace:
+              recRow.order_marketplace === 'wb' || recRow.order_marketplace === 'ozon'
+                ? recRow.order_marketplace
+                : null,
+            orderPvzAddress: recRow.order_pvz_address ?? null,
+            pickupTargetDate: recRow.pickup_target_date ?? null,
+            pickupDayLabel: recRow.pickup_day_label ?? null,
+            pickupCodeText: recRow.pickup_code_text ?? null,
+            hasPickupQrImage: Boolean(recRow.pickup_qr_image),
           }
         : null,
       notifications,
@@ -389,6 +434,172 @@ async function startServer() {
       body: `Организатор @mondarink получил ваше сообщение («${note}») и подключит резервного Санту при необходимости.`,
     });
 
+    res.json({ ok: true });
+  });
+
+  // Step 3a: Santa ordered gift on WB or Ozon to one of the 4 allowed PVZs
+  app.post('/api/public/gift/ordered', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+
+    if (!row.telegram_chat_id && !row.max_chat_id) {
+      res.status(400).json({ error: 'Сначала выполните Шаг 1 — подключите Telegram или MAX.' });
+      return;
+    }
+
+    const marketplace = req.body?.marketplace;
+    const pvzAddress = String(req.body?.pvzAddress ?? '').trim();
+    if (marketplace !== 'wb' && marketplace !== 'ozon') {
+      res.status(400).json({ error: 'Выберите маркетплейс: Wildberries или Ozon.' });
+      return;
+    }
+    if (!(ALLOWED_PVZ_ADDRESSES as readonly string[]).includes(pvzAddress)) {
+      res.status(400).json({
+        error: 'Выберите один из 4 разрешённых ПВЗ (Подзолкова 3в, 5а, 5б или 3и).',
+      });
+      return;
+    }
+
+    const result = await processSantaOrdered({
+      santaId: row.id,
+      marketplace: marketplace as MarketplaceType,
+      pvzAddress,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось сохранить заказ.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Step 3b: Santa marks order arrived at PVZ
+  app.post('/api/public/gift/arrived', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+
+    if (!row.telegram_chat_id && !row.max_chat_id) {
+      res.status(400).json({ error: 'Сначала выполните Шаг 1 — подключите Telegram или MAX.' });
+      return;
+    }
+
+    const rec = await resolveRecipientRowForSanta(row);
+    if (!rec) {
+      res.status(400).json({ error: 'Получатель пока не назначен.' });
+      return;
+    }
+    if (rec.gift_status === 'pending') {
+      res.status(400).json({
+        error: 'Сначала отметьте, где вы заказали подарок (WB/Ozon и адрес ПВЗ).',
+      });
+      return;
+    }
+
+    const result = await processSantaArrivedPvz({ santaId: row.id });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось обновить статус.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Step 4a: Recipient picks day (Сегодня / Завтра / Послезавтра)
+  app.post('/api/public/gift/choose-day', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+
+    if (!row.telegram_chat_id && !row.max_chat_id) {
+      res.status(400).json({ error: 'Сначала выполните Шаг 1 — подключите Telegram или MAX.' });
+      return;
+    }
+
+    if (row.gift_status !== 'arrived_pvz' && row.gift_status !== 'pickup_day_chosen') {
+      res.status(400).json({
+        error: 'Выбрать день можно только после того, как подарок приедет в ПВЗ.',
+      });
+      return;
+    }
+
+    const offsetRaw = Number(req.body?.offsetDays);
+    if (offsetRaw !== 0 && offsetRaw !== 1 && offsetRaw !== 2) {
+      res.status(400).json({ error: 'Выберите день: Сегодня, Завтра или Послезавтра.' });
+      return;
+    }
+
+    const result = await processRecipientChooseDay({
+      recipientId: row.id,
+      offsetDays: offsetRaw,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось выбрать день.' });
+      return;
+    }
+    res.json({ ok: true, dayLabel: result.dayLabel });
+  });
+
+  // Step 3c: Santa sends fresh pickup code & optional QR screenshot
+  app.post('/api/public/gift/send-code', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+
+    if (!row.telegram_chat_id && !row.max_chat_id) {
+      res.status(400).json({ error: 'Сначала выполните Шаг 1 — подключите Telegram или MAX.' });
+      return;
+    }
+
+    const rawCode = typeof req.body?.codeText === 'string' ? req.body.codeText.trim().slice(0, 60) : '';
+    const rawQr = typeof req.body?.qrImage === 'string' ? req.body.qrImage.trim() : '';
+
+    if (rawQr) {
+      const validDataUrl = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(rawQr);
+      if (!validDataUrl || rawQr.length > 3_000_000) {
+        res.status(400).json({
+          error: 'Некорректный файл QR-кода (разрешены PNG/JPG/WEBP до 2 МБ).',
+        });
+        return;
+      }
+    }
+
+    if (!rawCode && !rawQr) {
+      res.status(400).json({ error: 'Введите цифры кода выдачи или загрузите скриншот QR-кода.' });
+      return;
+    }
+
+    const result = await processSantaSendCode({
+      santaId: row.id,
+      codeText: rawCode || null,
+      qrImage: rawQr || null,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось отправить код.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Step 4b / 3d: Recipient confirms pickup, or Santa confirms order picked up in app
+  app.post('/api/public/gift/picked-up', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+
+    const role = req.body?.role === 'santa' ? 'santa' : 'recipient';
+    const result = await processConfirmPickedUp({ actorId: row.id, mode: role });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось подтвердить получение.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Step 4c: Recipient asks Santa for a fresh code
+  app.post('/api/public/gift/bad-code', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+
+    const result = await processRecipientBadCode(row.id);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось запросить новый код.' });
+      return;
+    }
     res.json({ ok: true });
   });
 
@@ -503,12 +714,6 @@ async function startServer() {
       return;
     }
 
-    const usedCodes = new Set<string>();
-    const codeById = new Map<string, string>();
-    for (const p of mainParticipants) {
-      codeById.set(p.id, generateUniqueCode(usedCodes));
-    }
-
     const allShuffled = shuffle(mainParticipants);
     const assignment = new Map<string, string>();
     for (let i = 0; i < allShuffled.length; i += 1) {
@@ -521,7 +726,7 @@ async function startServer() {
           ? { id: p.id, pickupCode: null, assignedRecipientId: null }
           : {
               id: p.id,
-              pickupCode: codeById.get(p.id) ?? null,
+              pickupCode: null,
               assignedRecipientId: assignment.get(p.id) ?? null,
             },
       ),
@@ -537,8 +742,6 @@ async function startServer() {
       const recId = assignment.get(santa.id);
       const rec = recId ? byId.get(recId) : undefined;
       if (!rec) return;
-      const recCode = codeById.get(rec.id) ?? '';
-      const santaCode = codeById.get(santa.id) ?? '';
       const recHouse = getHouseName(rec.building);
 
       await notifyParticipant({
@@ -548,40 +751,46 @@ async function startServer() {
           `Вы дарите подарок соседу ${rec.nick} (${recHouse}, подъезд ${rec.entrance}).\n` +
           `Интересы: ${rec.interests}\n` +
           `Пожелания: ${rec.wishes}\n\n` +
-          `На бирке подарка напишите: ${rec.nick} и код ${recCode}.\n` +
-          `Сдать подарок до 24 декабря: ${settings.pickupLocation} (скажите «Тайный Санта»).\n\n` +
-          `Ваш личный код для получения своего подарка 25–27 дек: ${santaCode}`,
+          `Как дарить (через WB или Ozon):\n` +
+          `1. Закажите подарок (~500 ₽) с БЫСТРОЙ доставкой (до 27 декабря, НЕ из-за границы!) на один из 4 ПВЗ, где у вас НЕТ личных заказов: ул. Подзолкова 3в, 5а, 5б или 3и.\n` +
+          `2. После оформления заказа нажмите кнопку ниже (или отметьте на сайте santa.cuddle.su), где заказали.\n` +
+          `3. Когда товар доедет, нажмите «Подарок приехал в ПВЗ» — и в выбранный соседом день передадим код выдачи!`,
+        buttons: [
+          [
+            { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
+            { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
+          ],
+          [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
+        ],
       });
     });
 
     res.json(await buildAdminState());
   });
 
-  // One-click mass announcement that gifts are in PVZ WB (sent to Telegram/MAX with each person's pickup code)
+  // Reminder broadcast to participants who haven't ordered yet (or general checkpoint reminder)
   app.post('/api/admin/announce-pvz', requireAdmin, async (req, res) => {
     const settings = await getSettings();
     if (!settings.pairedAt) {
-      res.status(400).json({ error: 'Сначала проведите жеребьёвку, чтобы у всех были коды выдачи.' });
+      res.status(400).json({ error: 'Сначала проведите жеребьёвку, чтобы у участников появились пары.' });
       return;
     }
 
     const customNote = String(req.body?.note ?? '').trim().slice(0, 300);
     const participants = await getAllParticipants();
-    const main = participants.filter((p) => !p.isReserveSanta);
+    const targets = participants.filter((p) => !p.isReserveSanta && p.giftStatus === 'pending');
+    const recipientsList = targets.length > 0 ? targets : participants.filter((p) => !p.isReserveSanta);
 
-    await markAllGiftsReadyForPickup();
-
-    const results = await runInBatches(main, 8, async (p) => {
+    const results = await runInBatches(recipientsList, 8, async (p) => {
       const body =
-        `Подарки «Тайного Санты» уже ждут вас в ${settings.pickupLocation} (${settings.pickupHours})!\n\n` +
-        `Ваш личный код выдачи: ${p.pickupCode ?? ''}\n` +
-        `Приходите 25–27 декабря, назовите сотруднику «Тайный Санта» и ваш код.\n` +
+        `Напоминание от «Тайного Санты» (santa.cuddle.su):\n` +
+        `Если вы ещё не заказали подарок на WB или Ozon — самое время оформить заказ с БЫСТРОЙ доставкой (до 27 декабря, без доставки из-за рубежа) на один из 4 ПВЗ без ваших личных заказов: Подзолкова 3в, 5а, 5б или 3и.\n` +
         (customNote ? `\n${customNote}\n` : '') +
-        `\nЕсли коробка не нашлась — нажмите «Не получил подарок» в боте или на сайте santa.cuddle.su, сразу подключим резерв.`;
+        `\nПосле оформления заказа не забудьте нажать в боте «Кому я дарю» → «Заказал на WB / Ozon» (или отметить в кабинете на сайте)!`;
 
       return notifyParticipant({
         participantId: p.id,
-        title: 'Подарок уже в ПВЗ ВБ — можно забирать!',
+        title: 'Напоминание: пора заказать подарок на WB/Ozon!',
         body,
       });
     });
@@ -594,10 +803,10 @@ async function startServer() {
 
     await insertBroadcast({
       id: `br-${Date.now()}`,
-      audience: 'main',
-      templateTitle: 'Массовый сигнал: подарки в ПВЗ ВБ (с личным кодом)',
-      message: `Подарки ждут в ${settings.pickupLocation}. Разосланы персональные коды SNT-XXXX.`,
-      recipientCount: main.length,
+      audience: targets.length > 0 ? 'not_ordered' : 'main',
+      templateTitle: 'Напоминание заказать подарок на WB/Ozon (до 27 дек)',
+      message: customNote || 'Напоминание оформить быстрый заказ на WB/Ozon на один из 4 разрешённых ПВЗ.',
+      recipientCount: recipientsList.length,
       telegramSentCount: tgSent,
       maxSentCount: maxSent,
       sentAt: new Date().toISOString(),
@@ -613,7 +822,16 @@ async function startServer() {
       coveredByReserveId?: string | null;
     };
 
-    const allowed: GiftStatus[] = ['pending', 'ready_for_pickup', 'picked_up', 'issue'];
+    const allowed: GiftStatus[] = [
+      'pending',
+      'ordered',
+      'arrived_pvz',
+      'pickup_day_chosen',
+      'code_sent',
+      'picked_up',
+      'issue',
+      'ready_for_pickup',
+    ];
     if (giftStatus && !allowed.includes(giftStatus)) {
       res.status(400).json({ error: 'Некорректный статус подарка.' });
       return;
@@ -636,7 +854,24 @@ async function startServer() {
       await notifyParticipant({
         participantId: existing.id,
         title: 'Подключился резервный Санта',
-        body: 'Организатор назначил резервного Санту для вашего подарка. Мы сообщим в мессенджер, как только коробка поступит в ПВЗ ВБ.',
+        body: 'Организатор назначил резервного Санту для вашего подарка. Мы сразу сообщим в мессенджер, как только подарок будет заказан на WB/Ozon и приедет в ПВЗ.',
+      });
+
+      const recHouse = getHouseName(Number(existing.building));
+      await notifyParticipant({
+        participantId: coveredByReserveId,
+        title: `Подстраховка соседа: ${existing.nick}`,
+        body:
+          `Организатор попросил вас выручить соседа ${existing.nick} (${recHouse}, подъезд ${existing.entrance}).\n` +
+          `Интересы: ${existing.interests}\n` +
+          `Пожелания: ${existing.wishes}\n\n` +
+          `Закажите подарок (~500 ₽) с быстрой доставкой на WB/Ozon (ПВЗ Подзолкова 3в, 5а, 5б или 3и, где нет ваших заказов) и отметьте кнопкой ниже:`,
+        buttons: [
+          [
+            { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
+            { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
+          ],
+        ],
       });
     }
 
@@ -715,6 +950,7 @@ async function startServer() {
       if (audience === 'reserve') return p.isReserveSanta;
       if (audience === 'issues') return p.giftStatus === 'issue';
       if (audience === 'unlinked') return !p.telegramConnected && !p.maxConnected;
+      if (audience === 'not_ordered') return !p.isReserveSanta && p.giftStatus === 'pending';
       return false;
     });
 
@@ -771,9 +1007,11 @@ async function startServer() {
       'PIN',
       'Мессенджер',
       'Бот_привязан',
-      'Код_получателя',
       'Кому_дарит',
-      'Код_на_бирку',
+      'Маркетплейс',
+      'Адрес_ПВЗ',
+      'День_получения',
+      'Код_выдачи',
       'Статус_подарка',
       'Интересы',
       'Пожелания',
@@ -795,10 +1033,12 @@ async function startServer() {
         p.pinCode,
         p.preferredMessenger === 'max' ? 'MAX' : 'Telegram',
         isLinked ? 'Да' : 'Нет',
-        p.pickupCode ?? '',
         target?.nick ?? '',
-        target?.pickupCode ?? '',
-        p.giftStatus,
+        p.orderMarketplace ? formatMarketplaceLabel(p.orderMarketplace) : '',
+        p.orderPvzAddress ?? '',
+        p.pickupDayLabel ?? '',
+        p.pickupCodeText ?? '',
+        formatGiftStatusRussian(p.giftStatus),
         p.interests,
         p.wishes,
       ]
