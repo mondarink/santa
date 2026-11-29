@@ -1062,8 +1062,8 @@ async function handleBotAction(
       await send('Жеребьёвка ещё не проведена — сначала дождитесь распределения пар 11 декабря.');
       return;
     }
-    if (rec.gift_status === 'picked_up') {
-      await send('Этот подарок уже отмечен как полученный!');
+    if (rec.gift_status !== 'pending' && rec.gift_status !== 'ordered' && rec.gift_status !== 'issue') {
+      await send('Заказ уже отмечен как приехавший в ПВЗ или выданный! Используйте «🎁 Кому я дарю» для актуального шага.');
       return;
     }
     const mp: MarketplaceType = action === 'santa_mp:ozon' ? 'ozon' : 'wb';
@@ -1085,6 +1085,15 @@ async function handleBotAction(
   }
 
   if (action.startsWith('santa_pvz:')) {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) {
+      await send('Жеребьёвка ещё не проведена — сначала дождитесь распределения пар 11 декабря.');
+      return;
+    }
+    if (rec.gift_status !== 'pending' && rec.gift_status !== 'ordered' && rec.gift_status !== 'issue') {
+      await send('Этот этап уже пройден. Нажмите «🎁 Кому я дарю», чтобы увидеть текущий шаг.');
+      return;
+    }
     const [, mpRaw, idxRaw] = action.split(':');
     const mp: MarketplaceType = mpRaw === 'ozon' ? 'ozon' : 'wb';
     const pvz = ALLOWED_PVZ_ADDRESSES[Number(idxRaw)] ?? ALLOWED_PVZ_ADDRESSES[0];
@@ -1109,13 +1118,22 @@ async function handleBotAction(
       await send('Получатель пока не назначен.');
       return;
     }
-    if (rec.gift_status === 'pending') {
+    if (rec.gift_status === 'pending' || rec.gift_status === 'issue') {
       await send('Сначала отметьте, где и в какой ПВЗ вы заказали подарок (WB или Ozon).', [
         [
           { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
           { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
         ],
       ]);
+      return;
+    }
+    if (rec.gift_status === 'arrived_pvz') {
+      await send('Мы уже сообщили вашему получателю, что подарок в ПВЗ — ждём, пока он выберет день.');
+      return;
+    }
+    if (rec.gift_status === 'pickup_day_chosen' || rec.gift_status === 'code_sent') {
+      const view = await renderSantaTargetView(me);
+      await send(view.text, view.buttons);
       return;
     }
     if (rec.gift_status === 'picked_up') {
@@ -1201,12 +1219,33 @@ async function handleBotAction(
   }
 
   if (action === 'rec_picked_up') {
+    if (me.gift_status === 'picked_up') {
+      await send('Вы уже отметили, что подарок получен! 🎄');
+      return;
+    }
+    if (me.gift_status !== 'code_sent' && me.gift_status !== 'pickup_day_chosen' && me.gift_status !== 'arrived_pvz') {
+      await send('Подтвердить получение можно после того, как подарок приедет в ПВЗ и вы получите код выдачи.');
+      return;
+    }
     await processConfirmPickedUp({ actorId: me.id, mode: 'recipient' });
     await send('Ура! Отметили, что подарок получен. С наступающим Новым годом! 🎄');
     return;
   }
 
   if (action === 'santa_confirm_picked') {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) {
+      await send('Получатель не найден.');
+      return;
+    }
+    if (rec.gift_status === 'picked_up') {
+      await send('Подарок уже отмечен как полученный! 🎄');
+      return;
+    }
+    if (rec.gift_status !== 'code_sent') {
+      await send('Отметить заказ забранным можно после отправки кода выдачи получателю.');
+      return;
+    }
     const res = await processConfirmPickedUp({ actorId: me.id, mode: 'santa' });
     await send(
       res.ok
@@ -1217,6 +1256,14 @@ async function handleBotAction(
   }
 
   if (action === 'rec_bad_code') {
+    if (me.gift_status === 'picked_up') {
+      await send('Подарок уже отмечен как полученный!');
+      return;
+    }
+    if (me.gift_status !== 'code_sent') {
+      await send('Код выдачи ещё не отправлялся — сначала дождитесь кода от вашего Санты.');
+      return;
+    }
     await processRecipientBadCode(me.id);
     await send('Передали вашему Санте, что код не подошёл / устарел. Ожидайте свежий код сюда!');
     return;
@@ -1330,6 +1377,7 @@ export function startTelegramPolling(): void {
               text?: string;
               caption?: string;
               photo?: Array<{ file_id: string; file_size?: number }>;
+              document?: { file_id: string; mime_type?: string };
             };
             callback_query?: {
               id: string;
@@ -1397,8 +1445,13 @@ export function startTelegramPolling(): void {
           if (!isCommand && me && me.awaiting_bot_input === 'awaiting_wb_code') {
             const largestPhoto =
               msg.photo && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1] : null;
-            const qrImage = largestPhoto
-              ? await downloadTelegramFileAsDataUrl(largestPhoto.file_id)
+            const docImageId =
+              msg.document?.file_id && msg.document.mime_type?.startsWith('image/')
+                ? msg.document.file_id
+                : null;
+            const fileIdToFetch = largestPhoto?.file_id ?? docImageId;
+            const qrImage = fileIdToFetch
+              ? await downloadTelegramFileAsDataUrl(fileIdToFetch)
               : null;
             if (text || qrImage) {
               await handlePendingBotCodeInput('telegram', chatId, me, text || null, qrImage);
@@ -1708,6 +1761,22 @@ export function startMaxPolling(): void {
                   ? `Ваш PIN для входа на сайт santa.cuddle.su: ${me.pin_code} (имя в заявке: ${me.nick})`
                   : 'Сначала привяжите заявку на сайте santa.cuddle.su.',
               );
+              continue;
+            }
+
+            if (lower === '/start') {
+              if (me) {
+                await sendMaxText(
+                  rawChatId,
+                  `С возвращением, ${me.nick}! Уведомления в MAX подключены. Выберите действие кнопками ниже:`,
+                );
+              } else {
+                await sendMaxText(
+                  rawChatId,
+                  'Привет! Это бот «Тайного Санты» микрорайона Светлого.\nЗапишитесь на сайте santa.cuddle.su и нажмите «Подключить MAX» — или отправьте сюда код привязки (snt_...).',
+                  false,
+                );
+              }
               continue;
             }
 

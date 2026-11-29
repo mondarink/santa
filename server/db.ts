@@ -357,6 +357,7 @@ export async function getSettings(): Promise<EventSettings> {
     return initial;
   }
 
+  const defaults = defaultSettings();
   const parsed = JSON.parse(rawValue) as EventSettings;
   let changed = false;
   if (parsed.eventName === 'Тайный Мандарин') {
@@ -371,9 +372,42 @@ export async function getSettings(): Promise<EventSettings> {
     parsed.pvzAnnouncedAt = null;
     changed = true;
   }
-  if (parsed.pickupLocation.includes('сотрудника-соседа')) {
-    parsed.pickupLocation =
-      'WB / Ozon: Подзолкова 3в, 5а, 5б или 3и (выбирайте ПВЗ без своих личных заказов)';
+  if (
+    !parsed.pickupLocation ||
+    parsed.pickupLocation.includes('сотрудника-соседа') ||
+    parsed.pickupLocation.includes('Корпус 1') ||
+    parsed.pickupLocation.includes('стеллаж') ||
+    parsed.pickupLocation.includes('Мандарин') ||
+    !parsed.pickupLocation.includes('WB')
+  ) {
+    parsed.pickupLocation = defaults.pickupLocation;
+    changed = true;
+  }
+  if (parsed.budget && parsed.budget.includes('хендмейд')) {
+    parsed.budget = defaults.budget;
+    changed = true;
+  }
+  if (Array.isArray(parsed.helpers)) {
+    for (const h of parsed.helpers) {
+      if (h.role === 'Приёмка подарков и вахта') {
+        h.role = 'Соорганизатор';
+        changed = true;
+      } else if (h.role === 'Резервный Санта и разбор проблем') {
+        h.role = 'Резервный Санта и подстраховка';
+        changed = true;
+      }
+    }
+  }
+  if (
+    Array.isArray(parsed.checklist) &&
+    parsed.checklist.some(
+      (c) =>
+        c.label.includes('стеллаж') ||
+        c.label.includes('помощника') ||
+        c.label.includes('поддомен'),
+    )
+  ) {
+    parsed.checklist = defaults.checklist;
     changed = true;
   }
   if (changed) {
