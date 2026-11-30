@@ -58,9 +58,9 @@ function defaultSettings(): EventSettings {
     eventName: 'Тайный Санта',
     chatSize: 605,
     buildingsCount: YARD_HOUSES.length,
-    budget: '500 ₽',
+    budget: '800–1000 ₽',
     pickupLocation:
-      'WB: Подзолкова 3в, 5а, 3и · Ozon: Подзолкова 3в, 5б, 5а, 3и (без ваших личных заказов)',
+      'WB: 3в, 5а, 3и · Ozon: 3в, 5б, 5а, 3и (без ваших личных заказов)',
     pickupHours: 'Ежедневно 09:00–21:00',
     registrationOpen: true,
     pairedAt: null,
@@ -71,16 +71,14 @@ function defaultSettings(): EventSettings {
     helpers: [
       { id: 'h-1', nick: '@mondarink', building: 1, role: 'Главный организатор' },
       { id: 'h-2', nick: '@anna_helper', building: 5, role: 'Соорганизатор' },
-      { id: 'h-3', nick: '@igor_reserve', building: 4, role: 'Резервный Санта и подстраховка' },
     ],
     checklist: [
       { id: 'c-1', label: 'Написать анонс в дворовый чат (605 участников)', deadline: 'Сегодня', done: true },
-      { id: 'c-2', label: 'Собрать 2–3 резервных Сант', deadline: 'До 3 дек', done: true },
-      { id: 'c-3', label: 'Проверить ботов Telegram и MAX перед набором', deadline: 'До 5 дек', done: true },
-      { id: 'c-4', label: 'Закрыть запись 10 дек и провести жеребьёвку 11 дек', deadline: '10–11 дек', done: false },
-      { id: 'c-5', label: 'Контроль заказов на WB/Ozon (цель 21 дек, авто-срез 24 дек в 20:00)', deadline: '12–24 дек', done: false },
-      { id: 'c-6', label: 'Авто-исключение не заказавших и перенос их подарков подопечным', deadline: '24–27 дек', done: false },
-      { id: 'c-7', label: 'Удалить анкеты и личные данные после раздачи', deadline: '28+ дек', done: false },
+      { id: 'c-2', label: 'Проверить ботов Telegram и MAX перед набором', deadline: 'До 5 дек', done: true },
+      { id: 'c-3', label: 'Закрыть запись 10 дек и провести жеребьёвку 11 дек', deadline: '10–11 дек', done: false },
+      { id: 'c-4', label: 'Контроль заказов на WB/Ozon (цель 21 дек, авто-срез 24 дек в 20:00)', deadline: '12–24 дек', done: false },
+      { id: 'c-5', label: 'Авто-исключение не заказавших и перенос их подарков подопечным', deadline: '24–27 дек', done: false },
+      { id: 'c-6', label: 'Удалить анкеты и личные данные после раздачи', deadline: '28+ дек', done: false },
     ],
   };
 }
@@ -387,12 +385,12 @@ export async function getSettings(): Promise<EventSettings> {
     parsed.pickupLocation.includes('Корпус 1') ||
     parsed.pickupLocation.includes('стеллаж') ||
     parsed.pickupLocation.includes('Мандарин') ||
-    !parsed.pickupLocation.includes('Ozon: Подзолкова')
+    !parsed.pickupLocation.includes('Ozon:')
   ) {
     parsed.pickupLocation = defaults.pickupLocation;
     changed = true;
   }
-  if (parsed.budget && parsed.budget.includes('хендмейд')) {
+  if (!parsed.budget || parsed.budget.includes('хендмейд') || parsed.budget.includes('500')) {
     parsed.budget = defaults.budget;
     changed = true;
   }
@@ -402,7 +400,7 @@ export async function getSettings(): Promise<EventSettings> {
         h.role = 'Соорганизатор';
         changed = true;
       } else if (h.role === 'Резервный Санта и разбор проблем') {
-        h.role = 'Резервный Санта и подстраховка';
+        h.role = 'Соорганизатор';
         changed = true;
       }
     }
@@ -413,7 +411,8 @@ export async function getSettings(): Promise<EventSettings> {
       (c) =>
         c.label.includes('стеллаж') ||
         c.label.includes('помощника') ||
-        c.label.includes('поддомен'),
+        c.label.includes('поддомен') ||
+        c.label.includes('резервных Сант'),
     )
   ) {
     parsed.checklist = defaults.checklist;

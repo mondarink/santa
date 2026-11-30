@@ -53,8 +53,8 @@ export function OverviewPlaybook({
   const [imageFailed, setImageFailed] = useState(false);
 
   const mainParticipants = participants.filter((p) => !p.isReserveSanta);
-  const reserveSantas = participants.filter((p) => p.isReserveSanta);
-  const linkedCount = participants.filter(
+  const excludedCount = mainParticipants.filter((p) => p.isExcluded).length;
+  const linkedCount = mainParticipants.filter(
     (p) => p.telegramConnected || p.maxConnected,
   ).length;
   const issuesCount = mainParticipants.filter((p) => p.giftStatus === 'issue').length;
@@ -210,7 +210,7 @@ export function OverviewPlaybook({
           <div className="text-xs font-medium text-slate-500">Привязка Telegram / MAX</div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="text-2xl font-bold text-slate-900 tabular-nums">
-              {linkedCount} / {participants.length}
+              {linkedCount} / {mainParticipants.length}
             </span>
             <span className="text-xs text-slate-500">бота подключили</span>
           </div>
@@ -229,7 +229,7 @@ export function OverviewPlaybook({
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500">Резерв и проблемы</div>
+          <div className="text-xs font-medium text-slate-500">Исключения и проблемы</div>
           <div className="mt-2 flex items-baseline justify-between">
             <span
               className={`text-2xl font-bold tabular-nums ${
@@ -239,7 +239,7 @@ export function OverviewPlaybook({
               {issuesCount}
             </span>
             <span className="text-xs text-slate-500 tabular-nums">
-              резервных Сант: {reserveSantas.length}
+              исключено: {excludedCount}
             </span>
           </div>
         </div>
@@ -636,7 +636,7 @@ export function OverviewPlaybook({
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="Роль (Соорганизатор / ПВЗ / резерв)"
+                  placeholder="Роль (Соорганизатор / ПВЗ)"
                   value={newHelperRole}
                   onChange={(e) => setNewHelperRole(e.target.value)}
                   className="flex-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"

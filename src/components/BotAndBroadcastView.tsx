@@ -46,19 +46,13 @@ const TEMPLATES: Array<{
     id: 'remind-order',
     title: 'Напоминание: оформи заказ на WB / Ozon (до 21 дек)',
     audience: 'not_ordered',
-    text: 'Напоминание от «Тайного Санты»: до 21 декабря закажите подарок (~500 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров!) на ПВЗ без ваших личных заказов: WB — Подзолкова 3в, 5а, 3и; Ozon — 3в, 5б, 5а, 3и. Обязательно нажмите «Я заказал» в боте или на santa.cuddle.su — без этого получение вашего подарка закрыто, а 24 декабря (20:00) не заказавшие автоматически исключаются и их подарок переносится подопечному.',
+    text: 'Напоминание от «Тайного Санты»: до 21 декабря закажите подарок (800–1000 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров!) на ПВЗ, где нет ваших личных покупок: WB — 3в, 5а, 3и; Ozon — 3в, 5б, 5а, 3и. Обязательно нажмите «Я заказал» в боте или на santa.cuddle.su — без этого получение вашего подарка закрыто, а 24 декабря (20:00) не заказавшие автоматически исключаются и их подарок переносится подопечному.',
   },
   {
     id: 'remind-code',
     title: 'Утро выдачи: проверьте кнопку «Передать код»',
     audience: 'main',
     text: 'Если ваш сосед уже выбрал день похода в ПВЗ на сегодня — пожалуйста, откройте бота (кнопка «Передать код сейчас») или кабинет на santa.cuddle.su и отправьте цифры кода или скриншот QR!',
-  },
-  {
-    id: 'reserve-alert',
-    title: 'Сигнал резервным Сантам по проблемам',
-    audience: 'reserve',
-    text: 'Привет, команда резервных Сант! Есть участники, которым нужна подстраховка с заказом на WB/Ozon. Свяжитесь с @mondarink или проверьте сообщения бота.',
   },
 ];
 
@@ -164,17 +158,17 @@ export function BotAndBroadcastView({
   const startBotSim = () => {
     pushUser('/start');
     pushBot(
-      'Привет! Это «Тайный Санта» нашего двора (ул. Подзолкова 3а–5в). Бюджет 500 ₽, без квартир, ФИО и телефонов. После раздачи все данные удаляются. Согласны участвовать?',
+      'Привет! Это «Тайный Санта» нашего двора (микрорайон Светлый). Бюджет от 800 до 1000 ₽, без квартир, ФИО и телефонов. После раздачи все данные удаляются. Согласны участвовать?',
     );
     setSimStep('consent');
   };
 
   const runStatsSim = () => {
-    const mainCount = participants.filter((p) => !p.isReserveSanta).length;
-    const resCount = participants.filter((p) => p.isReserveSanta).length;
+    const mainCount = participants.filter((p) => !p.isReserveSanta && !p.isExcluded).length;
+    const excludedCount = participants.filter((p) => p.isExcluded).length;
     pushUser('/stats');
     pushBot(
-      `Статистика (/stats): всего ${participants.length} анкет (основных: ${mainCount}, резервных: ${resCount}). Telegram привязан у ${telegramConnectedCount} чел., MAX — у ${maxConnectedCount} чел.`,
+      `Статистика (/stats): активных участников ${mainCount} (исключено: ${excludedCount}). Telegram привязан у ${telegramConnectedCount} чел., MAX — у ${maxConnectedCount} чел.`,
     );
   };
 
@@ -285,10 +279,9 @@ export function BotAndBroadcastView({
                   onChange={(e) => setAudience(e.target.value as BroadcastAudience)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
                 >
-                  <option value="main">Все основные участники</option>
+                  <option value="main">Все активные участники</option>
                   <option value="not_ordered">Только кто ещё не отметил заказ (Санта)</option>
-                  <option value="all">Все (включая резервных Сант)</option>
-                  <option value="reserve">Только резервные Санты</option>
+                  <option value="all">Все участники в базе</option>
                   <option value="issues">Только обращения с проблемами</option>
                   <option value="unlinked">Кто ещё не привязал бота (только счётчик)</option>
                 </select>

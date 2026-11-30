@@ -44,6 +44,10 @@ export function isAllowedPvzForMarketplace(marketplace: 'wb' | 'ozon', addr: str
   return (getAllowedPvzAddresses(marketplace) as readonly string[]).includes(addr);
 }
 
+export function getShortPvzLabel(addr: string): string {
+  return addr.replace(/^ул\.\s*Подзолкова,\s*/i, '').trim() || addr;
+}
+
 export function getHouseById(id: number): YardHouse {
   return YARD_HOUSES.find((h) => h.id === id) ?? YARD_HOUSES[0];
 }

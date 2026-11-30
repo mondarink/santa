@@ -16,12 +16,12 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const mainParticipants = useMemo(
-    () => participants.filter((p) => !p.isReserveSanta),
+    () => participants.filter((p) => !p.isReserveSanta && !p.isExcluded),
     [participants],
   );
-  const reserveParticipants = useMemo(
-    () => participants.filter((p) => p.isReserveSanta),
-    [participants],
+  const orderedCount = useMemo(
+    () => mainParticipants.filter((p) => p.giftStatus !== 'pending').length,
+    [mainParticipants],
   );
   const byId = useMemo(
     () => new Map(participants.map((p) => [p.id, p])),
@@ -73,9 +73,9 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
             Случайная жеребьёвка по всему двору (/pair)
           </h2>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-            Алгоритм перемешивает всех участников по 7 домам ул. Подзолкова (без привязки к
-            одному дому), исключает выпадение себе и повторы, отделяет {reserveParticipants.length}{' '}
-            резервных Сант и сразу рассылает пары тем, кто подключил Telegram или MAX.
+            Алгоритм перемешивает всех активных участников по 7 домам (без привязки к одному дому),
+            исключает выпадение себе и повторы и сразу рассылает пары тем, кто подключил Telegram или
+            MAX. При пропуске заказа 24 декабря система автоматически перенесёт подарки подопечным.
           </p>
         </div>
 
@@ -116,9 +116,9 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Резервных Сант в запасе</div>
+          <div className="text-xs text-slate-500">Оформлено заказов</div>
           <div className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-            {reserveParticipants.length} чел.
+            {orderedCount} из {mainParticipants.length}
           </div>
         </div>
       </section>
@@ -240,7 +240,7 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                 <button
                   onClick={() =>
                     copyText(
-                      `Тайный Санта! Вы дарите подарок соседу ${selectedRecipient.nick} (${getHouseName(selectedRecipient.building)}, подъезд ${selectedRecipient.entrance}).\nИнтересы: ${selectedRecipient.interests}\nПожелания: ${selectedRecipient.wishes}\nЗакажите подарок (~500 ₽) до 21 декабря (доставка до 27 дек) на WB (ПВЗ Подзолкова 3в, 5а, 3и) или Ozon (Подзолкова 3в, 5б, 5а, 3и) — только на ПВЗ без ваших личных заказов, и отметьте «Я заказал подарок» в боте или на santa.cuddle.su (без этого ваш собственный подарок не откроется, а после 21 дек не заказавших исключаем).`,
+                      `Тайный Санта! Вы дарите подарок соседу ${selectedRecipient.nick} (${getHouseName(selectedRecipient.building)}, подъезд ${selectedRecipient.entrance}).\nИнтересы: ${selectedRecipient.interests}\nПожелания: ${selectedRecipient.wishes}\nЗакажите подарок (800–1000 ₽) до 21 декабря (доставка до 27 дек) на WB (ПВЗ 3в, 5а, 3и) или Ozon (ПВЗ 3в, 5б, 5а, 3и) — выбирайте ПВЗ без ваших личных покупок, чтобы сотрудник не выдал всё сразу, и отметьте «Я заказал подарок» в боте или на santa.cuddle.su (без этого ваш подарок не откроется, а 24 дек в 20:00 не заказавшие исключаются с переносом подарков).`,
                       'santa-msg',
                     )
                   }

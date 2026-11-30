@@ -7,7 +7,6 @@ import {
   PackageCheck,
   QrCode,
   Search,
-  ShieldAlert,
 } from 'lucide-react';
 import type { EventSettings, GiftStatus, Participant } from '../types';
 import { getHouseName } from '../lib/houses';
@@ -82,10 +81,6 @@ export function PickupDeskView({
 
   const mainParticipants = useMemo(
     () => participants.filter((p) => !p.isReserveSanta),
-    [participants],
-  );
-  const reserveSantas = useMemo(
-    () => participants.filter((p) => p.isReserveSanta),
     [participants],
   );
   const byId = useMemo(
@@ -413,7 +408,7 @@ export function PickupDeskView({
               Статусы заказов WB / Ozon, коды выдачи и проблемы
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Отслеживание этапов от заказа до получения подарка и подключение резервных Сант
+              Отслеживание этапов от заказа до получения подарка и авто-перенос при пропуске срока
             </p>
           </div>
           <div className="relative w-full md:w-80">
@@ -463,7 +458,7 @@ export function PickupDeskView({
                 <th className="py-3 px-4">Кто дарит (Санта)</th>
                 <th className="py-3 px-4">Маркетплейс и ПВЗ</th>
                 <th className="py-3 px-4">День и код выдачи</th>
-                <th className="py-3 px-4">Статус и резерв</th>
+                <th className="py-3 px-4">Статус</th>
                 <th className="py-3 px-4 text-right">Действие</th>
               </tr>
             </thead>
@@ -561,24 +556,6 @@ export function PickupDeskView({
                           {recipient.issueNote && (
                             <div className="text-slate-600 max-w-xs">{recipient.issueNote}</div>
                           )}
-                          {reserveSantas.length > 0 && (
-                            <select
-                              value={recipient.coveredByReserveId ?? ''}
-                              onChange={(e) =>
-                                onUpdateGiftStatus(recipient.id, {
-                                  coveredByReserveId: e.target.value || null,
-                                })
-                              }
-                              className="block w-full max-w-[210px] px-2 py-1 text-xs border border-slate-300 rounded bg-white"
-                            >
-                              <option value="">Назначить резерв...</option>
-                              {reserveSantas.map((r) => (
-                                <option key={r.id} value={r.id}>
-                                  {r.nick} ({getHouseName(r.building)})
-                                </option>
-                              ))}
-                            </select>
-                          )}
                         </div>
                       ) : (
                         <span className={badge.className}>{badge.label}</span>
@@ -657,40 +634,6 @@ export function PickupDeskView({
               })}
             </tbody>
           </table>
-        </div>
-      </section>
-
-      {/* Reserve Santas Pool */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5">
-        <div className="flex items-center gap-2 mb-3">
-          <ShieldAlert className="w-4 h-4 text-orange-600" />
-          <h3 className="text-sm font-bold text-slate-900">
-            Пул резервных Сант ({reserveSantas.length} чел.)
-          </h3>
-        </div>
-        <p className="text-xs text-slate-600 mb-3">
-          Резервные Санты подстраховывают соседа, если его основной Санта заболел, не успел
-          оформить заказ на WB/Ozon или возникла проблема с кодом выдачи. При назначении резерва
-          бот сразу присылает ему анкету соседа и кнопки заказа.
-        </p>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {reserveSantas.map((r) => {
-            const assignedIssues = mainParticipants.filter(
-              (m) => m.coveredByReserveId === r.id,
-            ).length;
-            return (
-              <div
-                key={r.id}
-                className="p-3.5 border border-slate-200 rounded-lg bg-slate-50/50"
-              >
-                <div className="font-semibold text-sm text-slate-900">{r.nick}</div>
-                <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                  {getHouseName(r.building)} · Подстраховок: {assignedIssues}
-                </div>
-                <div className="text-xs text-slate-600 mt-1.5">{r.wishes}</div>
-              </div>
-            );
-          })}
         </div>
       </section>
     </div>

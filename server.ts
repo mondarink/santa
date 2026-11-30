@@ -88,6 +88,53 @@ function normalizeNick(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ');
 }
 
+function getShortHouseLabel(building: number): string {
+  return getHouseName(building).replace(/^Подзолкова\s+/i, '').trim() || `дом ${building}`;
+}
+
+async function resolveUniqueNick(
+  rawNick: string,
+  building: number,
+): Promise<{ nick: string; adjusted: boolean }> {
+  const base = normalizeNick(rawNick);
+  if (!(await getParticipantRowByNick(base))) {
+    return { nick: base, adjusted: false };
+  }
+  const shortHouse = getShortHouseLabel(building);
+  const withHouse = `${base} (${shortHouse})`;
+  if (!(await getParticipantRowByNick(withHouse))) {
+    return { nick: withHouse, adjusted: true };
+  }
+  for (let i = 2; i <= 99; i += 1) {
+    const candidate = `${base} (${shortHouse} #${i})`;
+    if (!(await getParticipantRowByNick(candidate))) {
+      return { nick: candidate, adjusted: true };
+    }
+  }
+  return { nick: `${base} (${Date.now().toString().slice(-4)})`, adjusted: true };
+}
+
+async function findParticipantByNickOrBaseAndPin(
+  rawNick: string,
+  pinCode: string,
+): Promise<ParticipantRow | null> {
+  const cleanNick = normalizeNick(rawNick);
+  const cleanPin = pinCode.trim();
+  const exact = await getParticipantRowByNick(cleanNick);
+  if (exact && exact.pin_code === cleanPin) {
+    return exact;
+  }
+  const all = await getAllParticipants();
+  const lowerPrefix = `${cleanNick.toLowerCase()} (`;
+  const matched = all.find(
+    (p) => p.pinCode === cleanPin && p.nick.toLowerCase().startsWith(lowerPrefix),
+  );
+  if (matched) {
+    return (await getParticipantRowById(matched.id)) ?? null;
+  }
+  return null;
+}
+
 async function runInBatches<T, R>(
   items: T[],
   batchSize: number,
@@ -143,9 +190,9 @@ async function authenticateResident(
     return null;
   }
 
-  const row = await getParticipantRowByNick(cleanNick);
-  if (!row || row.pin_code !== cleanPin) {
-    res.status(401).json({ error: 'Неверный ник или PIN-код.' });
+  const row = await findParticipantByNickOrBaseAndPin(cleanNick, cleanPin);
+  if (!row) {
+    res.status(401).json({ error: 'Неверное имя или PIN-код.' });
     return null;
   }
 
@@ -256,19 +303,12 @@ async function startServer() {
       return;
     }
 
-    const existing = await getParticipantRowByNick(cleanNick);
-    if (existing) {
-      res.status(409).json({
-        error: `Ник ${cleanNick} уже участвует. Войдите в личный кабинет по своему PIN-коду.`,
-      });
-      return;
-    }
-
     const bld = Math.min(YARD_HOUSES.length, Math.max(1, Number(building) || 1));
     const maxEnt = getMaxEntrances(bld);
     const ent = Math.min(maxEnt, Math.max(1, Number(entrance) || 1));
     const messenger: MessengerChannel = preferredMessenger === 'max' ? 'max' : 'telegram';
 
+    const resolved = await resolveUniqueNick(cleanNick, bld);
     const id = `p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const pinCode = createPinCode();
     const linkToken = createLinkToken();
@@ -278,7 +318,7 @@ async function startServer() {
 
     await insertParticipant({
       id,
-      nick: cleanNick,
+      nick: resolved.nick,
       building: bld,
       entrance: ent,
       interests: cleanInterests,
@@ -292,7 +332,8 @@ async function startServer() {
     });
 
     res.status(201).json({
-      nick: cleanNick,
+      nick: resolved.nick,
+      nameAdjusted: resolved.adjusted,
       pinCode,
       preferredMessenger: messenger,
       linkToken,
@@ -415,9 +456,12 @@ async function startServer() {
 
   app.post('/api/public/messenger-preference', async (req, res) => {
     const { nick, pinCode, preferredMessenger } = req.body ?? {};
-    const row = await getParticipantRowByNick(normalizeNick(String(nick ?? '')));
-    if (!row || row.pin_code !== String(pinCode ?? '').trim()) {
-      res.status(401).json({ error: 'Неверный ник или PIN-код.' });
+    const row = await findParticipantByNickOrBaseAndPin(
+      String(nick ?? ''),
+      String(pinCode ?? ''),
+    );
+    if (!row) {
+      res.status(401).json({ error: 'Неверное имя или PIN-код.' });
       return;
     }
     const messenger: MessengerChannel = preferredMessenger === 'max' ? 'max' : 'telegram';
@@ -427,20 +471,23 @@ async function startServer() {
 
   app.post('/api/public/report-issue', async (req, res) => {
     const { nick, pinCode, issueNote } = req.body ?? {};
-    const row = await getParticipantRowByNick(normalizeNick(String(nick ?? '')));
-    if (!row || row.pin_code !== String(pinCode ?? '').trim()) {
-      res.status(401).json({ error: 'Неверный ник или PIN-код.' });
+    const row = await findParticipantByNickOrBaseAndPin(
+      String(nick ?? ''),
+      String(pinCode ?? ''),
+    );
+    if (!row) {
+      res.status(401).json({ error: 'Неверное имя или PIN-код.' });
       return;
     }
 
     const note =
-      String(issueNote ?? '').trim().slice(0, 280) || 'Сосед сообщил: не получил подарок';
+      String(issueNote ?? '').trim().slice(0, 280) || 'Сосед сообщил: вопрос по заказу';
     await reportIssueById(row.id, note);
 
     await notifyParticipant({
       participantId: row.id,
       title: 'Обращение передано организатору',
-      body: `Организатор @mondarink получил ваше сообщение («${note}») и подключит резервного Санту при необходимости.`,
+      body: `Организатор @mondarink получил ваше сообщение («${note}») и поможет разобраться.`,
     });
 
     res.json({ ok: true });
@@ -713,21 +760,17 @@ async function startServer() {
       });
       return;
     }
-    if (await getParticipantRowByNick(cleanNick)) {
-      res.status(409).json({ error: `Участник ${cleanNick} уже зарегистрирован.` });
-      return;
-    }
-
     const bld = Math.min(YARD_HOUSES.length, Math.max(1, Number(building) || 1));
     const ent = Math.min(getMaxEntrances(bld), Math.max(1, Number(entrance) || 1));
     const messenger: MessengerChannel = preferredMessenger === 'max' ? 'max' : 'telegram';
+    const resolved = await resolveUniqueNick(cleanNick, bld);
     const id = `p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const pinCode = createPinCode();
     const linkToken = createLinkToken();
 
     await insertParticipant({
       id,
-      nick: cleanNick,
+      nick: resolved.nick,
       building: bld,
       entrance: ent,
       interests: String(interests ?? '').trim().slice(0, 280) || 'На усмотрение Санты',
@@ -795,16 +838,18 @@ async function startServer() {
         participantId: santa.id,
         title: 'Жеребьёвка «Тайного Санты» состоялась!',
         body:
-          `Вы дарите подарок соседу ${rec.nick} (${recHouse}, подъезд ${rec.entrance}).\n` +
-          `Интересы: ${rec.interests}\n` +
-          `Пожелания: ${rec.wishes}\n\n` +
-          `Как дарить (через WB или Ozon):\n` +
-          `1. До ${ORDER_DEADLINE_LABEL} закажите подарок (~500 ₽) с БЫСТРОЙ доставкой (до 27 декабря, НЕ из-за границы!) на ПВЗ без ваших личных заказов:\n` +
-          `   • Wildberries: Подзолкова 3в, 5а, 3и\n` +
-          `   • Ozon: Подзолкова 3в, 5б, 5а, 3и\n` +
-          `2. Сразу после заказа нажмите кнопку ниже (или на сайте santa.cuddle.su).\n` +
-          `⚠️ Важно: пока вы не отметите заказ, получение вашего собственного подарка закрыто; если не заказать до ${AUTO_EXCLUDE_DEADLINE_LABEL} — система автоматически исключит вас, а ваш входящий подарок перенесёт вашему подопечному.\n` +
-          `3. Когда товар доедет, нажмите «Подарок приехал в ПВЗ» — и в выбранный соседом день передадим код выдачи!`,
+          `🎄 Вы дарите подарок соседу: ${rec.nick} (${recHouse}, подъезд ${rec.entrance})\n` +
+          `• Интересы: ${rec.interests}\n` +
+          `• Пожелания: ${rec.wishes}\n\n` +
+          `Как оформить заказ (бюджет 800–1000 ₽):\n` +
+          `1. До ${ORDER_DEADLINE_LABEL} закажите подарок с БЫСТРОЙ доставкой по РФ (до 27 декабря, не из-за границы):\n` +
+          `   • WB: ПВЗ 3в, 5а, 3и\n` +
+          `   • Ozon: ПВЗ 3в, 5б, 5а, 3и\n` +
+          `2. Выбирайте ПВЗ, где нет ваших личных заказов — иначе сотрудник выдаст все посылки по одному коду сразу.\n` +
+          `3. Когда заказ приедет в ПВЗ, нажмите «Подарок приехал в ПВЗ» и затем передайте код в выбранный соседом день.\n\n` +
+          `━━━━━━━━━━━━━━\n` +
+          `⚠️ Сразу после заказа нажмите «Заказал на WB / Ozon» (кнопки ниже или сайт santa.cuddle.su)! Пока вы не отметите заказ, получение вашего подарка закрыто, а ${AUTO_EXCLUDE_DEADLINE_LABEL} система исключает не заказавших и переносит их подарки подопечным.\n` +
+          `━━━━━━━━━━━━━━`,
         buttons: [
           [
             { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
@@ -847,11 +892,14 @@ async function startServer() {
     const results = await runInBatches(recipientsList, 8, async (p) => {
       const body =
         `Напоминание от «Тайного Санты» (santa.cuddle.su):\n` +
-        `До ${ORDER_DEADLINE_LABEL} обязательно оформите подарок с БЫСТРОЙ доставкой по РФ (до 27 дек, без зарубежных товаров) на ПВЗ без ваших личных заказов:\n` +
-        `• Wildberries: Подзолкова 3в, 5а, 3и\n` +
-        `• Ozon: Подзолкова 3в, 5б, 5а, 3и\n` +
+        `До ${ORDER_DEADLINE_LABEL} оформите подарок (800–1000 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров):\n` +
+        `• WB: ПВЗ 3в, 5а, 3и\n` +
+        `• Ozon: ПВЗ 3в, 5б, 5а, 3и\n` +
+        `Совет: выбирайте ПВЗ, где нет ваших личных покупок, чтобы сотрудник не выдал всё сразу.\n` +
         (customNote ? `\n${customNote}\n` : '') +
-        `\n⚠️ После оформления нажмите «Заказал на WB / Ozon» в боте или на сайте! Без этой отметки получение вашего собственного подарка закрыто, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие автоматически исключаются с переносом их подарков подопечным.`;
+        `\n━━━━━━━━━━━━━━\n` +
+        `⚠️ После заказа обязательно нажмите «Я заказал» в боте или на сайте! Иначе выдача вашего подарка закрыта, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков.\n` +
+        `━━━━━━━━━━━━━━`;
 
       return notifyParticipant({
         participantId: p.id,
@@ -954,7 +1002,7 @@ async function startServer() {
           `Организатор попросил вас выручить соседа ${existing.nick} (${recHouse}, подъезд ${existing.entrance}).\n` +
           `Интересы: ${existing.interests}\n` +
           `Пожелания: ${existing.wishes}\n\n` +
-          `Закажите подарок (~500 ₽) с быстрой доставкой на WB (Подзолкова 3в, 5а, 3и) или Ozon (Подзолкова 3в, 5б, 5а, 3и), где нет ваших заказов, и отметьте кнопкой ниже:`,
+          `Закажите подарок (800–1000 ₽) с быстрой доставкой на WB (ПВЗ 3в, 5а, 3и) или Ozon (ПВЗ 3в, 5б, 5а, 3и), где нет ваших личных покупок, и отметьте кнопкой ниже:`,
         buttons: [
           [
             { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
@@ -1197,5 +1245,13 @@ async function startServer() {
     console.log(`Server listening on http://localhost:${PORT} (DB: ${DB_ENGINE})`);
   });
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Process] Unhandled rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[Process] Uncaught exception:', err);
+});
 
 startServer();

@@ -7,7 +7,6 @@ import {
   useSpring,
 } from 'motion/react';
 import {
-  AlertCircle,
   ArrowRight,
   Bell,
   CalendarClock,
@@ -57,25 +56,37 @@ interface PublicResidentSiteProps {
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
 
+const PAIRING_TARGET_MS = new Date('2026-12-11T09:00:00+07:00').getTime();
+
+function computeCountdownParts(nowMs: number) {
+  const diff = Math.max(0, PAIRING_TARGET_MS - nowMs);
+  const totalSeconds = Math.floor(diff / 1000);
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return { diff, days, hours, minutes, seconds };
+}
+
 const OVERVIEW_STEPS = [
   {
     num: '01',
     when: 'Сейчас · до 10 дек',
-    title: 'Запись и бот',
+    title: 'Запись и подключение бота',
     short: 'Заполните анкету за минуту и подключите Telegram или MAX.',
     detail:
-      'Укажите имя (или ник), дом и подъезд, напишите пару идей до 500 ₽ и на что возможна аллергия. После сохранения нажмите Start в боте Telegram или MAX — именно туда придут анкета соседа и код выдачи.',
+      'Укажите имя (или @ник), дом и подъезд, напишите пару идей подарка от 800 до 1000 ₽ и на что возможна аллергия. После сохранения нажмите Start в боте Telegram или MAX — именно туда придут анкета соседа и код выдачи.',
     ctaLabel: 'Заполнить анкету',
     targetMode: 'register' as const,
     icon: Bell,
   },
   {
     num: '02',
-    when: '11 декабря',
+    when: '11 декабря · 09:00',
     title: 'Жеребьёвка',
-    short: 'Система выберет соседа и пришлёт его пожелания в бот.',
+    short: 'Система случайным образом выберет соседа и пришлёт его пожелания в бот.',
     detail:
-      '11 декабря в 09:00 по Красноярску бот и кабинет на сайте раскроют вам соседа-получателя: его дом, подъезд, интересы и ограничения. Вы остаётесь инкогнито!',
+      '11 декабря в 09:00 по Красноярску бот и ваш кабинет на сайте раскроют анкету соседа-получателя: его дом, подъезд, интересы и ограничения. Вы остаётесь инкогнито до самого конца!',
     ctaLabel: 'Открыть кабинет',
     targetMode: 'cabinet' as const,
     icon: CalendarClock,
@@ -83,21 +94,32 @@ const OVERVIEW_STEPS = [
   {
     num: '03',
     when: '12–21 декабря',
-    title: 'Заказ WB / Ozon',
-    short: 'WB: 3в, 5а, 3и · Ozon: 3в, 5б, 5а, 3и (заказ до 21 дек).',
+    title: 'Заказ WB / Ozon (800–1000 ₽)',
+    short: 'WB: 3в, 5а, 3и · Ozon: 3в, 5б, 5а, 3и (доставка по РФ до 27 дек).',
     detail:
-      'Выберите товар до 500 ₽ с быстрой доставкой по РФ до 21 декабря (чтобы приехал до 27 дек) на ПВЗ без ваших личных покупок и нажмите «Я заказал подарок». WB: 3в, 5а, 3и. Ozon: 3в, 5б, 5а, 3и.',
-    ctaLabel: 'Правила заказа',
-    targetMode: null,
+      'Выберите подарок от 800 до 1000 ₽ с быстрой доставкой по России до 21 декабря (чтобы заказ точно успел до 27 дек) на удобный ПВЗ: WB — 3в, 5а, 3и; Ozon — 3в, 5б, 5а, 3и. Маленький совет: лучше оформить туда, где сейчас нет ваших личных покупок — на ПВЗ по одному коду выдают сразу все готовые посылки, и так ваши личные вещи точно останутся только у вас.',
+    ctaLabel: 'Выбрать ПВЗ в кабинете',
+    targetMode: 'cabinet' as const,
     icon: ShoppingBag,
   },
   {
     num: '04',
-    when: 'В выбранный день',
-    title: 'Передача кода',
-    short: 'Сосед выбирает день визита, а утром вы шлёте код или QR.',
+    when: 'Сразу после заказа',
+    title: 'Нажмите «Я заказал подарок»',
+    short: 'Обязательно подтвердите заказ в боте или на сайте, чтобы остаться в круге.',
     detail:
-      'Когда заказ доедет в ПВЗ, получатель выберет удобный день визита. Утром этого дня мы напомним вам прислать свежие цифры кода или скриншот QR — сосед заберёт подарок сам.',
+      'Сразу после оформления заказа на WB или Ozon нажмите кнопку «Я заказал подарок» и укажите ПВЗ — иначе система будет считать, что подарок не заказан. Пока заказ не отмечен, получение вашего подарка закрыто, а 24 декабря в 20:00 система автоматически удалит всех, кто не заказал, и перенесёт их входящие подарки напрямую тем, кто остался без дарителя — так никто не останется без подарка.',
+    ctaLabel: 'Отметить заказ',
+    targetMode: 'cabinet' as const,
+    icon: CheckCircle2,
+  },
+  {
+    num: '05',
+    when: 'В выбранный день',
+    title: 'Передача кода и получение',
+    short: 'Сосед выбирает день визита, а утром вы присылаете код или скриншот QR.',
+    detail:
+      'Когда заказ приедет, отметьте «Подарок приехал в ПВЗ». Получатель выберет удобный день визита, а утром этого дня бот напомнит вам прислать свежие цифры кода или скриншот QR — сосед заберёт подарок сам.',
     ctaLabel: 'Открыть кабинет',
     targetMode: 'cabinet' as const,
     icon: Gift,
@@ -106,24 +128,24 @@ const OVERVIEW_STEPS = [
 
 const FAQ_ITEMS = [
   {
-    q: 'А если у меня нет ника в Telegram?',
-    a: 'Ничего страшного! Просто напишите ваше имя (например, «Валентина Ивановна» или «Саша 5а»). А если пользуетесь MAX, выберите его вместо Telegram.',
+    q: 'Можно ли написать просто имя, даже если у кого-то такое же?',
+    a: 'Да! Напишите любое имя (например, «Наташа» или «Саша») или @ник. Если два соседа запишутся под одинаковым именем, система автоматически добавит к второму номер дома (например, «Наташа (5а)»), чтобы никого не перепутать.',
   },
   {
-    q: 'Почему нужно обязательно подключить Telegram или MAX на Шаге 1?',
-    a: 'Потому что весь обмен кодом выдачи WB/Ozon проходит через бота: когда ваш подарок приедет, мы спросим, в какой день вы пойдёте в ПВЗ, а утром нужного дня напомним вашему Санте прислать свежий код.',
+    q: 'Почему нужно обязательно подключить Telegram или MAX на Шаге 2?',
+    a: 'Весь обмен кодом выдачи WB/Ozon проходит через бота: туда придёт анкета соседа, отметки о заказе и свежий код или скриншот QR в день получения.',
   },
   {
-    q: 'Как правильно заказать подарок на WB или Ozon?',
-    a: '1. Выбирайте только ПВЗ, где у вас НЕТ ваших личных заказов: для Wildberries — Подзолкова 3в, 5а, 3и; для Ozon — Подзолкова 3в, 5б, 5а, 3и (чтобы сотрудник случайно не выдал ваши покупки вместе с подарком). 2. Выбирайте быструю доставку по России и оформите заказ до 21 декабря (чтобы точно приехал до 27 декабря). Товары из-за рубежа с долгой доставкой заказывать нельзя!',
+    q: 'Зачем выбирать ПВЗ, где нет моих личных заказов?',
+    a: 'Сотрудники WB и Ozon по одному штрих-коду выдают сразу все заказы, которые лежат на вашем аккаунте в этом пункте. Чтобы сосед случайно не забрал ваши личные покупки вместе с подарком, просто выберите любой другой доступный ПВЗ из списка: для WB — 3в, 5а, 3и; для Ozon — 3в, 5б, 5а, 3и.',
   },
   {
-    q: 'Что будет, если кто-то не купит подарок или забудет нажать кнопку?',
-    a: `Работает автоматическая взаимная защита: 1) пока вы не закажете подарок соседу и не нажмёте «Я заказал подарок», получение вашего собственного подарка закрыто; 2) в крайний срок — ${AUTO_EXCLUDE_DEADLINE_LABEL} — система автоматически исключает всех не заказавших из круга, останавливает их дарителей и переносит уже заказанные входящие подарки напрямую тем, кому эти «молчуны» должны были дарить.`,
+    q: 'Что будет, если кто-то не купит подарок или забудет нажать «Я заказал»?',
+    a: `После заказа нужно обязательно нажать «Я заказал подарок» — без этого система считает, что подарок ещё не куплен, и держит выдачу вашего подарка закрытой. Если до ${AUTO_EXCLUDE_DEADLINE_LABEL} участник так и не отметил заказ, система автоматически исключит его из игры и перенесёт его входящий подарок напрямую тому соседу, которому он должен был дарить.`,
   },
   {
     q: 'Нужно ли нести подарок куда-то лично или подписывать пакет?',
-    a: 'Нет! Ничего никуда заносить и подписывать не нужно. Вы просто оформляете заказ на WB или Ozon, а в день, когда сосед пойдёт в ПВЗ, отправляете ему цифровой код или скриншот QR-кода прямо через бота или этот сайт.',
+    a: 'Нет! Ничего никуда заносить и подписывать не нужно. Вы заказываете подарок от 800 до 1000 ₽ на WB или Ozon, а в день, когда сосед пойдёт в ПВЗ, присылаете ему код или скриншот QR прямо через бота или этот сайт.',
   },
 ];
 
@@ -187,7 +209,6 @@ export function PublicResidentSite({
   const [preferredMessenger, setPreferredMessenger] = useState<MessengerChannel>('telegram');
   const [interests, setInterests] = useState('');
   const [wishes, setWishes] = useState('');
-  const [isReserveSanta, setIsReserveSanta] = useState(false);
   const [consentGiven, setConsentGiven] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
   const [regBusy, setRegBusy] = useState(false);
@@ -201,12 +222,17 @@ export function PublicResidentSite({
   const [remindBusy, setRemindBusy] = useState(false);
   const [remindStatus, setRemindStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // Live countdown state (updates every second)
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  // Overview "Как проходит игра" collapsible accordion state
+  const [overviewStepOverride, setOverviewStepOverride] = useState<number | null | undefined>(
+    undefined,
+  );
   // Single-open accordion state for cabinet step cards & secondary drawers
   const [activeCabinetStepOverride, setActiveCabinetStepOverride] = useState<
     StepKey | null | undefined
   >(undefined);
   const [inboxExpanded, setInboxExpanded] = useState(false);
-  const [issueDrawerOpen, setIssueDrawerOpen] = useState(false);
 
   // Interactive step 3 & step 4 controls
   const [selectedMp, setSelectedMp] = useState<MarketplaceType | null>(null);
@@ -217,10 +243,14 @@ export function PublicResidentSite({
   const [actionBusy, setActionBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const [issueNote, setIssueNote] = useState('');
-  const [issueBusy, setIssueBusy] = useState(false);
-  const [issueDone, setIssueDone] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   const maxEntrances = getMaxEntrances(building);
 
@@ -262,12 +292,14 @@ export function PublicResidentSite({
         throw new Error(data.error || 'Не получилось войти. Проверьте имя и 4 цифры PIN.');
       }
       setCabinet(data as NeighborLookupResponse);
-      setLoginNick(targetNick);
+      setLoginNick((data as NeighborLookupResponse).participant.nick);
       setLoginPin(targetPin);
-      setIssueDone(false);
       localStorage.setItem(
         'santa_neighbor_session',
-        JSON.stringify({ nick: targetNick, pinCode: targetPin }),
+        JSON.stringify({
+          nick: (data as NeighborLookupResponse).participant.nick,
+          pinCode: targetPin,
+        }),
       );
     } catch (err) {
       if (!silent) {
@@ -298,8 +330,8 @@ export function PublicResidentSite({
     setRemindStatus(null);
     setActionMsg(null);
     setActiveCabinetStepOverride(undefined);
+    setOverviewStepOverride(undefined);
     setInboxExpanded(false);
-    setIssueDrawerOpen(false);
     localStorage.removeItem('santa_neighbor_session');
   };
 
@@ -349,7 +381,7 @@ export function PublicResidentSite({
           preferredMessenger,
           interests,
           wishes,
-          isReserveSanta,
+          isReserveSanta: false,
           consentGiven,
         }),
       });
@@ -360,14 +392,15 @@ export function PublicResidentSite({
       setNick('');
       setInterests('');
       setWishes('');
-      setIsReserveSanta(false);
       setConsentGiven(false);
       setActiveCabinetStepOverride(undefined);
       await onRefreshStats();
       await performLookup(data.nick, data.pinCode);
       setActionMsg({
         ok: true,
-        text: `Анкета сохранена, ${data.nick}! Ваш PIN для входа: ${data.pinCode}. Теперь подключите бота на Шаге 2.`,
+        text: data.nameAdjusted
+          ? `Анкета сохранена как «${data.nick}» (добавили номер дома, чтобы не путать тёзок)! Ваш PIN: ${data.pinCode}. Теперь подключите бота на Шаге 2.`
+          : `Анкета сохранена, ${data.nick}! Ваш PIN для входа: ${data.pinCode}. Теперь подключите бота на Шаге 2.`,
       });
     } catch (err) {
       setRegError(err instanceof Error ? err.message : 'Ошибка отправки.');
@@ -437,30 +470,6 @@ export function PublicResidentSite({
     await performLookup(cabinet.participant.nick, cabinet.participant.pinCode);
   };
 
-  const handleReportIssue = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!cabinet) return;
-    setIssueBusy(true);
-    try {
-      const res = await fetch('/api/public/report-issue', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          nick: cabinet.participant.nick,
-          pinCode: cabinet.participant.pinCode,
-          issueNote,
-        }),
-      });
-      if (res.ok) {
-        setIssueDone(true);
-        setIssueNote('');
-        await performLookup(cabinet.participant.nick, cabinet.participant.pinCode);
-      }
-    } finally {
-      setIssueBusy(false);
-    }
-  };
-
   const copyValue = async (val: string, key: string) => {
     try {
       await navigator.clipboard.writeText(val);
@@ -479,9 +488,10 @@ export function PublicResidentSite({
   const todayKrasnoyarskIso = getKrasnoyarskTodayIso();
   const pickupDayOptions = getPickupDayOptions();
 
+  const countdown = computeCountdownParts(nowMs);
   const daysUntilPairing = Math.max(
     0,
-    Math.ceil((new Date('2026-12-11T00:00:00+07:00').getTime() - Date.now()) / 86400_000),
+    Math.ceil((PAIRING_TARGET_MS - nowMs) / 86400_000),
   );
 
   const rec = cabinet?.recipient ?? null;
@@ -489,13 +499,46 @@ export function PublicResidentSite({
   const hasUnorderedOutgoing = Boolean(
     cabinet &&
       isPaired &&
-      !cabinet.participant.isReserveSanta &&
       rec &&
       !isExcluded &&
       (rec.giftStatus === 'pending' || (rec.giftStatus === 'issue' && !rec.orderMarketplace)),
   );
   const isSendCodeDayReached =
     !rec?.pickupTargetDate || rec.pickupTargetDate <= todayKrasnoyarskIso;
+
+  // Determine currently active step in "Как проходит игра" (only active expanded by default)
+  const activeOverviewStepIndex: number = (() => {
+    if (stats.pairedAt || isPaired) {
+      if (rec) {
+        if (
+          rec.giftStatus === 'arrived_pvz' ||
+          rec.giftStatus === 'pickup_day_chosen' ||
+          rec.giftStatus === 'code_sent' ||
+          rec.giftStatus === 'picked_up'
+        ) {
+          return 4;
+        }
+        if (rec.giftStatus === 'ordered') {
+          return 3;
+        }
+      }
+      return 2;
+    }
+    if (cabinet && isAnyMessengerLinked) {
+      return 1;
+    }
+    return 0;
+  })();
+
+  const openOverviewStepIndex: number | null =
+    overviewStepOverride === undefined ? activeOverviewStepIndex : overviewStepOverride;
+
+  const toggleOverviewStep = (idx: number) => {
+    setOverviewStepOverride((prev) => {
+      const current = prev === undefined ? activeOverviewStepIndex : prev;
+      return current === idx ? null : idx;
+    });
+  };
 
   // Step phases across the full 5-step journey (Registration -> Bot -> Pairing -> Santa -> Incoming Gift)
   const step1Phase: StepPhase = cabinet ? 'completed' : 'active';
@@ -513,7 +556,7 @@ export function PublicResidentSite({
         ? 'completed'
         : 'future';
 
-  const step4Visible = !cabinet?.participant.isReserveSanta || Boolean(rec) || !isPaired;
+  const step4Visible = true;
   const step4Phase: StepPhase =
     !cabinet || !isAnyMessengerLinked || !rec
       ? 'future'
@@ -521,7 +564,7 @@ export function PublicResidentSite({
         ? 'completed'
         : 'active';
 
-  const step5Visible = !cabinet?.participant.isReserveSanta;
+  const step5Visible = true;
   const myStatus = cabinet?.participant.giftStatus ?? 'pending';
   const step5Phase: StepPhase =
     !cabinet || !isAnyMessengerLinked || !isPaired || isExcluded || hasUnorderedOutgoing
@@ -626,7 +669,7 @@ export function PublicResidentSite({
                 href="#ideas"
                 className="hover:text-[#181412] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
               >
-                Правила и FAQ
+                Частые вопросы
               </a>
             </nav>
 
@@ -656,16 +699,12 @@ export function PublicResidentSite({
                 initial={{ opacity: 0, y: 18 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.48, ease: EASE_OUT }}
-                className="lg:col-span-7 flex flex-col justify-center space-y-6"
+                className="lg:col-span-7 flex flex-col justify-center space-y-5"
               >
                 <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#5E554F]">
                   <span className="font-semibold text-[#D63348]">Микрорайон Светлый</span>
                   <span aria-hidden="true">·</span>
-                  <span>Подзолкова 3а–5в</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">
-                    До жеребьёвки {daysUntilPairing === 0 ? 'сегодня' : `${daysUntilPairing} дн.`}
-                  </span>
+                  <span>Красноярск</span>
                 </div>
 
                 <h1
@@ -677,11 +716,49 @@ export function PublicResidentSite({
                 </h1>
 
                 <p className="text-base sm:text-lg text-[#5E554F] leading-relaxed max-w-xl">
-                  Дарим соседям подарки до <strong className="text-[#181412]">500 ₽</strong>.
-                  Заказываем на <strong className="text-[#CB11AB]">Wildberries</strong> или{' '}
+                  Дарим соседям подарки от{' '}
+                  <strong className="text-[#181412]">800 до 1000 ₽</strong>. Заказываем на{' '}
+                  <strong className="text-[#CB11AB]">Wildberries</strong> или{' '}
                   <strong className="text-[#005BFF]">Ozon</strong> в ближайший ПВЗ, а код выдачи
                   передаём через бота в день получения.
                 </p>
+
+                {/* Live Countdown to Pairing (down to seconds) */}
+                {!stats.pairedAt && countdown.diff > 0 ? (
+                  <div className="bg-white/95 border border-stone-200/90 rounded-2xl p-3.5 sm:p-4 max-w-md shadow-[0_12px_30px_-22px_rgba(24,20,18,0.22)]">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#5E554F] mb-2">
+                      <span>До жеребьёвки (11 декабря, 09:00)</span>
+                      <span className="text-[#D63348] font-bold">Обратный отсчёт</span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-2 text-center">
+                      {(
+                        [
+                          [countdown.days, 'дн'],
+                          [countdown.hours, 'ч'],
+                          [countdown.minutes, 'мин'],
+                          [countdown.seconds, 'сек'],
+                        ] as const
+                      ).map(([value, unit]) => (
+                        <div
+                          key={unit}
+                          className="bg-[#F8F6F1] border border-stone-200/70 rounded-xl py-2 px-1"
+                        >
+                          <div className="text-xl sm:text-2xl font-mono font-extrabold text-[#181412] tabular-nums leading-none">
+                            {String(value).padStart(2, '0')}
+                          </div>
+                          <div className="text-[10px] font-medium text-[#5E554F] mt-1">
+                            {unit}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="inline-flex items-center gap-2 px-3.5 py-2 bg-white border border-stone-200/80 rounded-xl text-xs font-bold text-[#166544] w-fit">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>Жеребьёвка уже открыта — проверьте свой кабинет</span>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-[#5E554F]">
                   <span>
@@ -731,7 +808,7 @@ export function PublicResidentSite({
                     {!imageFailed ? (
                       <motion.img
                         src={giftPackageImg}
-                        alt="Новогодний подарок до 500 рублей с мандарином"
+                        alt="Новогодний подарок от 800 до 1000 рублей с мандарином"
                         referrerPolicy="no-referrer"
                         onError={() => setImageFailed(true)}
                         whileHover={{ scale: 1.03 }}
@@ -742,7 +819,7 @@ export function PublicResidentSite({
                       <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center bg-gradient-to-br from-orange-50 to-amber-50">
                         <Gift className="w-10 h-10 text-[#D63348] mb-3" />
                         <div className="text-base font-bold text-[#181412]">
-                          Подарок до 500 ₽ с WB или Ozon
+                          Подарок от 800 до 1000 ₽ с WB или Ozon
                         </div>
                       </div>
                     )}
@@ -760,42 +837,108 @@ export function PublicResidentSite({
             </div>
           </section>
 
-          {/* 4 COMPACT OVERVIEW CARDS: HOW THE GAME WORKS */}
+          {/* COLLAPSIBLE HOW THE GAME WORKS (ONLY ACTIVE STEP VISIBLE BY DEFAULT, OTHERS EXPANDABLE) */}
           <section id="steps" className="max-w-5xl mx-auto px-4 sm:px-6 py-6 scroll-mt-20">
-            <div className="mb-4">
-              <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#181412]">
-                Как проходит игра
-              </h2>
-              <p className="text-xs sm:text-sm text-[#5E554F] mt-0.5">
-                4 простых шага от анкеты до получения подарка в ближайшем ПВЗ
-              </p>
+            <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
+              <div>
+                <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#181412]">
+                  Как проходит игра
+                </h2>
+                <p className="text-xs sm:text-sm text-[#5E554F] mt-0.5">
+                  Сейчас открыт текущий шаг — нажмите на любой другой этап, чтобы развернуть
+                </p>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="space-y-2.5">
               {OVERVIEW_STEPS.map((item, idx) => {
                 const Icon = item.icon;
+                const isOpen = openOverviewStepIndex === idx;
+                const isCurrentActive = idx === activeOverviewStepIndex;
                 return (
                   <motion.div
                     key={item.num}
-                    initial={{ opacity: 0, y: 14 }}
-                    whileInView={{ opacity: 1, y: 0 }}
-                    viewport={{ once: true, amount: 0.2 }}
-                    transition={{ duration: 0.36, delay: idx * 0.06, ease: EASE_OUT }}
-                    whileHover={{ y: -3 }}
-                    className="bg-white border border-stone-200/80 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 shadow-[0_10px_28px_-20px_rgba(24,20,18,0.18)]"
+                    layout
+                    transition={{ duration: 0.22, ease: EASE_OUT }}
+                    className={`rounded-2xl border overflow-hidden transition-colors ${
+                      isCurrentActive
+                        ? 'bg-white border-[#D63348]/45 shadow-[0_14px_34px_-18px_rgba(214,51,72,0.26)]'
+                        : isOpen
+                          ? 'bg-white border-stone-300 shadow-[0_10px_28px_-20px_rgba(24,20,18,0.16)]'
+                          : 'bg-white/80 border-stone-200/80 hover:border-stone-300'
+                    }`}
                   >
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-mono font-bold text-[#D63348] tabular-nums">
-                          {item.num} · {item.when}
+                    <button
+                      type="button"
+                      onClick={() => toggleOverviewStep(idx)}
+                      aria-expanded={isOpen}
+                      className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`text-xs font-mono font-bold tabular-nums shrink-0 ${
+                            isCurrentActive ? 'text-[#D63348]' : 'text-[#5E554F]'
+                          }`}
+                        >
+                          {item.num}
                         </span>
-                        <Icon className="w-4 h-4 text-[#5E554F] shrink-0" />
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            isCurrentActive ? 'text-[#D63348]' : 'text-[#5E554F]'
+                          }`}
+                        />
+                        <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="text-sm font-extrabold text-[#181412]">
+                            {item.title}
+                          </span>
+                          <span className="text-xs text-[#5E554F] tabular-nums">
+                            · {item.when}
+                            {isCurrentActive ? ' · Действующий шаг' : ''}
+                          </span>
+                        </div>
                       </div>
-                      <div className="text-sm sm:text-base font-extrabold text-[#181412] tracking-tight">
-                        {item.title}
-                      </div>
-                      <p className="text-xs text-[#5E554F] leading-relaxed">{item.short}</p>
-                    </div>
+
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#5E554F] shrink-0">
+                        <span className="hidden sm:inline">
+                          {isOpen ? 'Свернуть' : 'Развернуть'}
+                        </span>
+                        <motion.span
+                          animate={{ rotate: isOpen ? 180 : 0 }}
+                          transition={{ duration: 0.2 }}
+                          className="inline-flex"
+                        >
+                          <ChevronDown className="w-4 h-4" />
+                        </motion.span>
+                      </span>
+                    </button>
+
+                    <AnimatePresence initial={false}>
+                      {isOpen && (
+                        <motion.div
+                          initial={{ opacity: 0, y: -4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          transition={{ duration: 0.18, ease: EASE_OUT }}
+                          className="px-4 sm:px-5 pb-4 pt-2.5 border-t border-stone-200/60 bg-white/95 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="space-y-1 max-w-3xl">
+                            <div className="text-xs font-bold text-[#181412]">{item.short}</div>
+                            <p className="text-xs sm:text-sm text-[#5E554F] leading-relaxed">
+                              {item.detail}
+                            </p>
+                          </div>
+                          {item.targetMode && (
+                            <button
+                              type="button"
+                              onClick={() => openTab(item.targetMode!)}
+                              className="px-4 py-2 text-xs font-bold text-[#181412] bg-[#F8F6F1] hover:bg-stone-200/70 border border-stone-200 rounded-xl transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
+                            >
+                              {item.ctaLabel}
+                            </button>
+                          )}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </motion.div>
                 );
               })}
@@ -1143,7 +1286,7 @@ export function PublicResidentSite({
                                           className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#D63348]"
                                         />
                                         <p className="text-[11px] text-[#5E554F] mt-1">
-                                          Можно просто имя
+                                          Можно любое имя (тёзки различаются по дому)
                                         </p>
                                       </div>
 
@@ -1253,31 +1396,18 @@ export function PublicResidentSite({
                                       <label className="flex items-start gap-2.5 text-xs text-[#5E554F] cursor-pointer">
                                         <input
                                           type="checkbox"
-                                          checked={isReserveSanta}
-                                          onChange={(e) => setIsReserveSanta(e.target.checked)}
-                                          className="mt-0.5 h-4 w-4 rounded border-stone-300 text-[#D63348]"
-                                        />
-                                        <span>
-                                          Хочу быть запасным Сантой (если кто-то из соседей заболеет
-                                          или не успеет, смогу выручить)
-                                        </span>
-                                      </label>
-
-                                      <label className="flex items-start gap-2.5 text-xs text-[#5E554F] cursor-pointer">
-                                        <input
-                                          type="checkbox"
                                           required
                                           checked={consentGiven}
                                           onChange={(e) => setConsentGiven(e.target.checked)}
                                           className="mt-0.5 h-4 w-4 rounded border-stone-300 text-[#D63348]"
                                         />
                                         <span>
-                                          Обещаю до {ORDER_DEADLINE_LABEL} заказать подарок (~500 ₽)
-                                          с быстрой доставкой на WB/Ozon и нажать «Я заказал подарок».
-                                          Знаю, что без этого получение моего подарка закрыто, а{' '}
-                                          {AUTO_EXCLUDE_DEADLINE_LABEL} система автоматически исключит
-                                          не заказавших и перенесёт их входящий подарок подопечному;
-                                          после НГ анкеты удалят.
+                                          Обещаю до {ORDER_DEADLINE_LABEL} заказать подарок (от 800 до
+                                          1000 ₽) с быстрой доставкой на WB/Ozon и нажать «Я
+                                          заказал подарок». Знаю, что без этого получение моего
+                                          подарка закрыто, а {AUTO_EXCLUDE_DEADLINE_LABEL} система
+                                          автоматически исключит не заказавших и перенесёт их
+                                          входящий подарок подопечному; после НГ анкеты удалят.
                                         </span>
                                       </label>
                                     </div>
@@ -1508,7 +1638,7 @@ export function PublicResidentSite({
                                   {step3Phase === 'completed'
                                     ? rec
                                       ? `· Выполнено (дарите ${rec.nick})`
-                                      : '· Выполнено (вы в резерве)'
+                                      : '· Выполнено'
                                     : !cabinet || !isAnyMessengerLinked
                                       ? `· После Шага 2 · ${pairingCountdownText}`
                                       : `· ${pairingCountdownText}`}
@@ -1568,12 +1698,6 @@ export function PublicResidentSite({
                                       <strong>Пожелания:</strong> {rec.wishes}
                                     </div>
                                   </div>
-                                ) : cabinet.participant.isReserveSanta ? (
-                                  <p className="text-xs text-[#5E554F]">
-                                    Вы записаны как <strong>запасной Санта</strong>. Если кому-то
-                                    из соседей понадобится подстраховка, организатор назначит вам
-                                    получателя и пришлёт анкету сюда и в бот.
-                                  </p>
                                 ) : (
                                   <div className="flex items-start gap-3 text-xs text-[#5E554F]">
                                     <CalendarClock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
@@ -1727,12 +1851,16 @@ export function PublicResidentSite({
 
                                           <div className="text-xs text-[#5E554F] leading-relaxed space-y-1">
                                             <div>
-                                              • Заказывайте <strong>быструю доставку по РФ</strong>{' '}
-                                              (чтобы приехало до 27 декабря, не из-за границы!).
+                                              • Бюджет подарка — <strong>от 800 до 1000 ₽</strong>, с{' '}
+                                              <strong>быстрой доставкой по РФ</strong> (чтобы приехало
+                                              до 27 декабря, не из-за границы!).
                                             </div>
                                             <div>
                                               • Выбирайте ПВЗ, где у вас{' '}
-                                              <strong>нет личных заказов</strong> (для WB: 3в, 5а, 3и; для Ozon: 3в, 5б, 5а, 3и).
+                                              <strong>нет ваших личных заказов</strong> (для WB: 3в,
+                                              5а, 3и; для Ozon: 3в, 5б, 5а, 3и) — на выдаче по
+                                              одному коду выдают все готовые посылки, и так вы точно
+                                              не передадите свои покупки.
                                             </div>
                                           </div>
 
@@ -2054,7 +2182,7 @@ export function PublicResidentSite({
                                           ? 'Код выдачи готов — пора в ПВЗ!'
                                           : myStatus === 'picked_up'
                                             ? 'Выполнено (подарок получен!)'
-                                            : 'Подключаем запасного Санту';
+                                            : 'Ожидает уточнения у организатора';
 
                         return (
                           <motion.div
@@ -2333,8 +2461,8 @@ export function PublicResidentSite({
                                     </div>
                                   ) : (
                                     <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
-                                      Обращение передано организатору @mondarink — скоро подключим
-                                      запасного Санту!
+                                      Статус уточняется организатором @mondarink — скоро обновим
+                                      информацию.
                                     </div>
                                   )}
                                 </motion.div>
@@ -2413,66 +2541,6 @@ export function PublicResidentSite({
                             )}
                           </AnimatePresence>
                         </div>
-
-                        {!cabinet.participant.isReserveSanta && (
-                          <div className="rounded-2xl border border-stone-200/75 bg-[#F8F6F1]/75 overflow-hidden">
-                            <button
-                              type="button"
-                              onClick={() => setIssueDrawerOpen(!issueDrawerOpen)}
-                              aria-expanded={issueDrawerOpen}
-                              className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left"
-                            >
-                              <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#5E554F]">
-                                <AlertCircle className="w-4 h-4 text-[#D63348]" />
-                                <span>Нужна помощь или не пришёл подарок?</span>
-                              </span>
-                              <motion.span
-                                animate={{ rotate: issueDrawerOpen ? 180 : 0 }}
-                                transition={{ duration: 0.2 }}
-                                className="inline-flex text-[#5E554F]"
-                              >
-                                <ChevronDown className="w-4 h-4" />
-                              </motion.span>
-                            </button>
-
-                            <AnimatePresence initial={false}>
-                              {issueDrawerOpen && (
-                                <motion.form
-                                  initial={{ opacity: 0, y: -4 }}
-                                  animate={{ opacity: 1, y: 0 }}
-                                  exit={{ opacity: 0, y: -4 }}
-                                  transition={{ duration: 0.18, ease: EASE_OUT }}
-                                  onSubmit={handleReportIssue}
-                                  className="px-4 pb-4 pt-1 space-y-2.5"
-                                >
-                                  {issueDone ? (
-                                    <div className="text-xs font-semibold text-[#166544]">
-                                      Передали организатору @mondarink — скоро подхватит запасной
-                                      Санта!
-                                    </div>
-                                  ) : (
-                                    <div className="flex flex-col sm:flex-row gap-2">
-                                      <input
-                                        type="text"
-                                        value={issueNote}
-                                        onChange={(e) => setIssueNote(e.target.value)}
-                                        placeholder="Опишите ситуацию (необязательно)..."
-                                        className="flex-1 px-3 py-2 text-xs bg-white border border-stone-200 rounded-xl"
-                                      />
-                                      <button
-                                        type="submit"
-                                        disabled={issueBusy}
-                                        className="px-4 py-2 text-xs font-bold text-white bg-[#D63348] hover:bg-[#BD2438] rounded-xl whitespace-nowrap"
-                                      >
-                                        Нужна помощь
-                                      </button>
-                                    </div>
-                                  )}
-                                </motion.form>
-                              )}
-                            </AnimatePresence>
-                          </div>
-                        )}
                       </div>
                     )}
                   </motion.div>
@@ -2481,35 +2549,13 @@ export function PublicResidentSite({
             </motion.div>
           </section>
 
-          {/* IDEAS, RULES & ANIMATED FAQ */}
-          <section id="ideas" className="max-w-5xl mx-auto px-4 sm:px-6 py-4 space-y-6 pb-14 scroll-mt-20">
-            <motion.div
-              initial={{ opacity: 0, y: 18 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, amount: 0.2 }}
-              transition={{ duration: 0.42, ease: EASE_OUT }}
-              className="bg-white border border-stone-200/80 rounded-3xl p-6 grid grid-cols-1 md:grid-cols-2 gap-6"
-            >
-              <div>
-                <h3 className="text-sm font-bold text-[#181412]">Что заказать в подарок (до 500 ₽)</h3>
-                <p className="mt-1.5 text-xs sm:text-sm text-[#5E554F] leading-relaxed">
-                  Вкусный чай или кофе, какао, тёплые носки, аромасвеча, специи для глинтвейна,
-                  мёд, сладости, интересная кружка или настольная игра — всё, что легко найти на WB
-                  или Ozon с доставкой за 1–4 дня.
-                </p>
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-[#181412]">4 правила заказа на WB / Ozon</h3>
-                <p className="mt-1.5 text-xs sm:text-sm text-[#5E554F] leading-relaxed">
-                  1. Только ПВЗ без ваших личных покупок: WB — 3в, 5а, 3и; Ozon — 3в, 5б, 5а, 3и.
-                  2. Быстрая доставка по РФ: цель — до {ORDER_DEADLINE_LABEL} (чтобы приехал до
-                  27 дек, без зарубежных товаров). 3. Обязательно нажмите «Я заказал» — до этого
-                  получение вашего подарка закрыто, а {AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие
-                  автоматически исключаются и их входящий подарок переносится подопечному. 4. Без
-                  алкоголя и скоропортящихся продуктов.
-                </p>
-              </div>
-            </motion.div>
+          {/* FAQ */}
+          <section id="ideas" className="max-w-5xl mx-auto px-4 sm:px-6 py-4 space-y-4 pb-14 scroll-mt-20">
+            <div className="max-w-3xl mx-auto">
+              <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#181412]">
+                Частые вопросы
+              </h2>
+            </div>
 
             <motion.div
               initial={{ opacity: 0, y: 18 }}
@@ -2564,8 +2610,6 @@ export function PublicResidentSite({
             <div className="flex items-center gap-2">
               <HeartHandshake className="w-4 h-4 text-[#D63348]" />
               <span className="font-bold text-[#181412]">Тайный Санта · микрорайон Светлый</span>
-              <span aria-hidden="true">·</span>
-              <span>Организатор @mondarink · WB и Ozon</span>
             </div>
             <button
               type="button"

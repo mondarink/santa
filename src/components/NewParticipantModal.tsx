@@ -25,7 +25,6 @@ export function NewParticipantModal({ open, onClose, onSubmit }: NewParticipantM
   const [interests, setInterests] = useState('');
   const [wishes, setWishes] = useState('');
   const [preferredMessenger, setPreferredMessenger] = useState<MessengerChannel>('telegram');
-  const [isReserveSanta, setIsReserveSanta] = useState(false);
   const [consentGiven, setConsentGiven] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -53,14 +52,13 @@ export function NewParticipantModal({ open, onClose, onSubmit }: NewParticipantM
         entrance,
         interests,
         wishes,
-        isReserveSanta,
+        isReserveSanta: false,
         preferredMessenger,
         consentGiven,
       });
       setNick('');
       setInterests('');
       setWishes('');
-      setIsReserveSanta(false);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка добавления анкеты');
@@ -185,16 +183,6 @@ export function NewParticipantModal({ open, onClose, onSubmit }: NewParticipantM
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
-
-          <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={isReserveSanta}
-              onChange={(e) => setIsReserveSanta(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-300 text-orange-600"
-            />
-            <span>Записать как резервного Санту (на подстраховку)</span>
-          </label>
 
           <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
             <input
