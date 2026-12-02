@@ -10,7 +10,15 @@ import {
   UserX,
 } from 'lucide-react';
 import type { GiftStatus, Participant } from '../types';
-import { getHouseName, YARD_HOUSES } from '../lib/houses';
+import {
+  DISTRICT_IDS,
+  type DistrictId,
+  getDistrictMeta,
+  getHouseName,
+  getHousesByDistrict,
+  PREOBRAZ_HOUSES,
+  YARD_HOUSES,
+} from '../lib/houses';
 
 interface ParticipantsViewProps {
   participants: Participant[];
@@ -19,7 +27,7 @@ interface ParticipantsViewProps {
   onDeleteParticipant: (id: string) => Promise<void>;
   onToggleExcluded: (id: string, excluded: boolean) => Promise<void>;
   onSeedDemo: () => Promise<void>;
-  onWipeAll: (keepRegistrationOpen?: boolean) => Promise<void>;
+  onWipeAll: (keepRegistrationOpen?: boolean, district?: DistrictId | 'all') => Promise<void>;
 }
 
 const STATUS_LABEL: Record<GiftStatus, string> = {
@@ -54,6 +62,7 @@ export function ParticipantsView({
   onWipeAll,
 }: ParticipantsViewProps) {
   const [search, setSearch] = useState('');
+  const [districtFilter, setDistrictFilter] = useState<'all' | DistrictId>('all');
   const [buildingFilter, setBuildingFilter] = useState<number | 'all'>('all');
   const [roleFilter, setRoleFilter] = useState<
     'all' | 'main' | 'reserve' | 'unlinked' | 'not_ordered' | 'excluded'
@@ -63,6 +72,14 @@ export function ParticipantsView({
 
   const byId = useMemo(
     () => new Map(participants.map((p) => [p.id, p])),
+    [participants],
+  );
+
+  const districtCounts = useMemo(
+    () => ({
+      svetly: participants.filter((p) => p.district === 'svetly').length,
+      preobrazhensky: participants.filter((p) => p.district === 'preobrazhensky').length,
+    }),
     [participants],
   );
 
@@ -80,6 +97,7 @@ export function ParticipantsView({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return participants.filter((p) => {
+      if (districtFilter !== 'all' && p.district !== districtFilter) return false;
       if (buildingFilter !== 'all' && p.building !== buildingFilter) return false;
       if (roleFilter === 'main' && (p.isReserveSanta || p.isExcluded)) return false;
       if (roleFilter === 'reserve' && !p.isReserveSanta) return false;
@@ -89,6 +107,7 @@ export function ParticipantsView({
       if (!q) return true;
       return (
         p.nick.toLowerCase().includes(q) ||
+        getDistrictMeta(p.district).shortName.toLowerCase().includes(q) ||
         getHouseName(p.building).toLowerCase().includes(q) ||
         p.interests.toLowerCase().includes(q) ||
         p.wishes.toLowerCase().includes(q) ||
@@ -96,7 +115,7 @@ export function ParticipantsView({
         (p.pickupCodeText ?? '').toLowerCase().includes(q)
       );
     });
-  }, [participants, search, buildingFilter, roleFilter, byId]);
+  }, [participants, search, districtFilter, buildingFilter, roleFilter, byId]);
 
   const handleExportCsv = async () => {
     const res = await fetch('/api/admin/export/csv', {
@@ -114,10 +133,13 @@ export function ParticipantsView({
     URL.revokeObjectURL(url);
   };
 
+  const wipeTargetCount =
+    districtFilter === 'all' ? participants.length : districtCounts[districtFilter];
+
   const handleWipe = async (keepRegistrationOpen: boolean) => {
     setBusy(true);
     try {
-      await onWipeAll(keepRegistrationOpen);
+      await onWipeAll(keepRegistrationOpen, districtFilter);
       setConfirmWipeMode(null);
     } finally {
       setBusy(false);
@@ -171,29 +193,99 @@ export function ParticipantsView({
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
             <button
-              onClick={() => setBuildingFilter('all')}
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                buildingFilter === 'all'
+              onClick={() => {
+                setDistrictFilter('all');
+                setBuildingFilter('all');
+              }}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                districtFilter === 'all'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Все 7 домов
+              Все районы ({participants.length})
             </button>
-            {YARD_HOUSES.map((h) => (
+            {DISTRICT_IDS.map((d) => (
               <button
-                key={h.id}
-                onClick={() => setBuildingFilter(h.id)}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  buildingFilter === h.id
+                key={d}
+                onClick={() => {
+                  setDistrictFilter(d);
+                  setBuildingFilter('all');
+                }}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                  districtFilter === d
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {h.shortName}
+                {getDistrictMeta(d).shortName} ({districtCounts[d]})
               </button>
             ))}
           </div>
+
+          {districtFilter === 'svetly' ? (
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+              <button
+                onClick={() => setBuildingFilter('all')}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  buildingFilter === 'all'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Все 7 домов
+              </button>
+              {getHousesByDistrict('svetly').map((h) => (
+                <button
+                  key={h.id}
+                  onClick={() => setBuildingFilter(h.id)}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    buildingFilter === h.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {h.shortName}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <select
+              value={buildingFilter === 'all' ? 'all' : String(buildingFilter)}
+              onChange={(e) =>
+                setBuildingFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))
+              }
+              className="px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-lg bg-white text-slate-700"
+            >
+              <option value="all">
+                {districtFilter === 'preobrazhensky' ? 'Все 26 домов Преображенского' : 'Все дома'}
+              </option>
+              {districtFilter === 'all' ? (
+                <>
+                  <optgroup label="Микрорайон Светлый">
+                    {YARD_HOUSES.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Преображенский">
+                    {PREOBRAZ_HOUSES.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                </>
+              ) : (
+                PREOBRAZ_HOUSES.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name}
+                  </option>
+                ))
+              )}
+            </select>
+          )}
 
           <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
             {(
@@ -288,7 +380,10 @@ export function ParticipantsView({
                           )}
                         </div>
                         <div className="text-xs text-slate-500 tabular-nums mt-0.5">
-                          {getHouseName(p.building)} · Подъезд {p.entrance}
+                          <span className="font-medium text-slate-700">
+                            {getDistrictMeta(p.district).shortName}
+                          </span>{' '}
+                          · {getHouseName(p.building)} · Подъезд {p.entrance}
                           {p.isReserveSanta && (
                             <span className="text-orange-700 font-semibold"> · Резерв</span>
                           )}
@@ -432,25 +527,33 @@ export function ParticipantsView({
               </button>
               <button
                 onClick={() => setConfirmWipeMode('open')}
-                disabled={participants.length === 0}
+                disabled={wipeTargetCount === 0}
                 className="px-3.5 py-2 text-xs font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 rounded-lg transition-colors disabled:opacity-40 whitespace-nowrap"
               >
-                Очистить демо и начать набор
+                {districtFilter === 'all'
+                  ? 'Очистить всё и начать набор'
+                  : `Очистить «${getDistrictMeta(districtFilter).shortName}» и открыть`}
               </button>
               <button
                 onClick={() => setConfirmWipeMode('close')}
-                disabled={participants.length === 0}
+                disabled={wipeTargetCount === 0}
                 className="px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg transition-colors disabled:opacity-40 whitespace-nowrap"
               >
-                Удалить всё и закрыть запись
+                {districtFilter === 'all'
+                  ? 'Удалить всё и закрыть запись'
+                  : `Удалить «${getDistrictMeta(districtFilter).shortName}» и закрыть`}
               </button>
             </>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-medium text-red-700">
-                {confirmWipeMode === 'open'
-                  ? `Удалить ${participants.length} анкет и оставить запись открытой?`
-                  : `Удалить ${participants.length} анкет и закрыть запись?`}
+                {districtFilter === 'all'
+                  ? confirmWipeMode === 'open'
+                    ? `Удалить ВСЕ ${wipeTargetCount} анкет обоих районов и оставить запись открытой?`
+                    : `Удалить ВСЕ ${wipeTargetCount} анкет обоих районов и закрыть запись?`
+                  : confirmWipeMode === 'open'
+                    ? `Удалить ${wipeTargetCount} анкет района «${getDistrictMeta(districtFilter).shortName}» и оставить запись открытой?`
+                    : `Удалить ${wipeTargetCount} анкет района «${getDistrictMeta(districtFilter).shortName}» и закрыть запись?`}
               </span>
               <button
                 onClick={() => handleWipe(confirmWipeMode === 'open')}

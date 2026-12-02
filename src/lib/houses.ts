@@ -1,19 +1,64 @@
+export type DistrictId = 'svetly' | 'preobrazhensky';
+
 export interface YardHouse {
   id: number;
+  district: DistrictId;
   name: string;
   shortName: string;
   entrances: number;
 }
 
+export interface DistrictMeta {
+  id: DistrictId;
+  name: string;
+  shortName: string;
+  subtitle: string;
+  wbPvzList: readonly string[];
+  ozonPvzList: readonly string[];
+  wbSummary: string;
+  ozonSummary: string;
+}
+
 export const YARD_HOUSES: YardHouse[] = [
-  { id: 1, name: 'Подзолкова 3а', shortName: '3а', entrances: 3 },
-  { id: 2, name: 'Подзолкова 3б', shortName: '3б', entrances: 1 },
-  { id: 3, name: 'Подзолкова 3в', shortName: '3в', entrances: 1 },
-  { id: 4, name: 'Подзолкова 5', shortName: '5', entrances: 3 },
-  { id: 5, name: 'Подзолкова 5а', shortName: '5а', entrances: 5 },
-  { id: 6, name: 'Подзолкова 5б', shortName: '5б', entrances: 1 },
-  { id: 7, name: 'Подзолкова 5в', shortName: '5в', entrances: 1 },
+  { id: 1, district: 'svetly', name: 'Подзолкова 3а', shortName: '3а', entrances: 3 },
+  { id: 2, district: 'svetly', name: 'Подзолкова 3б', shortName: '3б', entrances: 1 },
+  { id: 3, district: 'svetly', name: 'Подзолкова 3в', shortName: '3в', entrances: 1 },
+  { id: 4, district: 'svetly', name: 'Подзолкова 5', shortName: '5', entrances: 3 },
+  { id: 5, district: 'svetly', name: 'Подзолкова 5а', shortName: '5а', entrances: 5 },
+  { id: 6, district: 'svetly', name: 'Подзолкова 5б', shortName: '5б', entrances: 1 },
+  { id: 7, district: 'svetly', name: 'Подзолкова 5в', shortName: '5в', entrances: 1 },
 ];
+
+export const PREOBRAZ_HOUSES: YardHouse[] = [
+  { id: 101, district: 'preobrazhensky', name: 'Подзолкова 4', shortName: 'Подзолкова 4', entrances: 10 },
+  { id: 102, district: 'preobrazhensky', name: 'Подзолкова 6', shortName: 'Подзолкова 6', entrances: 9 },
+  { id: 103, district: 'preobrazhensky', name: 'Подзолкова 8', shortName: 'Подзолкова 8', entrances: 9 },
+  { id: 104, district: 'preobrazhensky', name: 'Подзолкова 10', shortName: 'Подзолкова 10', entrances: 12 },
+  { id: 105, district: 'preobrazhensky', name: 'Подзолкова 12', shortName: 'Подзолкова 12', entrances: 15 },
+  { id: 106, district: 'preobrazhensky', name: 'Подзолкова 19', shortName: 'Подзолкова 19', entrances: 1 },
+  { id: 107, district: 'preobrazhensky', name: 'Подзолкова 20', shortName: 'Подзолкова 20', entrances: 2 },
+  { id: 108, district: 'preobrazhensky', name: 'Подзолкова 21', shortName: 'Подзолкова 21', entrances: 2 },
+  { id: 109, district: 'preobrazhensky', name: 'Подзолкова 22', shortName: 'Подзолкова 22', entrances: 2 },
+  { id: 110, district: 'preobrazhensky', name: 'Подзолкова 24', shortName: 'Подзолкова 24', entrances: 2 },
+  { id: 111, district: 'preobrazhensky', name: 'Подзолкова 26', shortName: 'Подзолкова 26', entrances: 2 },
+  { id: 112, district: 'preobrazhensky', name: 'Подзолкова 28', shortName: 'Подзолкова 28', entrances: 2 },
+  { id: 113, district: 'preobrazhensky', name: 'Ломако 1', shortName: 'Ломако 1', entrances: 2 },
+  { id: 114, district: 'preobrazhensky', name: 'Ломако 1а', shortName: 'Ломако 1а', entrances: 3 },
+  { id: 115, district: 'preobrazhensky', name: 'Ломако 2', shortName: 'Ломако 2', entrances: 12 },
+  { id: 116, district: 'preobrazhensky', name: 'Ломако 4', shortName: 'Ломако 4', entrances: 10 },
+  { id: 117, district: 'preobrazhensky', name: 'Ломако 6', shortName: 'Ломако 6', entrances: 9 },
+  { id: 118, district: 'preobrazhensky', name: 'Ломако 8', shortName: 'Ломако 8', entrances: 13 },
+  { id: 119, district: 'preobrazhensky', name: 'Ломако 10', shortName: 'Ломако 10', entrances: 9 },
+  { id: 120, district: 'preobrazhensky', name: 'Ломако 12', shortName: 'Ломако 12', entrances: 12 },
+  { id: 121, district: 'preobrazhensky', name: 'Ломако 14', shortName: 'Ломако 14', entrances: 16 },
+  { id: 122, district: 'preobrazhensky', name: 'Ломако 16', shortName: 'Ломако 16', entrances: 12 },
+  { id: 123, district: 'preobrazhensky', name: 'Авиаторов 43', shortName: 'Авиаторов 43', entrances: 2 },
+  { id: 124, district: 'preobrazhensky', name: 'Авиаторов 43а', shortName: 'Авиаторов 43а', entrances: 3 },
+  { id: 125, district: 'preobrazhensky', name: 'Авиаторов 45', shortName: 'Авиаторов 45', entrances: 1 },
+  { id: 126, district: 'preobrazhensky', name: 'Авиаторов 47', shortName: 'Авиаторов 47', entrances: 1 },
+];
+
+export const ALL_HOUSES: YardHouse[] = [...YARD_HOUSES, ...PREOBRAZ_HOUSES];
 
 export const ORDER_DEADLINE_LABEL = '21 декабря';
 export const AUTO_EXCLUDE_DEADLINE_LABEL = '24 декабря (20:00)';
@@ -32,24 +77,132 @@ export const OZON_PVZ_ADDRESSES = [
   'ул. Подзолкова, 3и',
 ] as const;
 
+export const PREOBRAZ_WB_PVZ_ADDRESSES = [
+  'ул. Подзолкова, 6',
+  'ул. Подзолкова, 10',
+  'ул. Подзолкова, 12',
+  'ул. Подзолкова, 19',
+  'ул. Подзолкова, 20',
+  'ул. Подзолкова, 22',
+  'ул. Подзолкова, 24',
+  'ул. Подзолкова, 26',
+  'ул. Ломако, 2',
+  'ул. Ломако, 12',
+  'ул. Ломако, 16',
+  'ул. Авиаторов, 43',
+] as const;
+
+export const PREOBRAZ_OZON_PVZ_ADDRESSES = [
+  'ул. Подзолкова, 4',
+  'ул. Подзолкова, 6',
+  'ул. Подзолкова, 8',
+  'ул. Подзолкова, 10',
+  'ул. Подзолкова, 12',
+  'ул. Подзолкова, 19',
+  'ул. Подзолкова, 20',
+  'ул. Подзолкова, 22',
+  'ул. Подзолкова, 24',
+  'ул. Ломако, 2',
+  'ул. Ломако, 6',
+  'ул. Ломако, 8',
+  'ул. Авиаторов, 43',
+] as const;
+
+export const DISTRICTS: Record<DistrictId, DistrictMeta> = {
+  svetly: {
+    id: 'svetly',
+    name: 'Микрорайон Светлый',
+    shortName: 'Светлый',
+    subtitle: '7 домов (Подзолкова 3а–5в)',
+    wbPvzList: WB_PVZ_ADDRESSES,
+    ozonPvzList: OZON_PVZ_ADDRESSES,
+    wbSummary: '3в, 5а, 3и',
+    ozonSummary: '3в, 5б, 5а, 3и',
+  },
+  preobrazhensky: {
+    id: 'preobrazhensky',
+    name: 'Преображенский',
+    shortName: 'Преображенский',
+    subtitle: '26 домов (Подзолкова, Ломако, Авиаторов · включая Подзолкова 19 и 21)',
+    wbPvzList: PREOBRAZ_WB_PVZ_ADDRESSES,
+    ozonPvzList: PREOBRAZ_OZON_PVZ_ADDRESSES,
+    wbSummary: 'Подзолкова 6, 10, 12, 19, 20, 22, 24, 26; Ломако 2, 12, 16; Авиаторов 43',
+    ozonSummary: 'Подзолкова 4, 6, 8, 10, 12, 19, 20, 22, 24; Ломако 2, 6, 8; Авиаторов 43',
+  },
+};
+
+export const DISTRICT_IDS: DistrictId[] = ['svetly', 'preobrazhensky'];
+
 export const ALLOWED_PVZ_ADDRESSES = OZON_PVZ_ADDRESSES;
 
-export function getAllowedPvzAddresses(marketplace: 'wb' | 'ozon' | null): readonly string[] {
-  if (marketplace === 'wb') return WB_PVZ_ADDRESSES;
-  if (marketplace === 'ozon') return OZON_PVZ_ADDRESSES;
+export function normalizeDistrictId(raw?: string | null, building?: number | null): DistrictId {
+  if (raw === 'preobrazhensky') return 'preobrazhensky';
+  if (raw === 'svetly') {
+    if (typeof building === 'number' && PREOBRAZ_HOUSES.some((h) => h.id === building)) {
+      return 'preobrazhensky';
+    }
+    return 'svetly';
+  }
+  if (typeof building === 'number' && PREOBRAZ_HOUSES.some((h) => h.id === building)) {
+    return 'preobrazhensky';
+  }
+  return 'svetly';
+}
+
+export function getDistrictMeta(district: DistrictId): DistrictMeta {
+  return DISTRICTS[district] ?? DISTRICTS.svetly;
+}
+
+export function getHousesByDistrict(district: DistrictId): YardHouse[] {
+  return district === 'preobrazhensky' ? PREOBRAZ_HOUSES : YARD_HOUSES;
+}
+
+export function getAllowedPvzAddresses(
+  marketplace: 'wb' | 'ozon' | null,
+  district: DistrictId = 'svetly',
+): readonly string[] {
+  const meta = getDistrictMeta(district);
+  if (marketplace === 'wb') return meta.wbPvzList;
+  if (marketplace === 'ozon') return meta.ozonPvzList;
   return [];
 }
 
-export function isAllowedPvzForMarketplace(marketplace: 'wb' | 'ozon', addr: string): boolean {
-  return (getAllowedPvzAddresses(marketplace) as readonly string[]).includes(addr);
+export function isAllowedPvzForMarketplace(
+  marketplace: 'wb' | 'ozon',
+  addr: string,
+  district: DistrictId = 'svetly',
+): boolean {
+  return (getAllowedPvzAddresses(marketplace, district) as readonly string[]).includes(addr);
 }
 
-export function getShortPvzLabel(addr: string): string {
-  return addr.replace(/^ул\.\s*Подзолкова,\s*/i, '').trim() || addr;
+export function getDistrictPvzSummary(
+  marketplace: 'wb' | 'ozon',
+  district: DistrictId = 'svetly',
+): string {
+  const meta = getDistrictMeta(district);
+  return marketplace === 'wb' ? meta.wbSummary : meta.ozonSummary;
+}
+
+export function getShortPvzLabel(addr: string, district?: DistrictId): string {
+  if (
+    district === 'svetly' ||
+    (!district && /^ул\.\s*Подзолкова,\s*(3в|5а|5б|3и)$/i.test(addr.trim()))
+  ) {
+    return addr.replace(/^ул\.\s*Подзолкова,\s*/i, '').trim() || addr;
+  }
+  return addr.replace(/^ул\.\s*/i, '').replace(/,\s*/g, ' ').trim() || addr;
+}
+
+export function findHouseById(id: number): YardHouse | undefined {
+  return ALL_HOUSES.find((h) => h.id === id);
+}
+
+export function isValidBuildingForDistrict(buildingId: number, district: DistrictId): boolean {
+  return getHousesByDistrict(district).some((h) => h.id === buildingId);
 }
 
 export function getHouseById(id: number): YardHouse {
-  return YARD_HOUSES.find((h) => h.id === id) ?? YARD_HOUSES[0];
+  return ALL_HOUSES.find((h) => h.id === id) ?? YARD_HOUSES[0];
 }
 
 export function getHouseName(id: number): string {

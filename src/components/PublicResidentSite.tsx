@@ -37,13 +37,17 @@ import type {
 } from '../types';
 import {
   AUTO_EXCLUDE_DEADLINE_LABEL,
+  DISTRICT_IDS,
+  type DistrictId,
   getAllowedPvzAddresses,
+  getDistrictMeta,
+  getDistrictPvzSummary,
   getHouseName,
+  getHousesByDistrict,
   getKrasnoyarskTodayIso,
   getMaxEntrances,
   getPickupDayOptions,
   ORDER_DEADLINE_LABEL,
-  YARD_HOUSES,
 } from '../lib/houses';
 import giftPackageImg from '../assets/images/gift_mandarin_package_1795869015081.jpg';
 import { WinterMotionBackdrop } from './WinterMotionBackdrop';
@@ -68,86 +72,101 @@ function computeCountdownParts(nowMs: number) {
   return { diff, days, hours, minutes, seconds };
 }
 
-const OVERVIEW_STEPS = [
-  {
-    num: '01',
-    when: 'Сейчас · до 10 дек',
-    title: 'Запись и подключение бота',
-    short: 'Заполните анкету за минуту и подключите Telegram или MAX.',
-    detail:
-      'Укажите имя (или @ник), дом и подъезд, напишите пару идей подарка от 800 до 1000 ₽ и на что возможна аллергия. После сохранения нажмите Start в боте Telegram или MAX — именно туда придут анкета соседа и код выдачи.',
-    ctaLabel: 'Заполнить анкету',
-    targetMode: 'register' as const,
-    icon: Bell,
-  },
-  {
-    num: '02',
-    when: '11 декабря · 09:00',
-    title: 'Жеребьёвка',
-    short: 'Система случайным образом выберет соседа и пришлёт его пожелания в бот.',
-    detail:
-      '11 декабря в 09:00 по Красноярску бот и ваш кабинет на сайте раскроют анкету соседа-получателя: его дом, подъезд, интересы и ограничения. Вы остаётесь инкогнито до самого конца!',
-    ctaLabel: 'Открыть кабинет',
-    targetMode: 'cabinet' as const,
-    icon: CalendarClock,
-  },
-  {
-    num: '03',
-    when: '12–21 декабря',
-    title: 'Заказ WB / Ozon (800–1000 ₽)',
-    short: 'WB: 3в, 5а, 3и · Ozon: 3в, 5б, 5а, 3и (доставка по РФ до 27 дек).',
-    detail:
-      'Выберите подарок от 800 до 1000 ₽ с быстрой доставкой по России до 21 декабря (чтобы заказ точно успел до 27 дек) на удобный ПВЗ: WB — 3в, 5а, 3и; Ozon — 3в, 5б, 5а, 3и. Маленький совет: лучше оформить туда, где сейчас нет ваших личных покупок — на ПВЗ по одному коду выдают сразу все готовые посылки, и так ваши личные вещи точно останутся только у вас.',
-    ctaLabel: 'Выбрать ПВЗ в кабинете',
-    targetMode: 'cabinet' as const,
-    icon: ShoppingBag,
-  },
-  {
-    num: '04',
-    when: 'Сразу после заказа',
-    title: 'Нажмите «Я заказал подарок»',
-    short: 'Обязательно подтвердите заказ в боте или на сайте, чтобы остаться в круге.',
-    detail:
-      'Сразу после оформления заказа на WB или Ozon нажмите кнопку «Я заказал подарок» и укажите ПВЗ — иначе система будет считать, что подарок не заказан. Пока заказ не отмечен, получение вашего подарка закрыто, а 24 декабря в 20:00 система автоматически удалит всех, кто не заказал, и перенесёт их входящие подарки напрямую тем, кто остался без дарителя — так никто не останется без подарка.',
-    ctaLabel: 'Отметить заказ',
-    targetMode: 'cabinet' as const,
-    icon: CheckCircle2,
-  },
-  {
-    num: '05',
-    when: 'В выбранный день',
-    title: 'Передача кода и получение',
-    short: 'Сосед выбирает день визита, а утром вы присылаете код или скриншот QR.',
-    detail:
-      'Когда заказ приедет, отметьте «Подарок приехал в ПВЗ». Получатель выберет удобный день визита, а утром этого дня бот напомнит вам прислать свежие цифры кода или скриншот QR — сосед заберёт подарок сам.',
-    ctaLabel: 'Открыть кабинет',
-    targetMode: 'cabinet' as const,
-    icon: Gift,
-  },
-];
+function buildOverviewSteps(district: DistrictId) {
+  const meta = getDistrictMeta(district);
+  const wbSummary = getDistrictPvzSummary('wb', district);
+  const ozonSummary = getDistrictPvzSummary('ozon', district);
 
-const FAQ_ITEMS = [
-  {
-    q: 'Можно ли написать просто имя, даже если у кого-то такое же?',
-    a: 'Да! Напишите любое имя (например, «Наташа» или «Саша») или @ник. Если два соседа запишутся под одинаковым именем, система автоматически добавит к второму номер дома (например, «Наташа (5а)»), чтобы никого не перепутать.',
-  },
-  {
-    q: 'Почему нужно обязательно подключить Telegram или MAX на Шаге 2?',
-    a: 'Весь обмен кодом выдачи WB/Ozon проходит через бота: туда придёт анкета соседа, отметки о заказе и свежий код или скриншот QR в день получения.',
-  },
-  {
-    q: 'Зачем выбирать ПВЗ, где нет моих личных заказов?',
-    a: 'Сотрудники WB и Ozon по одному штрих-коду выдают сразу все заказы, которые лежат на вашем аккаунте в этом пункте. Чтобы сосед случайно не забрал ваши личные покупки вместе с подарком, просто выберите любой другой доступный ПВЗ из списка: для WB — 3в, 5а, 3и; для Ozon — 3в, 5б, 5а, 3и.',
-  },
-  {
-    q: 'Что будет, если кто-то не купит подарок или забудет нажать «Я заказал»?',
-    a: `После заказа нужно обязательно нажать «Я заказал подарок» — без этого система считает, что подарок ещё не куплен, и держит выдачу вашего подарка закрытой. Если до ${AUTO_EXCLUDE_DEADLINE_LABEL} участник так и не отметил заказ, система автоматически исключит его из игры и перенесёт его входящий подарок напрямую тому соседу, которому он должен был дарить.`,
-  },
-  {
-    q: 'Нужно ли нести подарок куда-то лично или подписывать пакет?',
-    a: 'Нет! Ничего никуда заносить и подписывать не нужно. Вы заказываете подарок от 800 до 1000 ₽ на WB или Ozon, а в день, когда сосед пойдёт в ПВЗ, присылаете ему код или скриншот QR прямо через бота или этот сайт.',
-  },
-];
+  return [
+    {
+      num: '01',
+      when: 'Сейчас · до 10 дек',
+      title: 'Запись и подключение бота',
+      short: 'Выберите свой район, заполните анкету за минуту и подключите Telegram или MAX.',
+      detail:
+        'Выберите район (Светлый или Преображенский), укажите имя (или @ник), дом и подъезд, напишите пару идей подарка от 800 до 1000 ₽ и на что возможна аллергия. После сохранения нажмите Start в боте Telegram или MAX — туда придут анкета соседа и код выдачи.',
+      ctaLabel: 'Заполнить анкету',
+      targetMode: 'register' as const,
+      icon: Bell,
+    },
+    {
+      num: '02',
+      when: '11 декабря · 09:00',
+      title: 'Жеребьёвка',
+      short: 'Система случайным образом выберет соседа из вашего района и пришлёт его пожелания в бот.',
+      detail:
+        '11 декабря в 09:00 по Красноярску бот и ваш кабинет на сайте раскроют анкету соседа-получателя: его дом, подъезд, интересы и ограничения. Круги Светлого и Преображенского разыгрываются отдельно, а вы остаётесь инкогнито до самого конца!',
+      ctaLabel: 'Открыть кабинет',
+      targetMode: 'cabinet' as const,
+      icon: CalendarClock,
+    },
+    {
+      num: '03',
+      when: '12–21 декабря',
+      title: 'Заказ WB / Ozon (800–1000 ₽)',
+      short: `${meta.shortName}: WB (${wbSummary}) · Ozon (${ozonSummary}) — доставка по РФ до 27 дек.`,
+      detail: `Выберите подарок от 800 до 1000 ₽ с быстрой доставкой по России до 21 декабря (чтобы заказ точно успел до 27 дек) на удобный ПВЗ района ${meta.shortName}: WB — ${wbSummary}; Ozon — ${ozonSummary}. Маленький совет: лучше оформить туда, где сейчас нет ваших личных покупок — на ПВЗ по одному коду выдают сразу все готовые посылки, и так ваши личные вещи точно останутся только у вас.`,
+      ctaLabel: 'Выбрать ПВЗ в кабинете',
+      targetMode: 'cabinet' as const,
+      icon: ShoppingBag,
+    },
+    {
+      num: '04',
+      when: 'Сразу после заказа',
+      title: 'Нажмите «Я заказал подарок»',
+      short: 'Обязательно подтвердите заказ в боте или на сайте, чтобы остаться в круге.',
+      detail:
+        'Сразу после оформления заказа на WB или Ozon нажмите кнопку «Я заказал подарок» и укажите ПВЗ — иначе система будет считать, что подарок не заказан. Пока заказ не отмечен, получение вашего подарка закрыто, а 24 декабря в 20:00 система автоматически удалит всех, кто не заказал, и перенесёт их входящие подарки напрямую тем, кто остался без дарителя — так никто не останется без подарка.',
+      ctaLabel: 'Отметить заказ',
+      targetMode: 'cabinet' as const,
+      icon: CheckCircle2,
+    },
+    {
+      num: '05',
+      when: 'В выбранный день',
+      title: 'Передача кода и получение',
+      short: 'Сосед выбирает день визита, а утром вы присылаете код или скриншот QR.',
+      detail:
+        'Когда заказ приедет, отметьте «Подарок приехал в ПВЗ». Получатель выберет удобный день визита, а утром этого дня бот напомнит вам прислать свежие цифры кода или скриншот QR — сосед заберёт подарок сам.',
+      ctaLabel: 'Открыть кабинет',
+      targetMode: 'cabinet' as const,
+      icon: Gift,
+    },
+  ];
+}
+
+function buildFaqItems(district: DistrictId) {
+  const meta = getDistrictMeta(district);
+  const wbSummary = getDistrictPvzSummary('wb', district);
+  const ozonSummary = getDistrictPvzSummary('ozon', district);
+
+  return [
+    {
+      q: 'Можно ли написать просто имя, даже если у кого-то такое же?',
+      a: 'Да! Напишите любое имя (например, «Наташа» или «Саша») или @ник. Если два соседа в одном районе запишутся под одинаковым именем, система автоматически добавит к второму адрес дома (например, «Наташа (5а)» или «Наташа (Ломако 16)»), чтобы никого не перепутать.',
+    },
+    {
+      q: 'Смешиваются ли участники из Светлого и Преображенского?',
+      a: 'Нет. У каждого района свой отдельный круг жеребьёвки, свой список домов и свои ПВЗ, но сайт и боты Telegram/MAX общие — просто выберите нужный район при регистрации.',
+    },
+    {
+      q: 'Почему нужно обязательно подключить Telegram или MAX на Шаге 2?',
+      a: 'Весь обмен кодом выдачи WB/Ozon проходит через бота: туда придёт анкета соседа, отметки о заказе и свежий код или скриншот QR в день получения.',
+    },
+    {
+      q: 'Зачем выбирать ПВЗ, где нет моих личных заказов?',
+      a: `Сотрудники WB и Ozon по одному штрих-коду выдают сразу все заказы, которые лежат на вашем аккаунте в этом пункте. Чтобы сосед случайно не забрал ваши личные покупки вместе с подарком, просто выберите любой другой доступный ПВЗ в своём районе (${meta.shortName}: для WB — ${wbSummary}; для Ozon — ${ozonSummary}).`,
+    },
+    {
+      q: 'Что будет, если кто-то не купит подарок или забудет нажать «Я заказал»?',
+      a: `После заказа нужно обязательно нажать «Я заказал подарок» — без этого система считает, что подарок ещё не куплен, и держит выдачу вашего подарка закрытой. Если до ${AUTO_EXCLUDE_DEADLINE_LABEL} участник так и не отметил заказ, система автоматически исключит его из игры и перенесёт его входящий подарок напрямую тому соседу, которому он должен был дарить.`,
+    },
+    {
+      q: 'Нужно ли нести подарок куда-то лично или подписывать пакет?',
+      a: 'Нет! Ничего никуда заносить и подписывать не нужно. Вы заказываете подарок от 800 до 1000 ₽ на WB или Ozon, а в день, когда сосед пойдёт в ПВЗ, присылаете ему код или скриншот QR прямо через бота или этот сайт.',
+    },
+  ];
+}
 
 async function compressQrImageFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -203,6 +222,7 @@ export function PublicResidentSite({
   });
 
   // Registration state
+  const [regDistrict, setRegDistrict] = useState<DistrictId>('svetly');
   const [nick, setNick] = useState('');
   const [building, setBuilding] = useState(1);
   const [entrance, setEntrance] = useState(1);
@@ -252,7 +272,21 @@ export function PublicResidentSite({
     return () => clearInterval(timer);
   }, []);
 
+  const regHouses = getHousesByDistrict(regDistrict);
+  const regDistrictMeta = getDistrictMeta(regDistrict);
+  const regDistrictOpen =
+    stats.districts?.[regDistrict]?.registrationOpen ?? stats.registrationOpen;
   const maxEntrances = getMaxEntrances(building);
+
+  const handleDistrictChange = (nextDistrict: DistrictId) => {
+    setRegDistrict(nextDistrict);
+    const houses = getHousesByDistrict(nextDistrict);
+    if (houses.length > 0) {
+      setBuilding(houses[0].id);
+      setEntrance(1);
+    }
+    setRegError(null);
+  };
 
   const handleBuildingChange = (nextBuilding: number) => {
     setBuilding(nextBuilding);
@@ -375,6 +409,7 @@ export function PublicResidentSite({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          district: regDistrict,
           nick,
           building,
           entrance,
@@ -506,9 +541,18 @@ export function PublicResidentSite({
   const isSendCodeDayReached =
     !rec?.pickupTargetDate || rec.pickupTargetDate <= todayKrasnoyarskIso;
 
+  const activeDistrict: DistrictId = cabinet?.participant.district ?? regDistrict;
+  const overviewSteps = buildOverviewSteps(activeDistrict);
+  const faqItems = buildFaqItems(activeDistrict);
+  const heroPaired = cabinet
+    ? isPaired
+    : Boolean(
+        stats.districts?.svetly?.pairedAt && stats.districts?.preobrazhensky?.pairedAt,
+      );
+
   // Determine currently active step in "Как проходит игра" (only active expanded by default)
   const activeOverviewStepIndex: number = (() => {
-    if (stats.pairedAt || isPaired) {
+    if (cabinet ? isPaired : stats.pairedAt) {
       if (rec) {
         if (
           rec.giftStatus === 'arrived_pvz' ||
@@ -701,8 +745,10 @@ export function PublicResidentSite({
                 transition={{ duration: 0.48, ease: EASE_OUT }}
                 className="lg:col-span-7 flex flex-col justify-center space-y-5"
               >
-                <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#5E554F]">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-[#5E554F]">
                   <span className="font-semibold text-[#D63348]">Микрорайон Светлый</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-[#D63348]">Преображенский</span>
                   <span aria-hidden="true">·</span>
                   <span>Красноярск</span>
                 </div>
@@ -724,7 +770,7 @@ export function PublicResidentSite({
                 </p>
 
                 {/* Live Countdown to Pairing (down to seconds) */}
-                {!stats.pairedAt && countdown.diff > 0 ? (
+                {!heroPaired && countdown.diff > 0 ? (
                   <div className="bg-white/95 border border-stone-200/90 rounded-2xl p-3.5 sm:p-4 max-w-md shadow-[0_12px_30px_-22px_rgba(24,20,18,0.22)]">
                     <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#5E554F] mb-2">
                       <span>До жеребьёвки (11 декабря, 09:00)</span>
@@ -760,12 +806,19 @@ export function PublicResidentSite({
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-[#5E554F]">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-[#5E554F]">
                   <span>
                     <strong className="text-[#181412] tabular-nums">
                       {stats.totalMainParticipants}
                     </strong>{' '}
                     соседей в игре
+                    {stats.districts?.preobrazhensky?.totalMainParticipants > 0 && (
+                      <span className="text-xs text-[#5E554F] tabular-nums">
+                        {' '}
+                        (Светлый: {stats.districts.svetly.totalMainParticipants} · Преобр.:{' '}
+                        {stats.districts.preobrazhensky.totalMainParticipants})
+                      </span>
+                    )}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>Жеребьёвка 11 декабря</span>
@@ -851,7 +904,7 @@ export function PublicResidentSite({
             </div>
 
             <div className="space-y-2.5">
-              {OVERVIEW_STEPS.map((item, idx) => {
+              {overviewSteps.map((item, idx) => {
                 const Icon = item.icon;
                 const isOpen = openOverviewStepIndex === idx;
                 const isCurrentActive = idx === activeOverviewStepIndex;
@@ -992,8 +1045,10 @@ export function PublicResidentSite({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-sm sm:text-base font-extrabold text-[#181412]">
-                        {cabinet.participant.nick} · {getHouseName(cabinet.participant.building)},
-                        подъезд {cabinet.participant.entrance}
+                        {cabinet.participant.nick} ·{' '}
+                        {getDistrictMeta(cabinet.participant.district).shortName} ·{' '}
+                        {getHouseName(cabinet.participant.building)}, подъезд{' '}
+                        {cabinet.participant.entrance}
                       </div>
                       <div className="text-xs text-[#5E554F] tabular-nums">
                         PIN:{' '}
@@ -1253,61 +1308,116 @@ export function PublicResidentSite({
                                       {cabinet.participant.wishes}
                                     </div>
                                   </div>
-                                ) : !stats.registrationOpen ? (
-                                  <div className="py-6 text-sm text-[#5E554F] text-center space-y-3">
-                                    <p>Набор участников на этот Новый год уже закрыт.</p>
-                                    <button
-                                      type="button"
-                                      onClick={() => setActiveMode('cabinet')}
-                                      className="px-4 py-2 text-xs font-bold text-white bg-[#181412] rounded-xl"
-                                    >
-                                      Войти по имени и PIN
-                                    </button>
-                                  </div>
                                 ) : (
-                                  <form onSubmit={handleRegister} className="space-y-4">
-                                    {regError && (
-                                      <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700">
-                                        {regError}
+                                  <div className="space-y-4">
+                                    <div>
+                                      <label className="block text-xs font-semibold text-[#181412] mb-1.5">
+                                        Выберите свой район
+                                      </label>
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                        {DISTRICT_IDS.map((dId) => {
+                                          const meta = getDistrictMeta(dId);
+                                          const isSelected = regDistrict === dId;
+                                          const districtOpen =
+                                            stats.districts?.[dId]?.registrationOpen ??
+                                            stats.registrationOpen;
+                                          return (
+                                            <motion.button
+                                              key={dId}
+                                              type="button"
+                                              whileTap={{ scale: 0.985 }}
+                                              onClick={() => handleDistrictChange(dId)}
+                                              className={`p-3 rounded-xl border text-left transition-colors ${
+                                                isSelected
+                                                  ? 'border-[#D63348] bg-[#D63348]/8 shadow-xs'
+                                                  : 'border-stone-200 bg-[#F8F6F1] hover:border-stone-300'
+                                              }`}
+                                            >
+                                              <div className="flex items-center justify-between gap-2">
+                                                <span
+                                                  className={`text-xs sm:text-sm font-bold ${
+                                                    isSelected
+                                                      ? 'text-[#D63348]'
+                                                      : 'text-[#181412]'
+                                                  }`}
+                                                >
+                                                  {meta.name}
+                                                </span>
+                                                {!districtOpen && (
+                                                  <span className="text-[10px] font-semibold text-[#5E554F]">
+                                                    запись закрыта
+                                                  </span>
+                                                )}
+                                              </div>
+                                              <div className="text-[11px] text-[#5E554F] mt-0.5">
+                                                {dId === 'svetly'
+                                                  ? '7 домов · круг Светлого'
+                                                  : '26 домов (включая Подзолкова 19, 21)'}
+                                              </div>
+                                            </motion.button>
+                                          );
+                                        })}
                                       </div>
-                                    )}
+                                    </div>
 
-                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                                      <div>
-                                        <label className="block text-xs font-semibold text-[#181412] mb-1">
-                                          Как вас подписать?
-                                        </label>
-                                        <input
-                                          type="text"
-                                          required
-                                          value={nick}
-                                          onChange={(e) => setNick(e.target.value)}
-                                          placeholder="Анна И. или @ivan"
-                                          className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#D63348]"
-                                        />
-                                        <p className="text-[11px] text-[#5E554F] mt-1">
-                                          Можно любое имя (тёзки различаются по дому)
+                                    {!regDistrictOpen ? (
+                                      <div className="py-5 text-sm text-[#5E554F] text-center space-y-3 bg-[#F8F6F1] rounded-2xl px-4">
+                                        <p>
+                                          Набор участников в районе «{regDistrictMeta.name}» уже
+                                          закрыт.
                                         </p>
-                                      </div>
-
-                                      <div>
-                                        <label className="block text-xs font-semibold text-[#181412] mb-1">
-                                          Ваш дом
-                                        </label>
-                                        <select
-                                          value={building}
-                                          onChange={(e) =>
-                                            handleBuildingChange(Number(e.target.value))
-                                          }
-                                          className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl"
+                                        <button
+                                          type="button"
+                                          onClick={() => setActiveMode('cabinet')}
+                                          className="px-4 py-2 text-xs font-bold text-white bg-[#181412] rounded-xl"
                                         >
-                                          {YARD_HOUSES.map((h) => (
-                                            <option key={h.id} value={h.id}>
-                                              {h.name}
-                                            </option>
-                                          ))}
-                                        </select>
+                                          Войти по имени и PIN
+                                        </button>
                                       </div>
+                                    ) : (
+                                      <form onSubmit={handleRegister} className="space-y-4">
+                                        {regError && (
+                                          <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700">
+                                            {regError}
+                                          </div>
+                                        )}
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                          <div>
+                                            <label className="block text-xs font-semibold text-[#181412] mb-1">
+                                              Как вас подписать?
+                                            </label>
+                                            <input
+                                              type="text"
+                                              required
+                                              value={nick}
+                                              onChange={(e) => setNick(e.target.value)}
+                                              placeholder="Анна И. или @ivan"
+                                              className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#D63348]"
+                                            />
+                                            <p className="text-[11px] text-[#5E554F] mt-1">
+                                              Можно любое имя (тёзки различаются по дому)
+                                            </p>
+                                          </div>
+
+                                          <div>
+                                            <label className="block text-xs font-semibold text-[#181412] mb-1">
+                                              Ваш дом
+                                            </label>
+                                            <select
+                                              value={building}
+                                              onChange={(e) =>
+                                                handleBuildingChange(Number(e.target.value))
+                                              }
+                                              className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl"
+                                            >
+                                              {regHouses.map((h) => (
+                                                <option key={h.id} value={h.id}>
+                                                  {h.name}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          </div>
 
                                       <div>
                                         <label className="block text-xs font-semibold text-[#181412] mb-1">
@@ -1412,16 +1522,18 @@ export function PublicResidentSite({
                                       </label>
                                     </div>
 
-                                    <motion.button
-                                      type="submit"
-                                      disabled={regBusy}
-                                      whileHover={{ y: -1 }}
-                                      whileTap={{ scale: 0.985 }}
-                                      className="w-full py-3.5 text-sm font-bold text-white bg-[#D63348] hover:bg-[#BD2438] disabled:opacity-50 rounded-2xl transition-colors shadow-[0_12px_28px_-12px_rgba(214,51,72,0.55)]"
-                                    >
-                                      {regBusy ? 'Сохраняем заявку...' : 'Готово — перейти к Шагу 2'}
-                                    </motion.button>
-                                  </form>
+                                        <motion.button
+                                          type="submit"
+                                          disabled={regBusy}
+                                          whileHover={{ y: -1 }}
+                                          whileTap={{ scale: 0.985 }}
+                                          className="w-full py-3.5 text-sm font-bold text-white bg-[#D63348] hover:bg-[#BD2438] disabled:opacity-50 rounded-2xl transition-colors shadow-[0_12px_28px_-12px_rgba(214,51,72,0.55)]"
+                                        >
+                                          {regBusy ? 'Сохраняем заявку...' : 'Готово — перейти к Шагу 2'}
+                                        </motion.button>
+                                      </form>
+                                    )}
+                                  </div>
                                 )}
                               </motion.div>
                             )}
@@ -1811,7 +1923,8 @@ export function PublicResidentSite({
                                         </div>
                                         <p className="mt-0.5">
                                           После 11 декабря вы увидите пожелания соседа и сможете
-                                          выбрать WB (ПВЗ 3в, 5а, 3и) или Ozon (ПВЗ 3в, 5б, 5а, 3и).
+                                          выбрать WB ({getDistrictPvzSummary('wb', activeDistrict)}) или Ozon (
+                                          {getDistrictPvzSummary('ozon', activeDistrict)}).
                                         </p>
                                       </div>
                                     </div>
@@ -1819,8 +1932,8 @@ export function PublicResidentSite({
                                     <>
                                       <div className="p-3 bg-[#F8F6F1] rounded-xl text-xs text-[#5E554F] space-y-0.5">
                                         <div className="font-bold text-[#181412]">
-                                          Для {rec.nick} ({getHouseName(rec.building)}, под.{' '}
-                                          {rec.entrance})
+                                          Для {rec.nick} ({getDistrictMeta(rec.district).shortName} ·{' '}
+                                          {getHouseName(rec.building)}, под. {rec.entrance})
                                         </div>
                                         <div>
                                           <strong>Любит:</strong> {rec.interests}
@@ -1856,9 +1969,10 @@ export function PublicResidentSite({
                                               до 27 декабря, не из-за границы!).
                                             </div>
                                             <div>
-                                              • Выбирайте ПВЗ, где у вас{' '}
-                                              <strong>нет ваших личных заказов</strong> (для WB: 3в,
-                                              5а, 3и; для Ozon: 3в, 5б, 5а, 3и) — на выдаче по
+                                              • Выбирайте ПВЗ района {getDistrictMeta(rec.district).shortName}, где у вас{' '}
+                                              <strong>нет ваших личных заказов</strong> (для WB:{' '}
+                                              {getDistrictPvzSummary('wb', rec.district)}; для Ozon:{' '}
+                                              {getDistrictPvzSummary('ozon', rec.district)}) — на выдаче по
                                               одному коду выдают все готовые посылки, и так вы точно
                                               не передадите свои покупки.
                                             </div>
@@ -1876,7 +1990,10 @@ export function PublicResidentSite({
                                                 type="button"
                                                 onClick={() => {
                                                   setSelectedMp(mp);
-                                                  const allowed = getAllowedPvzAddresses(mp);
+                                                  const allowed = getAllowedPvzAddresses(
+                                                    mp,
+                                                    rec.district,
+                                                  );
                                                   if (!allowed.includes(selectedPvz)) {
                                                     setSelectedPvz('');
                                                   }
@@ -1894,11 +2011,11 @@ export function PublicResidentSite({
 
                                           {!selectedMp ? (
                                             <div className="p-3 rounded-xl bg-[#F8F6F1] border border-stone-200/80 text-xs text-[#5E554F]">
-                                              Сначала выберите Wildberries или Ozon выше, чтобы увидеть доступные для него ПВЗ.
+                                              Сначала выберите Wildberries или Ozon выше, чтобы увидеть доступные ПВЗ района {getDistrictMeta(rec.district).shortName}.
                                             </div>
                                           ) : (
                                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                              {getAllowedPvzAddresses(selectedMp).map((addr) => (
+                                              {getAllowedPvzAddresses(selectedMp, rec.district).map((addr) => (
                                                 <button
                                                   key={addr}
                                                   type="button"
@@ -2564,7 +2681,7 @@ export function PublicResidentSite({
               transition={{ duration: 0.42, ease: EASE_OUT }}
               className="max-w-3xl mx-auto divide-y divide-stone-200/70 bg-white border border-stone-200/80 rounded-3xl overflow-hidden"
             >
-              {FAQ_ITEMS.map((item, idx) => {
+              {faqItems.map((item, idx) => {
                 const isOpen = openFaq === idx;
                 return (
                   <div key={item.q}>
@@ -2609,7 +2726,9 @@ export function PublicResidentSite({
           <div className="max-w-5xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#5E554F]">
             <div className="flex items-center gap-2">
               <HeartHandshake className="w-4 h-4 text-[#D63348]" />
-              <span className="font-bold text-[#181412]">Тайный Санта · микрорайон Светлый</span>
+              <span className="font-bold text-[#181412]">
+                Тайный Санта · Светлый и Преображенский · Красноярск
+              </span>
             </div>
             <button
               type="button"

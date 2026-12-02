@@ -1,23 +1,38 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Eye, Shuffle, X } from 'lucide-react';
 import type { EventSettings, Participant } from '../types';
-import { getHouseName } from '../lib/houses';
+import {
+  DISTRICT_IDS,
+  type DistrictId,
+  getDistrictMeta,
+  getDistrictPvzSummary,
+  getHouseName,
+} from '../lib/houses';
 
 interface PairingViewProps {
   settings: EventSettings;
   participants: Participant[];
-  onRunPairing: () => Promise<void>;
+  onRunPairing: (district: DistrictId) => Promise<void>;
 }
 
 export function PairingView({ settings, participants, onRunPairing }: PairingViewProps) {
+  const [activeDistrict, setActiveDistrict] = useState<DistrictId>('svetly');
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedSantaId, setSelectedSantaId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const districtMeta = getDistrictMeta(activeDistrict);
+  const districtPairedAt = settings.districts?.[activeDistrict]?.pairedAt ?? null;
+
+  const districtParticipants = useMemo(
+    () => participants.filter((p) => p.district === activeDistrict),
+    [participants, activeDistrict],
+  );
+
   const mainParticipants = useMemo(
-    () => participants.filter((p) => !p.isReserveSanta && !p.isExcluded),
-    [participants],
+    () => districtParticipants.filter((p) => !p.isReserveSanta && !p.isExcluded),
+    [districtParticipants],
   );
   const orderedCount = useMemo(
     () => mainParticipants.filter((p) => p.giftStatus !== 'pending').length,
@@ -46,7 +61,7 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
     setError(null);
     setRunning(true);
     try {
-      await onRunPairing();
+      await onRunPairing(activeDistrict);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка жеребьёвки');
     } finally {
@@ -66,16 +81,52 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
 
   return (
     <div className="space-y-6">
+      {/* District Selector */}
+      <div className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-xl p-2">
+        {DISTRICT_IDS.map((d) => {
+          const meta = getDistrictMeta(d);
+          const count = participants.filter(
+            (p) => p.district === d && !p.isReserveSanta && !p.isExcluded,
+          ).length;
+          const isPaired = Boolean(settings.districts?.[d]?.pairedAt);
+          return (
+            <button
+              key={d}
+              type="button"
+              onClick={() => {
+                setActiveDistrict(d);
+                setSelectedSantaId(null);
+                setError(null);
+              }}
+              className={`flex-1 min-w-[200px] flex items-center justify-between gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold transition-colors ${
+                activeDistrict === d
+                  ? 'bg-orange-600 text-white'
+                  : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <span>{meta.name}</span>
+              <span
+                className={`font-mono tabular-nums ${
+                  activeDistrict === d ? 'text-orange-100' : 'text-slate-500'
+                }`}
+              >
+                {count} чел. · {isPaired ? 'пары есть' : 'ждёт'}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Pairing Control Header */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-900">
-            Случайная жеребьёвка по всему двору (/pair)
+            Жеребьёвка: {districtMeta.name} (/pair)
           </h2>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-            Алгоритм перемешивает всех активных участников по 7 домам (без привязки к одному дому),
-            исключает выпадение себе и повторы и сразу рассылает пары тем, кто подключил Telegram или
-            MAX. При пропуске заказа 24 декабря система автоматически перенесёт подарки подопечным.
+            Круг строится строго внутри района «{districtMeta.shortName}» ({districtMeta.subtitle}),
+            не затрагивая другой район. Алгоритм исключает выпадение себе и сразу отправляет анкеты
+            в Telegram и MAX.
           </p>
         </div>
 
@@ -88,9 +139,9 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
           <span>
             {running
               ? 'Распределение...'
-              : settings.pairedAt
-                ? 'Перемешать пары заново'
-                : 'Запустить жеребьёвку (/pair)'}
+              : districtPairedAt
+                ? `Перемешать «${districtMeta.shortName}» заново`
+                : `Запустить для «${districtMeta.shortName}»`}
           </span>
         </button>
       </section>
@@ -240,7 +291,7 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                 <button
                   onClick={() =>
                     copyText(
-                      `Тайный Санта! Вы дарите подарок соседу ${selectedRecipient.nick} (${getHouseName(selectedRecipient.building)}, подъезд ${selectedRecipient.entrance}).\nИнтересы: ${selectedRecipient.interests}\nПожелания: ${selectedRecipient.wishes}\nЗакажите подарок (800–1000 ₽) до 21 декабря (доставка до 27 дек) на WB (ПВЗ 3в, 5а, 3и) или Ozon (ПВЗ 3в, 5б, 5а, 3и) — выбирайте ПВЗ без ваших личных покупок, чтобы сотрудник не выдал всё сразу, и отметьте «Я заказал подарок» в боте или на santa.cuddle.su (без этого ваш подарок не откроется, а 24 дек в 20:00 не заказавшие исключаются с переносом подарков).`,
+                      `Тайный Санта! Вы дарите подарок соседу ${selectedRecipient.nick} (${getHouseName(selectedRecipient.building)}, подъезд ${selectedRecipient.entrance}).\nИнтересы: ${selectedRecipient.interests}\nПожелания: ${selectedRecipient.wishes}\nЗакажите подарок (800–1000 ₽) до 21 декабря (доставка до 27 дек) на WB (${getDistrictPvzSummary('wb', selectedRecipient.district)}) или Ozon (${getDistrictPvzSummary('ozon', selectedRecipient.district)}) — выбирайте ПВЗ без ваших личных покупок, чтобы сотрудник не выдал всё сразу, и отметьте «Я заказал подарок» в боте или на santa.cuddle.su (без этого ваш подарок не откроется, а 24 дек в 20:00 не заказавшие исключаются с переносом подарков).`,
                       'santa-msg',
                     )
                   }
@@ -269,8 +320,8 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                   <strong>Пожелания:</strong> {selectedRecipient.wishes}
                 </p>
                 <p>
-                  <strong>Способ вручения:</strong> заказ до 21 дек на WB (Подзолкова 3в, 5а, 3и)
-                  или Ozon (3в, 5б, 5а, 3и) + отметка «Я заказал» и код выдачи в выбранный день.
+                  <strong>Способ вручения ({getDistrictMeta(selectedRecipient.district).shortName}):</strong> заказ до 21 дек на WB ({getDistrictPvzSummary('wb', selectedRecipient.district)})
+                  или Ozon ({getDistrictPvzSummary('ozon', selectedRecipient.district)}) + отметка «Я заказал» и код выдачи в выбранный день.
                 </p>
               </div>
             </div>

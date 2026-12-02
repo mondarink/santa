@@ -8,7 +8,15 @@ import type {
   Participant,
 } from '../types';
 import { PYTHON_AIOGRAM_BOT_CODE } from '../lib/botCode';
-import { getHouseName, getMaxEntrances, YARD_HOUSES } from '../lib/houses';
+import {
+  DISTRICT_IDS,
+  type DistrictId,
+  getDistrictMeta,
+  getDistrictPvzSummary,
+  getHouseName,
+  getHousesByDistrict,
+  getMaxEntrances,
+} from '../lib/houses';
 
 interface BotAndBroadcastViewProps {
   settings: EventSettings;
@@ -21,11 +29,13 @@ interface BotAndBroadcastViewProps {
   notificationsCount: number;
   onSendBroadcast: (payload: {
     audience: BroadcastAudience;
+    district?: DistrictId | 'all';
     templateTitle: string;
     message: string;
   }) => Promise<void>;
   onRegisterViaSimulator: (payload: {
     nick: string;
+    district: DistrictId;
     building: number;
     entrance: number;
     interests: string;
@@ -69,6 +79,7 @@ export function BotAndBroadcastView({
   onRegisterViaSimulator,
 }: BotAndBroadcastViewProps) {
   const [audience, setAudience] = useState<BroadcastAudience>('main');
+  const [broadcastDistrict, setBroadcastDistrict] = useState<DistrictId | 'all'>('all');
   const [templateTitle, setTemplateTitle] = useState(TEMPLATES[0].title);
   const [message, setMessage] = useState(TEMPLATES[0].text);
   const [sending, setSending] = useState(false);
@@ -78,9 +89,10 @@ export function BotAndBroadcastView({
 
   // Interactive Bot Simulator State
   const [simStep, setSimStep] = useState<
-    'idle' | 'consent' | 'nick' | 'building' | 'entrance' | 'interests' | 'wishes' | 'done'
+    'idle' | 'consent' | 'nick' | 'district' | 'building' | 'entrance' | 'interests' | 'wishes' | 'done'
   >('idle');
   const [simNick, setSimNick] = useState('');
+  const [simDistrict, setSimDistrict] = useState<DistrictId>('svetly');
   const [simBuilding, setSimBuilding] = useState(1);
   const [simEntrance, setSimEntrance] = useState(1);
   const [simInterests, setSimInterests] = useState('');
@@ -101,6 +113,7 @@ export function BotAndBroadcastView({
 
   const audienceCount = useMemo(() => {
     return participants.filter((p) => {
+      if (broadcastDistrict !== 'all' && p.district !== broadcastDistrict) return false;
       if (audience === 'all') return true;
       if (audience === 'main') return !p.isReserveSanta && !p.isExcluded;
       if (audience === 'reserve') return p.isReserveSanta;
@@ -118,7 +131,7 @@ export function BotAndBroadcastView({
       if (audience === 'unlinked') return !p.telegramConnected && !p.maxConnected && !p.isExcluded;
       return false;
     }).length;
-  }, [participants, audience, byId]);
+  }, [participants, audience, broadcastDistrict, byId]);
 
   const telegramConnectedCount = useMemo(
     () => participants.filter((p) => p.telegramConnected).length,
@@ -134,7 +147,12 @@ export function BotAndBroadcastView({
     if (!message.trim()) return;
     setSending(true);
     try {
-      await onSendBroadcast({ audience, templateTitle, message });
+      await onSendBroadcast({
+        audience,
+        district: broadcastDistrict,
+        templateTitle,
+        message,
+      });
     } finally {
       setSending(false);
     }
@@ -158,7 +176,7 @@ export function BotAndBroadcastView({
   const startBotSim = () => {
     pushUser('/start');
     pushBot(
-      'Привет! Это «Тайный Санта» нашего двора (микрорайон Светлый). Бюджет от 800 до 1000 ₽, без квартир, ФИО и телефонов. После раздачи все данные удаляются. Согласны участвовать?',
+      'Привет! Это «Тайный Санта» нашего двора (Светлый и Преображенский). Бюджет от 800 до 1000 ₽, без квартир, ФИО и телефонов. После раздачи все данные удаляются. Согласны участвовать?',
     );
     setSimStep('consent');
   };
@@ -176,8 +194,8 @@ export function BotAndBroadcastView({
     e.preventDefault();
     if (simStep === 'nick' && simNick.trim()) {
       pushUser(simNick.trim());
-      pushBot('Выберите ваш дом на ул. Подзолкова:');
-      setSimStep('building');
+      pushBot('Выберите ваш район:');
+      setSimStep('district');
     } else if (simStep === 'interests' && simInterests.trim()) {
       pushUser(simInterests.trim());
       pushBot('Пожелания к подарку или что не дарить (аллергии)?');
@@ -187,6 +205,7 @@ export function BotAndBroadcastView({
       try {
         await onRegisterViaSimulator({
           nick: simNick.trim(),
+          district: simDistrict,
           building: simBuilding,
           entrance: simEntrance,
           interests: simInterests.trim(),
@@ -196,7 +215,7 @@ export function BotAndBroadcastView({
           consentGiven: true,
         });
         pushBot(
-          'Анкета сохранена в базу! 11 декабря сюда придёт ваш получатель. До 21 декабря закажите подарок на WB (ПВЗ 3в, 5а, 3и) или Ozon (ПВЗ 3в, 5б, 5а, 3и) и нажмите «Я заказал» — после этого откроется и получение вашего подарка.',
+          `Анкета сохранена (${getDistrictMeta(simDistrict).shortName})! 11 декабря сюда придёт ваш получатель. До 21 декабря закажите подарок на WB (${getDistrictPvzSummary('wb', simDistrict)}) или Ozon (${getDistrictPvzSummary('ozon', simDistrict)}) и нажмите «Я заказал».`,
         );
         setSimStep('done');
       } catch (err) {
@@ -270,21 +289,38 @@ export function BotAndBroadcastView({
             </div>
 
             <form onSubmit={handleBroadcastSubmit} className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">
-                  Аудитория получателей ({audienceCount} чел.)
-                </label>
-                <select
-                  value={audience}
-                  onChange={(e) => setAudience(e.target.value as BroadcastAudience)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
-                >
-                  <option value="main">Все активные участники</option>
-                  <option value="not_ordered">Только кто ещё не отметил заказ (Санта)</option>
-                  <option value="all">Все участники в базе</option>
-                  <option value="issues">Только обращения с проблемами</option>
-                  <option value="unlinked">Кто ещё не привязал бота (только счётчик)</option>
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Район</label>
+                  <select
+                    value={broadcastDistrict}
+                    onChange={(e) => setBroadcastDistrict(e.target.value as DistrictId | 'all')}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  >
+                    <option value="all">Оба района (Светлый + Преображенский)</option>
+                    {DISTRICT_IDS.map((d) => (
+                      <option key={d} value={d}>
+                        {getDistrictMeta(d).name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Аудитория ({audienceCount} чел.)
+                  </label>
+                  <select
+                    value={audience}
+                    onChange={(e) => setAudience(e.target.value as BroadcastAudience)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  >
+                    <option value="main">Все активные участники</option>
+                    <option value="not_ordered">Только кто ещё не отметил заказ (Санта)</option>
+                    <option value="all">Все участники в базе</option>
+                    <option value="issues">Только обращения с проблемами</option>
+                    <option value="unlinked">Кто ещё не привязал бота (только счётчик)</option>
+                  </select>
+                </div>
               </div>
 
               <div>
@@ -433,9 +469,30 @@ export function BotAndBroadcastView({
                 </button>
               )}
 
+              {simStep === 'district' && (
+                <div className="grid grid-cols-2 gap-2">
+                  {DISTRICT_IDS.map((d) => (
+                    <button
+                      key={d}
+                      onClick={() => {
+                        setSimDistrict(d);
+                        const houses = getHousesByDistrict(d);
+                        setSimBuilding(houses[0].id);
+                        pushUser(getDistrictMeta(d).shortName);
+                        pushBot('Выберите ваш дом:');
+                        setSimStep('building');
+                      }}
+                      className="py-2 px-3 text-xs font-medium bg-slate-100 hover:bg-orange-100 hover:text-orange-800 rounded-lg"
+                    >
+                      {getDistrictMeta(d).name}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {simStep === 'building' && (
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {YARD_HOUSES.map((h) => (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto">
+                  {getHousesByDistrict(simDistrict).map((h) => (
                     <button
                       key={h.id}
                       onClick={() => {

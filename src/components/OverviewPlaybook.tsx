@@ -13,7 +13,14 @@ import {
 } from 'lucide-react';
 import type { EventSettings, HelperMember, Participant } from '../types';
 import { CHAT_ANNOUNCEMENT_TEXT, CHAT_REMINDER_DEC20_TEXT } from '../lib/botCode';
-import { getHouseName, YARD_HOUSES } from '../lib/houses';
+import {
+  DISTRICT_IDS,
+  type DistrictId,
+  getDistrictMeta,
+  getHouseName,
+  PREOBRAZ_HOUSES,
+  YARD_HOUSES,
+} from '../lib/houses';
 import giftPackageImg from '../assets/images/gift_mandarin_package_1795869015081.jpg';
 
 interface OverviewPlaybookProps {
@@ -152,32 +159,53 @@ export function OverviewPlaybook({
     });
   };
 
+  const svetlyCount = mainParticipants.filter((p) => p.district === 'svetly').length;
+  const preobrazCount = mainParticipants.filter((p) => p.district === 'preobrazhensky').length;
   const orderedCount = mainParticipants.filter((p) => p.giftStatus !== 'pending').length;
+  const anyPaired = DISTRICT_IDS.some((d) => Boolean(settings.districts?.[d]?.pairedAt));
+
+  const toggleDistrictRegistration = async (d: DistrictId) => {
+    const cur = settings.districts?.[d] ?? {
+      registrationOpen: true,
+      pairedAt: null,
+      pvzAnnouncedAt: null,
+      autoExcludedAt: null,
+    };
+    await onUpdateSettings({
+      districts: {
+        ...settings.districts,
+        [d]: {
+          ...cur,
+          registrationOpen: !cur.registrationOpen,
+        },
+      },
+    });
+  };
 
   const timeline = [
     {
       dates: 'Сейчас — 10 дек',
       title: 'Анкета + привязка ТГ/MAX',
-      detail: 'Запись на santa.cuddle.su и обязательная привязка Telegram или MAX.',
-      active: !settings.pairedAt,
+      detail: 'Запись по своему району на santa.cuddle.su и обязательная привязка Telegram или MAX.',
+      active: !anyPaired,
     },
     {
       dates: '11 дек',
       title: 'Жеребьёвка',
-      detail: 'Случайный обмен по всем 7 домам ул. Подзолкова. Анкета соседа приходит в ТГ/MAX.',
-      active: Boolean(settings.pairedAt) && orderedCount === 0,
+      detail: 'Отдельные круги для Светлого и Преображенского. Анкета соседа приходит в ТГ/MAX.',
+      active: anyPaired && orderedCount === 0,
     },
     {
       dates: '12–24 дек',
       title: 'Заказ + авто-защита',
-      detail: 'Цель до 21 дек: WB (3в, 5а, 3и) или Ozon (3в, 5б, 5а, 3и). 24 дек (20:00) не заказавшие автоматически исключаются, а их подарки переносятся подопечным.',
-      active: Boolean(settings.pairedAt) && orderedCount < mainParticipants.length,
+      detail: 'Цель до 21 дек на ПВЗ своего района без личных покупок. 24 дек (20:00) не заказавшие исключаются с переносом подарков.',
+      active: anyPaired && orderedCount < mainParticipants.length,
     },
     {
       dates: 'До 27 дек',
       title: 'Передача кода в боте',
       detail: 'Получатель выбирает день, утром этого дня Санта шлёт код/QR через бота или сайт.',
-      active: Boolean(settings.pairedAt) && orderedCount > 0,
+      active: anyPaired && orderedCount > 0,
     },
     {
       dates: '28+ дек',
@@ -196,12 +224,12 @@ export function OverviewPlaybook({
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="text-xs font-medium text-slate-500">Участников в базе</div>
-          <div className="mt-2 flex items-baseline justify-between">
+          <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-bold text-slate-900 tabular-nums">
               {mainParticipants.length}
             </span>
-            <span className="text-xs text-slate-500 tabular-nums">
-              7 домов Подзолкова
+            <span className="text-xs text-slate-500 tabular-nums text-right">
+              Светлый: {svetlyCount} · Преобр.: {preobrazCount}
             </span>
           </div>
         </div>
@@ -220,10 +248,10 @@ export function OverviewPlaybook({
           <div className="text-xs font-medium text-slate-500">Заказы на WB / Ozon</div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="text-2xl font-bold text-slate-900 tabular-nums">
-              {settings.pairedAt ? `${orderedCount} / ${mainParticipants.length}` : 'До 11 дек'}
+              {anyPaired ? `${orderedCount} / ${mainParticipants.length}` : 'До 11 дек'}
             </span>
             <span className="text-xs text-slate-500">
-              {settings.pairedAt ? 'оформили подарки' : 'ждём жеребьёвку'}
+              {anyPaired ? 'оформили подарки' : 'ждём жеребьёвку'}
             </span>
           </div>
         </div>
@@ -260,16 +288,23 @@ export function OverviewPlaybook({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  onClick={() => onUpdateSettings({ registrationOpen: !settings.registrationOpen })}
-                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                    settings.registrationOpen
-                      ? 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100'
-                      : 'text-slate-700 bg-slate-100 hover:bg-slate-200'
-                  }`}
-                >
-                  {settings.registrationOpen ? 'Запись открыта · Закрыть' : 'Запись закрыта · Открыть'}
-                </button>
+                {DISTRICT_IDS.map((d) => {
+                  const isOpen = settings.districts?.[d]?.registrationOpen ?? true;
+                  const shortName = getDistrictMeta(d).shortName;
+                  return (
+                    <button
+                      key={d}
+                      onClick={() => toggleDistrictRegistration(d)}
+                      className={`px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                        isOpen
+                          ? 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100'
+                          : 'text-slate-700 bg-slate-100 hover:bg-slate-200'
+                      }`}
+                    >
+                      {shortName}: {isOpen ? 'открыта' : 'закрыта'}
+                    </button>
+                  );
+                })}
                 <button
                   onClick={() => onNavigate('pairing')}
                   className="px-4 py-2 text-xs font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 rounded-lg transition-colors whitespace-nowrap"
@@ -324,18 +359,18 @@ export function OverviewPlaybook({
               <div className="md:col-span-7 p-6 space-y-4">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
-                    Как устроен обмен через WB / Ozon и ботов
+                    Как устроен обмен в двух районах через WB / Ozon
                   </h2>
                   <p className="text-sm text-slate-600 mt-1">
-                    7 домов (Подзолкова 3а, 3б, 3в, 5, 5а, 5б, 5в), без привязки к одному дому —
-                    полный случайный круг по двору.
+                    Микрорайон Светлый (7 домов) и Преображенский (26 домов, включая Подзолкова 19 и 21).
+                    У каждого района — свой независимый круг и свой список ближайших ПВЗ.
                   </p>
                 </div>
 
                 <div className="space-y-3 text-sm text-slate-700">
                   <div>
                     <span className="font-semibold text-slate-900">1. Заказ и авто-перенос (до 21 / 24 декабря): </span>
-                    Санта заказывает подарок на WB (ПВЗ Подзолкова 3в, 5а, 3и) или Ozon (Подзолкова 3в, 5б, 5а, 3и), где у него нет своих покупок, и жмёт «Я заказал подарок». Пока кнопка не нажата — выдача его подарка закрыта, а 24 декабря (20:00) система сама исключит молчунов, отменит заказы для них и перенесёт уже купленные подарки их подопечным.
+                    Санта заказывает подарок на ПВЗ своего района (где нет его личных покупок) и жмёт «Я заказал подарок». Пока кнопка не нажата — выдача его подарка закрыта, а 24 декабря (20:00) система сама исключит молчунов и перенесёт уже купленные подарки их подопечным внутри того же района.
                   </div>
                   <div>
                     <span className="font-semibold text-slate-900">2. Выбор дня и утренний код: </span>
@@ -626,11 +661,20 @@ export function OverviewPlaybook({
                   onChange={(e) => setNewHelperBuilding(Number(e.target.value))}
                   className="px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
                 >
-                  {YARD_HOUSES.map((h) => (
-                    <option key={h.id} value={h.id}>
-                      {h.shortName}
-                    </option>
-                  ))}
+                  <optgroup label="Светлый">
+                    {YARD_HOUSES.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.shortName}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Преображенский">
+                    {PREOBRAZ_HOUSES.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.name}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
               </div>
               <div className="flex gap-2">

@@ -1,13 +1,20 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
 import type { MessengerChannel } from '../types';
-import { getMaxEntrances, YARD_HOUSES } from '../lib/houses';
+import {
+  DISTRICT_IDS,
+  type DistrictId,
+  getDistrictMeta,
+  getHousesByDistrict,
+  getMaxEntrances,
+} from '../lib/houses';
 
 interface NewParticipantModalProps {
   open: boolean;
   onClose: () => void;
   onSubmit: (payload: {
     nick: string;
+    district: DistrictId;
     building: number;
     entrance: number;
     interests: string;
@@ -20,6 +27,7 @@ interface NewParticipantModalProps {
 
 export function NewParticipantModal({ open, onClose, onSubmit }: NewParticipantModalProps) {
   const [nick, setNick] = useState('');
+  const [district, setDistrict] = useState<DistrictId>('svetly');
   const [building, setBuilding] = useState(1);
   const [entrance, setEntrance] = useState(1);
   const [interests, setInterests] = useState('');
@@ -31,7 +39,15 @@ export function NewParticipantModal({ open, onClose, onSubmit }: NewParticipantM
 
   if (!open) return null;
 
+  const districtHouses = getHousesByDistrict(district);
   const maxEntrances = getMaxEntrances(building);
+
+  const handleDistrictChange = (nextDistrict: DistrictId) => {
+    setDistrict(nextDistrict);
+    const firstHouse = getHousesByDistrict(nextDistrict)[0];
+    setBuilding(firstHouse.id);
+    setEntrance(1);
+  };
 
   const handleBuildingChange = (nextBuilding: number) => {
     setBuilding(nextBuilding);
@@ -48,6 +64,7 @@ export function NewParticipantModal({ open, onClose, onSubmit }: NewParticipantM
     try {
       await onSubmit({
         nick,
+        district,
         building,
         entrance,
         interests,
@@ -73,7 +90,7 @@ export function NewParticipantModal({ open, onClose, onSubmit }: NewParticipantM
         <div className="flex items-center justify-between mb-4">
           <div>
             <h3 className="text-base font-bold text-slate-900">Новая анкета участника</h3>
-            <p className="text-xs text-slate-500">Только ник, дом, подъезд, мессенджер и пожелания</p>
+            <p className="text-xs text-slate-500">Только район, ник, дом, подъезд, мессенджер и пожелания</p>
           </div>
           <button
             onClick={onClose}
@@ -91,6 +108,29 @@ export function NewParticipantModal({ open, onClose, onSubmit }: NewParticipantM
         )}
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Район</label>
+            <div className="grid grid-cols-2 gap-2">
+              {DISTRICT_IDS.map((d) => {
+                const meta = getDistrictMeta(d);
+                return (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => handleDistrictChange(d)}
+                    className={`py-2 px-3 text-xs font-semibold rounded-lg border transition-colors ${
+                      district === d
+                        ? 'border-orange-500 bg-orange-50 text-orange-800'
+                        : 'border-slate-300 bg-white text-slate-600'
+                    }`}
+                  >
+                    {meta.shortName}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Имя или @ник</label>
@@ -110,7 +150,7 @@ export function NewParticipantModal({ open, onClose, onSubmit }: NewParticipantM
                 onChange={(e) => handleBuildingChange(Number(e.target.value))}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
-                {YARD_HOUSES.map((h) => (
+                {districtHouses.map((h) => (
                   <option key={h.id} value={h.id}>
                     {h.name}
                   </option>

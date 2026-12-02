@@ -1,3 +1,5 @@
+import type { DistrictId } from './lib/houses';
+
 export type GiftStatus =
   | 'pending'
   | 'ordered'
@@ -14,7 +16,8 @@ export type MessengerChannel = 'telegram' | 'max';
 export interface Participant {
   id: string;
   nick: string;
-  building: number; // 1..7 (YARD_HOUSES)
+  district: DistrictId;
+  building: number; // 1..7 (Svetly) or 101..126 (Preobrazhensky)
   entrance: number; // 1..entrances
   interests: string;
   wishes: string;
@@ -57,6 +60,13 @@ export interface ChecklistItem {
   done: boolean;
 }
 
+export interface DistrictEventState {
+  registrationOpen: boolean;
+  pairedAt: string | null;
+  pvzAnnouncedAt: string | null;
+  autoExcludedAt: string | null;
+}
+
 export interface EventSettings {
   eventName: string;
   chatSize: number;
@@ -70,6 +80,7 @@ export interface EventSettings {
   autoExcludeEnabled: boolean;
   autoExcludeDeadlineIso: string;
   autoExcludedAt: string | null;
+  districts: Record<DistrictId, DistrictEventState>;
   helpers: HelperMember[];
   checklist: ChecklistItem[];
 }
@@ -93,6 +104,18 @@ export interface BroadcastLog {
   sentAt: string;
 }
 
+export interface DistrictPublicSummary {
+  id: DistrictId;
+  name: string;
+  shortName: string;
+  subtitle: string;
+  buildingsCount: number;
+  registrationOpen: boolean;
+  pairedAt: string | null;
+  pvzAnnouncedAt: string | null;
+  totalMainParticipants: number;
+}
+
 export interface PublicStatsResponse {
   eventName: string;
   chatSize: number;
@@ -105,6 +128,7 @@ export interface PublicStatsResponse {
   pvzAnnouncedAt: string | null;
   totalMainParticipants: number;
   totalReserveSantas: number;
+  districts: Record<DistrictId, DistrictPublicSummary>;
   telegramBotUsername: string | null;
   telegramBotEnabled: boolean;
   maxBotUsername: string | null;
@@ -123,6 +147,7 @@ export interface NeighborLookupResponse {
   participant: {
     id: string;
     nick: string;
+    district: DistrictId;
     building: number;
     entrance: number;
     interests: string;
@@ -146,6 +171,7 @@ export interface NeighborLookupResponse {
   recipient: {
     id: string;
     nick: string;
+    district: DistrictId;
     building: number;
     entrance: number;
     interests: string;

@@ -21,6 +21,7 @@ import type {
   MessengerChannel,
   PublicStatsResponse,
 } from './types';
+import type { DistrictId } from './lib/houses';
 import { PublicResidentSite } from './components/PublicResidentSite';
 import { OverviewPlaybook } from './components/OverviewPlaybook';
 import { ParticipantsView } from './components/ParticipantsView';
@@ -179,6 +180,7 @@ export default function App() {
 
   const handleAdminRegister = async (payload: {
     nick: string;
+    district?: DistrictId;
     building: number;
     entrance: number;
     interests: string;
@@ -209,10 +211,11 @@ export default function App() {
     }
   };
 
-  const handleRunPairing = async () => {
+  const handleRunPairing = async (district: DistrictId) => {
     const res = await fetch('/api/admin/pair', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${adminToken}` },
+      headers: adminHeaders,
+      body: JSON.stringify({ district }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Ошибка жеребьёвки.');
@@ -220,11 +223,11 @@ export default function App() {
     await fetchPublicStats();
   };
 
-  const handleAnnouncePvz = async (note?: string) => {
+  const handleAnnouncePvz = async (district: DistrictId, note?: string) => {
     const res = await fetch('/api/admin/announce-pvz', {
       method: 'POST',
       headers: adminHeaders,
-      body: JSON.stringify({ note }),
+      body: JSON.stringify({ district, note }),
     });
     if (res.ok) {
       setAdminState((await res.json()) as AdminStateResponse);
@@ -263,14 +266,15 @@ export default function App() {
     }
   };
 
-  const handleRunAutoExclude = async (): Promise<{
+  const handleRunAutoExclude = async (district?: DistrictId): Promise<{
     excludedCount: number;
     transferredCount: number;
     reassignedCount: number;
   }> => {
     const res = await fetch('/api/admin/auto-exclude', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${adminToken}` },
+      headers: adminHeaders,
+      body: JSON.stringify({ district }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -297,6 +301,7 @@ export default function App() {
 
   const handleSendBroadcast = async (payload: {
     audience: BroadcastAudience;
+    district?: DistrictId | 'all';
     templateTitle: string;
     message: string;
   }) => {
@@ -321,11 +326,14 @@ export default function App() {
     }
   };
 
-  const handleWipeAll = async (keepRegistrationOpen = false) => {
+  const handleWipeAll = async (
+    keepRegistrationOpen = false,
+    district: DistrictId | 'all' = 'all',
+  ) => {
     const res = await fetch('/api/admin/wipe', {
       method: 'POST',
       headers: adminHeaders,
-      body: JSON.stringify({ keepRegistrationOpen }),
+      body: JSON.stringify({ keepRegistrationOpen, district }),
     });
     if (res.ok) {
       setAdminState((await res.json()) as AdminStateResponse);

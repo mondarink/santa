@@ -27,13 +27,17 @@ import {
 } from './db.ts';
 import {
   AUTO_EXCLUDE_DEADLINE_LABEL,
+  type DistrictId,
   getAllowedPvzAddresses,
+  getDistrictMeta,
+  getDistrictPvzSummary,
   getHouseName,
   getKrasnoyarskHour,
   getKrasnoyarskTodayIso,
   getPickupDayOptions,
   getShortPvzLabel,
   isAllowedPvzForMarketplace,
+  normalizeDistrictId,
   ORDER_DEADLINE_LABEL,
 } from '../src/lib/houses.ts';
 import type { MarketplaceType } from '../src/types.ts';
@@ -315,29 +319,36 @@ function parseImageDataUrl(dataUrl: string): { mime: string; ext: string; buffer
   }
 }
 
-function buildPvzKeyboard(mp: MarketplaceType): ButtonRows {
-  const allowedPvzs = getAllowedPvzAddresses(mp);
-  if (allowedPvzs.length === 3) {
-    return [
-      allowedPvzs.map((addr, i) => ({
-        text: `📍 ${getShortPvzLabel(addr)}`,
+function buildPvzKeyboard(mp: MarketplaceType, district: DistrictId): ButtonRows {
+  const allowedPvzs = getAllowedPvzAddresses(mp, district);
+  const rows: ButtonRows = [];
+  const labels = allowedPvzs.map((addr) => getShortPvzLabel(addr, district));
+  const useSingleColumn = district !== 'svetly' || labels.some((l) => l.length > 8);
+
+  if (useSingleColumn) {
+    for (let i = 0; i < allowedPvzs.length; i += 1) {
+      rows.push([{ text: `📍 ${labels[i]}`, action: `santa_pvz:${mp}:${i}` }]);
+    }
+  } else if (allowedPvzs.length === 3) {
+    rows.push(
+      labels.map((label, i) => ({
+        text: `📍 ${label}`,
         action: `santa_pvz:${mp}:${i}`,
       })),
-    ];
-  }
-  const rows: ButtonRows = [];
-  for (let i = 0; i < allowedPvzs.length; i += 2) {
-    const row = [
-      { text: `📍 ${getShortPvzLabel(allowedPvzs[i])}`, action: `santa_pvz:${mp}:${i}` },
-    ];
-    if (allowedPvzs[i + 1]) {
-      row.push({
-        text: `📍 ${getShortPvzLabel(allowedPvzs[i + 1])}`,
-        action: `santa_pvz:${mp}:${i + 1}`,
-      });
+    );
+  } else {
+    for (let i = 0; i < allowedPvzs.length; i += 2) {
+      const row = [{ text: `📍 ${labels[i]}`, action: `santa_pvz:${mp}:${i}` }];
+      if (allowedPvzs[i + 1]) {
+        row.push({
+          text: `📍 ${labels[i + 1]}`,
+          action: `santa_pvz:${mp}:${i + 1}`,
+        });
+      }
+      rows.push(row);
     }
-    rows.push(row);
   }
+  rows.push([{ text: '↩️ Назад', action: 'santa_target' }]);
   return rows;
 }
 
@@ -784,18 +795,18 @@ export async function processSantaOrdered(params: {
         'Вы исключены из игры организатором, так как подарок не был заказан вовремя. Напишите @mondarink.',
     };
   }
-  if (!isAllowedPvzForMarketplace(params.marketplace, params.pvzAddress)) {
-    return {
-      ok: false,
-      error:
-        params.marketplace === 'wb'
-          ? 'Для Wildberries доступны только ПВЗ: Подзолкова 3в, 5а или 3и.'
-          : 'Для Ozon доступны ПВЗ: Подзолкова 3в, 5б, 5а или 3и.',
-    };
-  }
 
   const rec = await getRecipientForSanta(santa);
   if (!rec) return { ok: false, error: 'Получатель пока не назначен (ждём жеребьёвку 11 декабря).' };
+
+  const district = normalizeDistrictId(rec.district, Number(rec.building));
+  if (!isAllowedPvzForMarketplace(params.marketplace, params.pvzAddress, district)) {
+    const allowedSummary = getDistrictPvzSummary(params.marketplace, district);
+    return {
+      ok: false,
+      error: `Для ${formatMarketplaceLabel(params.marketplace)} (${getDistrictMeta(district).shortName}) доступны ПВЗ: ${allowedSummary}.`,
+    };
+  }
 
   await markGiftOrdered({
     recipientId: rec.id,
@@ -840,8 +851,10 @@ export async function processSantaArrivedPvz(params: {
   });
 
   const freshRec = (await getParticipantRowById(rec.id)) ?? rec;
+  const recDistrict = normalizeDistrictId(freshRec.district, Number(freshRec.building));
   const mpLabel = formatMarketplaceLabel(freshRec.order_marketplace);
   const pvz = freshRec.order_pvz_address || 'пункт выдачи по адресу из заказа';
+  const shortPvz = getShortPvzLabel(pvz, recDistrict);
   const dayOptions = getPickupDayOptions();
 
   const blocker = await getOutgoingMutualBlocker(freshRec);
@@ -850,13 +863,13 @@ export async function processSantaArrivedPvz(params: {
     participantId: rec.id,
     title: '📦 Ваш подарок приехал в ПВЗ!',
     body: blocker.blocked
-      ? `Подарок уже ждёт вас в ПВЗ ${mpLabel} (${getShortPvzLabel(pvz)}).\n\n` +
+      ? `Подарок уже ждёт вас в ПВЗ ${mpLabel} (${shortPvz}).\n\n` +
         `━━━━━━━━━━━━━━\n` +
         `🔒 ВЫДАЧА ВРЕМЕННО ЗАКРЫТА\n` +
         `Вы ещё не заказали подарок соседу ${blocker.recipientNick || ''} (или не нажали «Я заказал»).\n` +
         `Оформите заказ до ${ORDER_DEADLINE_LABEL} и отметьте его в «🎁 Кому я дарю» — сразу после этого откроется выбор дня.\n` +
         `━━━━━━━━━━━━━━`
-      : `Пункт выдачи: ${mpLabel} · ${getShortPvzLabel(pvz)}\n\n` +
+      : `Пункт выдачи: ${mpLabel} · ${shortPvz}\n\n` +
         `Выберите день, когда пойдёте забирать подарок — утром этого дня пришлём свежий код выдачи:`,
     buttons: blocker.blocked
       ? [[{ text: '🛒 Отметить заказ соседу', action: 'santa_target' }]]
@@ -985,6 +998,7 @@ export async function processSantaSendCode(params: {
     qrImage: cleanQr,
   });
 
+  const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
   const mpLabel = formatMarketplaceLabel(rec.order_marketplace);
   const pvz = rec.order_pvz_address || 'ПВЗ по заказу';
 
@@ -992,7 +1006,7 @@ export async function processSantaSendCode(params: {
     participantId: rec.id,
     title: '🔑 Код выдачи вашего подарка!',
     body:
-      `• ПВЗ: ${mpLabel} · ${getShortPvzLabel(pvz)}\n` +
+      `• ПВЗ: ${mpLabel} · ${getShortPvzLabel(pvz, recDistrict)}\n` +
       (cleanCode ? `• Код выдачи: ${cleanCode}\n` : '') +
       `\nПокажите код или QR-код сотруднику ПВЗ и заберите подарок.\n` +
       `После получения нажмите кнопку «✅ Я забрал подарок!» ниже:`,
@@ -1158,13 +1172,17 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
     };
   }
 
+  const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
+  const districtShort = getDistrictMeta(recDistrict).shortName;
   const baseCard =
-    `🎁 Ваш получатель: ${rec.nick} (${getHouseName(Number(rec.building))}, подъезд ${rec.entrance})\n` +
+    `🎁 Ваш получатель (${districtShort}): ${rec.nick} (${getHouseName(Number(rec.building))}, подъезд ${rec.entrance})\n` +
     `• Интересы: ${rec.interests}\n` +
     `• Пожелания: ${rec.wishes}\n\n`;
 
   const mpLabel = formatMarketplaceLabel(rec.order_marketplace);
-  const pvz = rec.order_pvz_address ? getShortPvzLabel(rec.order_pvz_address) : '—';
+  const pvz = rec.order_pvz_address ? getShortPvzLabel(rec.order_pvz_address, recDistrict) : '—';
+  const wbSummary = getDistrictPvzSummary('wb', recDistrict);
+  const ozonSummary = getDistrictPvzSummary('ozon', recDistrict);
 
   if (rec.gift_status === 'pending' || rec.gift_status === 'issue') {
     return {
@@ -1172,9 +1190,9 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         baseCard +
         `Что нужно сделать до ${ORDER_DEADLINE_LABEL}:\n` +
         `1. Выберите подарок (800–1000 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров).\n` +
-        `2. Оформите на один из ПВЗ:\n` +
-        `   • Wildberries: 3в, 5а, 3и\n` +
-        `   • Ozon: 3в, 5б, 5а, 3и\n\n` +
+        `2. Оформите на один из ПВЗ (${districtShort}):\n` +
+        `   • Wildberries: ${wbSummary}\n` +
+        `   • Ozon: ${ozonSummary}\n\n` +
         `━━━━━━━━━━━━━━\n` +
         `⚠️ ВАЖНО ПРО ПВЗ И ПОДТВЕРЖДЕНИЕ\n` +
         `• Выбирайте ПВЗ, где нет ваших личных заказов — иначе сотрудник выдаст всё сразу по одному коду, и получатель может забрать ваши покупки.\n` +
@@ -1272,10 +1290,12 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
   }
 
   const settings = await getSettings();
-  if (!settings.pairedAt) {
+  const myDistrict = normalizeDistrictId(me.district, Number(me.building));
+  const districtPairedAt = settings.districts?.[myDistrict]?.pairedAt ?? settings.pairedAt;
+  if (!districtPairedAt) {
     return {
       text:
-        `🎲 Жеребьёвка пройдёт 11 декабря — после неё здесь появится статус вашего подарка.\n\n` +
+        `🎲 Жеребьёвка (${getDistrictMeta(myDistrict).shortName}) пройдёт 11 декабря — после неё здесь появится статус вашего подарка.\n\n` +
         `Ваш PIN для входа на сайт santa.cuddle.su: ${me.pin_code}`,
       buttons: MAIN_MENU_BUTTONS,
     };
@@ -1305,7 +1325,7 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
   }
 
   const mpLabel = formatMarketplaceLabel(me.order_marketplace);
-  const pvz = me.order_pvz_address ? getShortPvzLabel(me.order_pvz_address) : 'ПВЗ';
+  const pvz = me.order_pvz_address ? getShortPvzLabel(me.order_pvz_address, myDistrict) : 'ПВЗ';
 
   if (me.gift_status === 'pending') {
     return {
@@ -1440,11 +1460,12 @@ async function handleBotAction(
       return;
     }
     const mp: MarketplaceType = action === 'santa_mp:ozon' ? 'ozon' : 'wb';
+    const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
     const mpLabel = formatMarketplaceLabel(mp);
-    const pvzRows = buildPvzKeyboard(mp);
+    const pvzRows = buildPvzKeyboard(mp, recDistrict);
 
     await send(
-      `📍 Выберите дом с ПВЗ ${mpLabel}, куда заказали подарок:\n\n` +
+      `📍 Выберите дом с ПВЗ ${mpLabel} (${getDistrictMeta(recDistrict).shortName}), куда заказали подарок:\n\n` +
         `━━━━━━━━━━━━━━\n` +
         `⚠️ На выбранном ПВЗ не должно быть ваших личных заказов — иначе сотрудник отдаст все посылки по одному коду сразу.\n` +
         `━━━━━━━━━━━━━━`,
@@ -1465,7 +1486,8 @@ async function handleBotAction(
     }
     const [, mpRaw, idxRaw] = action.split(':');
     const mp: MarketplaceType = mpRaw === 'ozon' ? 'ozon' : 'wb';
-    const allowedPvzs = getAllowedPvzAddresses(mp);
+    const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
+    const allowedPvzs = getAllowedPvzAddresses(mp, recDistrict);
     const pvz = allowedPvzs[Number(idxRaw)];
     if (!pvz) {
       await send('Некорректный адрес ПВЗ. Нажмите «🎁 Кому я дарю» и выберите ПВЗ заново.', MAIN_MENU_BUTTONS);
@@ -1478,7 +1500,7 @@ async function handleBotAction(
     }
     await send(
       `✅ Отлично! Заказ отмечен:\n` +
-        `• ПВЗ: ${formatMarketplaceLabel(mp)} · ${getShortPvzLabel(pvz)}\n\n` +
+        `• ПВЗ: ${formatMarketplaceLabel(mp)} · ${getShortPvzLabel(pvz, recDistrict)}\n\n` +
         `Мы сообщили получателю, что подарок в пути. Когда заказ прибудет в ПВЗ, нажмите кнопку ниже:`,
       [
         [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
@@ -1778,12 +1800,14 @@ export function startTelegramPolling(): void {
             ) {
               const all = await getAllParticipants();
               const main = all.filter((p) => !p.isReserveSanta && !p.isExcluded);
+              const svetlyCount = main.filter((p) => p.district === 'svetly').length;
+              const preobrazCount = main.filter((p) => p.district === 'preobrazhensky').length;
               const ordered = main.filter((p) => p.giftStatus !== 'pending').length;
               const picked = main.filter((p) => p.giftStatus === 'picked_up').length;
               const excludedCount = all.filter((p) => p.isExcluded).length;
               await sendTelegramText(
                 chatId,
-                `📊 Статистика Тайного Санты:\n• Активных: ${main.length} (исключено: ${excludedCount})\n• Оформлены заказы: ${ordered}\n• Получены: ${picked}`,
+                `📊 Статистика Тайного Санты:\n• Активных: ${main.length} (Светлый: ${svetlyCount}, Преображенский: ${preobrazCount})\n• Исключено: ${excludedCount}\n• Оформлены заказы: ${ordered}\n• Получены: ${picked}`,
               );
               continue;
             }
@@ -1839,12 +1863,17 @@ export function startTelegramPolling(): void {
               const row = await linkTelegramByToken(token, chatId);
 
               if (row) {
+                const dMeta = getDistrictMeta(row.district);
+                const wbList = getDistrictPvzSummary('wb', row.district);
+                const ozonList = getDistrictPvzSummary('ozon', row.district);
                 await sendTelegramText(
                   chatId,
-                  `✅ Готово! Telegram подключён для ${row.nick}\n` +
+                  `✅ Готово! Telegram подключён для ${row.nick} (${dMeta.shortName})\n` +
                     `• Ваш PIN для сайта: ${row.pin_code}\n\n` +
                     `11 декабря сюда придёт карточка вашего получателя.\n` +
-                    `Заказываем подарок (800–1000 ₽) до ${ORDER_DEADLINE_LABEL} на WB (3в, 5а, 3и) или Ozon (3в, 5б, 5а, 3и) туда, где нет ваших личных покупок.\n\n` +
+                    `Заказываем подарок (800–1000 ₽) до ${ORDER_DEADLINE_LABEL} туда, где нет ваших личных покупок:\n` +
+                    `• WB: ${wbList}\n` +
+                    `• Ozon: ${ozonList}\n\n` +
                     `━━━━━━━━━━━━━━\n` +
                     `⚠️ После заказа обязательно нажмите «Я заказал»! Без этой отметки выдача вашего подарка закрыта, а ${AUTO_EXCLUDE_DEADLINE_LABEL} система удалит не заказавших и перенесёт их подарки.\n` +
                     `━━━━━━━━━━━━━━`,
@@ -1879,7 +1908,7 @@ export function startTelegramPolling(): void {
               }
               await sendTelegramText(
                 chatId,
-                'Привет! Это бот «Тайного Санты» микрорайона Светлого.\n\nЗаполните анкету за 1 минуту на сайте santa.cuddle.su и нажмите «Подключить Telegram» — сюда придёт всё по игре!',
+                'Привет! Это бот «Тайного Санты» (мкр. Светлый и Преображенский).\n\nЗаполните анкету за 1 минуту на сайте santa.cuddle.su и нажмите «Подключить Telegram» — сюда придёт всё по игре!',
               );
             }
           } catch (updErr) {
@@ -2003,12 +2032,17 @@ export function startMaxPolling(): void {
               if (payload) {
                 const row = await linkMaxByToken(payload, rawChatId);
                 if (row) {
+                  const dMeta = getDistrictMeta(row.district);
+                  const wbList = getDistrictPvzSummary('wb', row.district);
+                  const ozonList = getDistrictPvzSummary('ozon', row.district);
                   await sendMaxText(
                     rawChatId,
-                    `✅ Готово! MAX подключён для ${row.nick}\n` +
+                    `✅ Готово! MAX подключён для ${row.nick} (${dMeta.shortName})\n` +
                       `• Ваш PIN для сайта: ${row.pin_code}\n\n` +
                       `11 декабря сюда придёт карточка вашего получателя.\n` +
-                      `Заказываем подарок (800–1000 ₽) до ${ORDER_DEADLINE_LABEL} на WB (3в, 5а, 3и) или Ozon (3в, 5б, 5а, 3и) туда, где нет ваших личных покупок.\n\n` +
+                      `Заказываем подарок (800–1000 ₽) до ${ORDER_DEADLINE_LABEL} туда, где нет ваших личных покупок:\n` +
+                      `• WB: ${wbList}\n` +
+                      `• Ozon: ${ozonList}\n\n` +
                       `━━━━━━━━━━━━━━\n` +
                       `⚠️ После заказа обязательно нажмите «Я заказал»! Без отметки выдача вашего подарка закрыта, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие удаляются с переносом подарка подопечному.\n` +
                       `━━━━━━━━━━━━━━`,
@@ -2040,7 +2074,7 @@ export function startMaxPolling(): void {
 
               await sendMaxText(
                 rawChatId,
-                'Привет! Это бот «Тайного Санты» микрорайона Светлого.\nЗапишитесь на сайте santa.cuddle.su и нажмите «Подключить MAX» — или отправьте сюда код привязки (snt_...).',
+                'Привет! Это бот «Тайного Санты» (мкр. Светлый и Преображенский).\nЗапишитесь на сайте santa.cuddle.su и нажмите «Подключить MAX» — или отправьте сюда код привязки (snt_...).',
                 false,
               );
             } else if (upd.update_type === 'message_created') {
@@ -2133,7 +2167,7 @@ export function startMaxPolling(): void {
                 } else {
                   await sendMaxText(
                     rawChatId,
-                    'Привет! Это бот «Тайного Санты» микрорайона Светлого.\nЗапишитесь на сайте santa.cuddle.su и нажмите «Подключить MAX» — или отправьте сюда код привязки (snt_...).',
+                    'Привет! Это бот «Тайного Санты» (мкр. Светлый и Преображенский).\nЗапишитесь на сайте santa.cuddle.su и нажмите «Подключить MAX» — или отправьте сюда код привязки (snt_...).',
                     false,
                   );
                 }

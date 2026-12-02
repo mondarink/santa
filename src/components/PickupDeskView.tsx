@@ -9,12 +9,18 @@ import {
   Search,
 } from 'lucide-react';
 import type { EventSettings, GiftStatus, Participant } from '../types';
-import { getHouseName } from '../lib/houses';
+import {
+  DISTRICT_IDS,
+  type DistrictId,
+  getDistrictMeta,
+  getDistrictPvzSummary,
+  getHouseName,
+} from '../lib/houses';
 
 interface PickupDeskViewProps {
   settings: EventSettings;
   participants: Participant[];
-  onAnnouncePvz: (note?: string) => Promise<void>;
+  onAnnouncePvz: (district: DistrictId, note?: string) => Promise<void>;
   onUpdateGiftStatus: (
     id: string,
     payload: {
@@ -25,7 +31,7 @@ interface PickupDeskViewProps {
   ) => Promise<void>;
   onToggleExcluded: (id: string, excluded: boolean) => Promise<void>;
   onUpdateSettings: (patch: Partial<EventSettings>) => Promise<void>;
-  onRunAutoExclude: () => Promise<{
+  onRunAutoExclude: (district?: DistrictId) => Promise<{
     excludedCount: number;
     transferredCount: number;
     reassignedCount: number;
@@ -56,12 +62,19 @@ export function PickupDeskView({
   onRunAutoExclude,
   onNavigateToPairing,
 }: PickupDeskViewProps) {
+  const [activeDistrict, setActiveDistrict] = useState<DistrictId>('svetly');
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<DeskFilter>('all');
   const [issueDraftId, setIssueDraftId] = useState<string | null>(null);
   const [issueText, setIssueText] = useState('');
   const [pvzNote, setPvzNote] = useState('');
   const [announcing, setAnnouncing] = useState(false);
+
+  const districtMeta = getDistrictMeta(activeDistrict);
+  const districtState = settings.districts?.[activeDistrict];
+  const districtPairedAt = districtState?.pairedAt ?? null;
+  const districtPvzAnnouncedAt = districtState?.pvzAnnouncedAt ?? null;
+  const districtAutoExcludedAt = districtState?.autoExcludedAt ?? null;
 
   const initialKrasnoyarsk = useMemo(() => {
     const raw = settings.autoExcludeDeadlineIso || '2026-12-24T20:00:00+07:00';
@@ -80,8 +93,8 @@ export function PickupDeskView({
   const [sweepReport, setSweepReport] = useState<string | null>(null);
 
   const mainParticipants = useMemo(
-    () => participants.filter((p) => !p.isReserveSanta),
-    [participants],
+    () => participants.filter((p) => !p.isReserveSanta && p.district === activeDistrict),
+    [participants, activeDistrict],
   );
   const byId = useMemo(
     () => new Map(participants.map((p) => [p.id, p])),
@@ -170,7 +183,7 @@ export function PickupDeskView({
   const handleMassAnnounce = async () => {
     setAnnouncing(true);
     try {
-      await onAnnouncePvz(pvzNote.trim() || undefined);
+      await onAnnouncePvz(activeDistrict, pvzNote.trim() || undefined);
       setPvzNote('');
     } finally {
       setAnnouncing(false);
@@ -186,47 +199,87 @@ export function PickupDeskView({
     setIssueText('');
   };
 
-  if (!settings.pairedAt) {
+  const districtSelector = (
+    <div className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-xl p-2">
+      {DISTRICT_IDS.map((d) => {
+        const meta = getDistrictMeta(d);
+        const count = participants.filter((p) => p.district === d && !p.isReserveSanta).length;
+        const isPaired = Boolean(settings.districts?.[d]?.pairedAt);
+        return (
+          <button
+            key={d}
+            type="button"
+            onClick={() => {
+              setActiveDistrict(d);
+              setSweepReport(null);
+              setConfirmSweep(false);
+            }}
+            className={`flex-1 min-w-[200px] flex items-center justify-between gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold transition-colors ${
+              activeDistrict === d
+                ? 'bg-orange-600 text-white'
+                : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span>{meta.name}</span>
+            <span
+              className={`font-mono tabular-nums ${
+                activeDistrict === d ? 'text-orange-100' : 'text-slate-500'
+              }`}
+            >
+              {count} чел. · {isPaired ? 'жеребьёвка была' : 'ждёт'}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  if (!districtPairedAt) {
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-12 text-center">
-        <PackageCheck className="w-8 h-8 text-slate-300 mx-auto mb-3" />
-        <h3 className="text-base font-bold text-slate-900">
-          Контроль заказов WB / Ozon откроется после жеребьёвки
-        </h3>
-        <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
-          Сначала проведите жеребьёвку (/pair), чтобы участники увидели своих получателей и смогли
-          оформить заказы на выбранный ПВЗ.
-        </p>
-        <button
-          onClick={onNavigateToPairing}
-          className="mt-4 px-4 py-2 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-lg transition-colors"
-        >
-          Перейти к жеребьёвке
-        </button>
+      <div className="space-y-6">
+        {districtSelector}
+        <div className="bg-white border border-slate-200 rounded-xl p-12 text-center">
+          <PackageCheck className="w-8 h-8 text-slate-300 mx-auto mb-3" />
+          <h3 className="text-base font-bold text-slate-900">
+            Контроль заказов («{districtMeta.shortName}») откроется после жеребьёвки
+          </h3>
+          <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
+            Сначала проведите жеребьёвку для района «{districtMeta.shortName}», чтобы участники
+            увидели своих получателей и смогли оформить заказы.
+          </p>
+          <button
+            onClick={onNavigateToPairing}
+            className="mt-4 px-4 py-2 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-lg transition-colors"
+          >
+            Перейти к жеребьёвке
+          </button>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-6">
+      {districtSelector}
+
       {/* Reminder Card for Santas who haven't ordered yet */}
       <section className="bg-white border border-orange-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="inline-flex items-center gap-2 text-xs font-bold text-orange-700">
               <Megaphone className="w-4 h-4" />
-              Контроль сроков заказа (до 21 декабря)
+              Контроль сроков заказа · {districtMeta.shortName} (до 21 декабря)
             </div>
             <h2 className="text-base font-bold text-slate-900">
               Напомнить Сантам оформить заказ на Wildberries или Ozon
             </h2>
             <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
-              Заранее ничего относить в ПВЗ не нужно. Кнопка отправит напоминание в Telegram/MAX{' '}
+              Кнопка отправит напоминание в Telegram/MAX{' '}
               {counts.pending > 0
-                ? `тем ${counts.pending} Сантам, кто ещё не отметил заказ (привязано ботов: ${counts.notOrderedLinked})`
-                : 'всем участникам'}{' '}
-              с памяткой про дедлайн 21 декабря (доставка по РФ до 27 дек) и ПВЗ без личных
-              покупок: WB — 3в, 5а, 3и · Ozon — 3в, 5б, 5а, 3и.
+                ? `тем ${counts.pending} Сантам района «${districtMeta.shortName}», кто ещё не отметил заказ (привязано ботов: ${counts.notOrderedLinked})`
+                : `всем участникам района «${districtMeta.shortName}»`}{' '}
+              с памяткой про ПВЗ без личных покупок: WB — {getDistrictPvzSummary('wb', activeDistrict)} · Ozon —{' '}
+              {getDistrictPvzSummary('ozon', activeDistrict)}.
             </p>
           </div>
 
@@ -238,7 +291,7 @@ export function PickupDeskView({
             <Megaphone className="w-4 h-4" />
             {announcing
               ? 'Отправка в ТГ и MAX...'
-              : settings.pvzAnnouncedAt
+              : districtPvzAnnouncedAt
                 ? 'Повторить напоминание о заказе'
                 : 'Напомнить не заказавшим в ТГ и MAX'}
           </button>
@@ -252,7 +305,7 @@ export function PickupDeskView({
             placeholder="Необязательная приписка (например: проверьте, что заказ успеет до 27 декабря)"
             className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
           />
-          {settings.pvzAnnouncedAt && (
+          {districtPvzAnnouncedAt && (
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 whitespace-nowrap">
               <CheckCircle2 className="w-4 h-4" />
               Напоминание уже отправлялось
@@ -356,9 +409,9 @@ export function PickupDeskView({
                     setRunningAutoSweep(true);
                     setSweepReport(null);
                     try {
-                      const r = await onRunAutoExclude();
+                      const r = await onRunAutoExclude(activeDistrict);
                       setSweepReport(
-                        `Готово! Исключено: ${r.excludedCount}, перенесено оформленных подарков: ${r.transferredCount}, переключено дарителей: ${r.reassignedCount}.`,
+                        `Готово (${districtMeta.shortName})! Исключено: ${r.excludedCount}, перенесено оформленных подарков: ${r.transferredCount}, переключено дарителей: ${r.reassignedCount}.`,
                       );
                     } finally {
                       setRunningAutoSweep(false);
@@ -381,16 +434,26 @@ export function PickupDeskView({
           </div>
         </div>
 
-        {(sweepReport || settings.autoExcludedAt) && (
+        {(sweepReport || districtAutoExcludedAt) && (
           <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
             <span>
               {sweepReport ||
-                `Автоматический срез выполнен: ${new Date(settings.autoExcludedAt!).toLocaleString('ru-RU', { timeZone: 'Asia/Krasnoyarsk' })} (КРСК)`}
+                `Автоматический срез (${districtMeta.shortName}) выполнен: ${new Date(districtAutoExcludedAt!).toLocaleString('ru-RU', { timeZone: 'Asia/Krasnoyarsk' })} (КРСК)`}
             </span>
-            {settings.autoExcludedAt && (
+            {districtAutoExcludedAt && (
               <button
                 type="button"
-                onClick={() => void onUpdateSettings({ autoExcludedAt: null })}
+                onClick={() =>
+                  void onUpdateSettings({
+                    districts: {
+                      ...settings.districts,
+                      [activeDistrict]: {
+                        ...settings.districts[activeDistrict],
+                        autoExcludedAt: null,
+                      },
+                    },
+                  })
+                }
                 className="font-semibold underline underline-offset-2 text-emerald-900"
               >
                 Разрешить повторный авто-запуск

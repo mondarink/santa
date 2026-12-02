@@ -6,20 +6,28 @@ import { fileURLToPath } from 'url';
 import type {
   AdminStateResponse,
   BroadcastAudience,
+  DistrictPublicSummary,
   GiftStatus,
   MarketplaceType,
   MessengerChannel,
   NeighborLookupResponse,
-  Participant,
   PublicStatsResponse,
 } from './src/types.ts';
 import {
+  ALL_HOUSES,
   AUTO_EXCLUDE_DEADLINE_LABEL,
+  DISTRICT_IDS,
+  type DistrictId,
+  findHouseById,
+  getDistrictMeta,
+  getDistrictPvzSummary,
+  getHousesByDistrict,
   getHouseName,
   getMaxEntrances,
   isAllowedPvzForMarketplace,
+  isValidBuildingForDistrict,
+  normalizeDistrictId,
   ORDER_DEADLINE_LABEL,
-  YARD_HOUSES,
 } from './src/lib/houses.ts';
 import {
   createLinkToken,
@@ -44,6 +52,7 @@ import {
   updateParticipantGiftStatus,
   updatePreferredMessenger,
   wipeAllData,
+  wipeDistrictData,
 } from './server/db.ts';
 import {
   formatGiftStatusRussian,
@@ -89,7 +98,11 @@ function normalizeNick(raw: string): string {
 }
 
 function getShortHouseLabel(building: number): string {
-  return getHouseName(building).replace(/^Подзолкова\s+/i, '').trim() || `дом ${building}`;
+  const district = normalizeDistrictId(undefined, building);
+  if (district === 'svetly') {
+    return getHouseName(building).replace(/^Подзолкова\s+/i, '').trim() || `дом ${building}`;
+  }
+  return getHouseName(building) || `дом ${building}`;
 }
 
 async function resolveUniqueNick(
@@ -219,10 +232,33 @@ async function buildPublicStats(): Promise<PublicStatsResponse> {
   const participants = await getAllParticipants();
   const main = participants.filter((p) => !p.isReserveSanta && !p.isExcluded);
   const reserve = participants.filter((p) => p.isReserveSanta);
+
+  const districts = {} as Record<DistrictId, DistrictPublicSummary>;
+  for (const d of DISTRICT_IDS) {
+    const meta = getDistrictMeta(d);
+    const dState = settings.districts?.[d] ?? {
+      registrationOpen: d === 'svetly' ? settings.registrationOpen : true,
+      pairedAt: d === 'svetly' ? settings.pairedAt : null,
+      pvzAnnouncedAt: d === 'svetly' ? settings.pvzAnnouncedAt : null,
+      autoExcludedAt: d === 'svetly' ? settings.autoExcludedAt : null,
+    };
+    districts[d] = {
+      id: d,
+      name: meta.name,
+      shortName: meta.shortName,
+      subtitle: meta.subtitle,
+      buildingsCount: getHousesByDistrict(d).length,
+      registrationOpen: dState.registrationOpen,
+      pairedAt: dState.pairedAt,
+      pvzAnnouncedAt: dState.pvzAnnouncedAt,
+      totalMainParticipants: main.filter((p) => p.district === d).length,
+    };
+  }
+
   return {
     eventName: settings.eventName,
     chatSize: settings.chatSize,
-    buildingsCount: YARD_HOUSES.length,
+    buildingsCount: ALL_HOUSES.length,
     budget: settings.budget,
     pickupLocation: settings.pickupLocation,
     pickupHours: settings.pickupHours,
@@ -231,6 +267,7 @@ async function buildPublicStats(): Promise<PublicStatsResponse> {
     pvzAnnouncedAt: settings.pvzAnnouncedAt,
     totalMainParticipants: main.length,
     totalReserveSantas: reserve.length,
+    districts,
     telegramBotUsername: TELEGRAM_BOT_USERNAME,
     telegramBotEnabled: isTelegramEnabled(),
     maxBotUsername: getEffectiveMaxBotUsername(),
@@ -275,13 +312,9 @@ async function startServer() {
 
   app.post('/api/public/register', async (req, res) => {
     const settings = await getSettings();
-    if (!settings.registrationOpen) {
-      res.status(403).json({ error: 'Регистрация уже закрыта организатором.' });
-      return;
-    }
-
     const {
       nick,
+      district: rawDistrict,
       building,
       entrance,
       interests,
@@ -290,6 +323,19 @@ async function startServer() {
       preferredMessenger,
       consentGiven,
     } = req.body ?? {};
+
+    const parsedBuilding = Number(building);
+    const district = normalizeDistrictId(
+      typeof rawDistrict === 'string' ? rawDistrict : undefined,
+      Number.isFinite(parsedBuilding) ? parsedBuilding : undefined,
+    );
+    const districtOpen = settings.districts?.[district]?.registrationOpen ?? settings.registrationOpen;
+    if (!districtOpen) {
+      res.status(403).json({
+        error: `Регистрация для района «${getDistrictMeta(district).shortName}» уже закрыта организатором.`,
+      });
+      return;
+    }
 
     const cleanNick = normalizeNick(String(nick ?? ''));
     if (!cleanNick || cleanNick.length < 2) {
@@ -303,7 +349,19 @@ async function startServer() {
       return;
     }
 
-    const bld = Math.min(YARD_HOUSES.length, Math.max(1, Number(building) || 1));
+    if (
+      building !== undefined &&
+      building !== null &&
+      !isValidBuildingForDistrict(parsedBuilding, district)
+    ) {
+      res.status(400).json({ error: 'Указанный дом не относится к выбранному району.' });
+      return;
+    }
+
+    const districtHouses = getHousesByDistrict(district);
+    const bld = isValidBuildingForDistrict(parsedBuilding, district)
+      ? parsedBuilding
+      : districtHouses[0].id;
     const maxEnt = getMaxEntrances(bld);
     const ent = Math.min(maxEnt, Math.max(1, Number(entrance) || 1));
     const messenger: MessengerChannel = preferredMessenger === 'max' ? 'max' : 'telegram';
@@ -319,6 +377,7 @@ async function startServer() {
     await insertParticipant({
       id,
       nick: resolved.nick,
+      district,
       building: bld,
       entrance: ent,
       interests: cleanInterests,
@@ -334,6 +393,7 @@ async function startServer() {
     res.status(201).json({
       nick: resolved.nick,
       nameAdjusted: resolved.adjusted,
+      district,
       pinCode,
       preferredMessenger: messenger,
       linkToken,
@@ -350,11 +410,14 @@ async function startServer() {
     const settings = await getSettings();
     const recRow = await resolveRecipientRowForSanta(row);
     const notifications = await getNotificationsForParticipant(row.id);
+    const myDistrict = normalizeDistrictId(row.district, Number(row.building));
+    const dSettings = settings.districts?.[myDistrict];
 
     const payload: NeighborLookupResponse = {
       participant: {
         id: row.id,
         nick: row.nick,
+        district: myDistrict,
         building: Number(row.building),
         entrance: Number(row.entrance),
         interests: row.interests,
@@ -382,6 +445,7 @@ async function startServer() {
         ? {
             id: recRow.id,
             nick: recRow.nick,
+            district: normalizeDistrictId(recRow.district, Number(recRow.building)),
             building: Number(recRow.building),
             entrance: Number(recRow.entrance),
             interests: recRow.interests,
@@ -402,8 +466,8 @@ async function startServer() {
       settings: {
         pickupLocation: settings.pickupLocation,
         pickupHours: settings.pickupHours,
-        pairedAt: settings.pairedAt,
-        pvzAnnouncedAt: settings.pvzAnnouncedAt,
+        pairedAt: dSettings ? dSettings.pairedAt : settings.pairedAt,
+        pvzAnnouncedAt: dSettings ? dSettings.pvzAnnouncedAt : settings.pvzAnnouncedAt,
         telegramBotUsername: TELEGRAM_BOT_USERNAME,
         telegramBotEnabled: isTelegramEnabled(),
         maxBotUsername: getEffectiveMaxBotUsername(),
@@ -516,12 +580,17 @@ async function startServer() {
       res.status(400).json({ error: 'Выберите маркетплейс: Wildberries или Ozon.' });
       return;
     }
-    if (!isAllowedPvzForMarketplace(marketplace, pvzAddress)) {
+    const rec = await resolveRecipientRowForSanta(row);
+    const targetDistrict = normalizeDistrictId(
+      rec?.district ?? row.district,
+      Number(rec?.building ?? row.building),
+    );
+    if (!isAllowedPvzForMarketplace(marketplace, pvzAddress, targetDistrict)) {
       res.status(400).json({
         error:
           marketplace === 'wb'
-            ? 'Для Wildberries доступны только ПВЗ: Подзолкова 3в, 5а или 3и.'
-            : 'Для Ozon доступны ПВЗ: Подзолкова 3в, 5б, 5а или 3и.',
+            ? `Для Wildberries (${getDistrictMeta(targetDistrict).shortName}) доступны только ПВЗ: ${getDistrictPvzSummary('wb', targetDistrict)}.`
+            : `Для Ozon (${getDistrictMeta(targetDistrict).shortName}) доступны ПВЗ: ${getDistrictPvzSummary('ozon', targetDistrict)}.`,
       });
       return;
     }
@@ -740,6 +809,7 @@ async function startServer() {
   app.post('/api/admin/participants', requireAdmin, async (req, res) => {
     const {
       nick,
+      district: rawDistrict,
       building,
       entrance,
       interests,
@@ -760,7 +830,15 @@ async function startServer() {
       });
       return;
     }
-    const bld = Math.min(YARD_HOUSES.length, Math.max(1, Number(building) || 1));
+    const parsedBuilding = Number(building);
+    const district = normalizeDistrictId(
+      typeof rawDistrict === 'string' ? rawDistrict : undefined,
+      Number.isFinite(parsedBuilding) ? parsedBuilding : undefined,
+    );
+    const districtHouses = getHousesByDistrict(district);
+    const bld = isValidBuildingForDistrict(parsedBuilding, district)
+      ? parsedBuilding
+      : districtHouses[0].id;
     const ent = Math.min(getMaxEntrances(bld), Math.max(1, Number(entrance) || 1));
     const messenger: MessengerChannel = preferredMessenger === 'max' ? 'max' : 'telegram';
     const resolved = await resolveUniqueNick(cleanNick, bld);
@@ -771,6 +849,7 @@ async function startServer() {
     await insertParticipant({
       id,
       nick: resolved.nick,
+      district,
       building: bld,
       entrance: ent,
       interests: String(interests ?? '').trim().slice(0, 280) || 'На усмотрение Санты',
@@ -791,14 +870,18 @@ async function startServer() {
     res.json(await buildAdminState());
   });
 
-  // Random yard-wide derangement across all 7 Podzolkova houses (no forced same-house rule)
-  app.post('/api/admin/pair', requireAdmin, async (_req, res) => {
-    const participants = await getAllParticipants();
+  // Random district-isolated derangement (Svetly pairs inside Svetly; Preobrazhensky pairs inside Preobrazhensky)
+  app.post('/api/admin/pair', requireAdmin, async (req, res) => {
+    const district = normalizeDistrictId(
+      typeof req.body?.district === 'string' ? req.body.district : undefined,
+    );
+    const meta = getDistrictMeta(district);
+    const participants = (await getAllParticipants()).filter((p) => p.district === district);
     const mainParticipants = participants.filter((p) => !p.isReserveSanta && !p.isExcluded);
 
     if (mainParticipants.length < 3) {
       res.status(400).json({
-        error: 'Для жеребьёвки нужно минимум 3 активных основных участника (не считая резервных Сант).',
+        error: `В районе «${meta.shortName}» нужно минимум 3 активных основных участника для жеребьёвки.`,
       });
       return;
     }
@@ -822,11 +905,22 @@ async function startServer() {
     );
 
     const settings = await getSettings();
-    settings.pairedAt = new Date().toISOString();
-    settings.pvzAnnouncedAt = null;
-    settings.autoExcludedAt = null;
+    const pairedAt = new Date().toISOString();
+    settings.districts[district] = {
+      registrationOpen: settings.districts?.[district]?.registrationOpen ?? true,
+      pairedAt,
+      pvzAnnouncedAt: null,
+      autoExcludedAt: null,
+    };
+    if (district === 'svetly') {
+      settings.pairedAt = pairedAt;
+      settings.pvzAnnouncedAt = null;
+      settings.autoExcludedAt = null;
+    }
     await saveSettings(settings);
 
+    const wbSummary = getDistrictPvzSummary('wb', district);
+    const ozonSummary = getDistrictPvzSummary('ozon', district);
     const byId = new Map(mainParticipants.map((p) => [p.id, p]));
     await runInBatches(mainParticipants, 8, async (santa) => {
       const recId = assignment.get(santa.id);
@@ -836,15 +930,15 @@ async function startServer() {
 
       await notifyParticipant({
         participantId: santa.id,
-        title: 'Жеребьёвка «Тайного Санты» состоялась!',
+        title: `Жеребьёвка «Тайного Санты» (${meta.shortName}) состоялась!`,
         body:
           `🎄 Вы дарите подарок соседу: ${rec.nick} (${recHouse}, подъезд ${rec.entrance})\n` +
           `• Интересы: ${rec.interests}\n` +
           `• Пожелания: ${rec.wishes}\n\n` +
-          `Как оформить заказ (бюджет 800–1000 ₽):\n` +
+          `Как оформить заказ (бюджет 800–1000 ₽, район ${meta.shortName}):\n` +
           `1. До ${ORDER_DEADLINE_LABEL} закажите подарок с БЫСТРОЙ доставкой по РФ (до 27 декабря, не из-за границы):\n` +
-          `   • WB: ПВЗ 3в, 5а, 3и\n` +
-          `   • Ozon: ПВЗ 3в, 5б, 5а, 3и\n` +
+          `   • WB: ${wbSummary}\n` +
+          `   • Ozon: ${ozonSummary}\n` +
           `2. Выбирайте ПВЗ, где нет ваших личных заказов — иначе сотрудник выдаст все посылки по одному коду сразу.\n` +
           `3. Когда заказ приедет в ПВЗ, нажмите «Подарок приехал в ПВЗ» и затем передайте код в выбранный соседом день.\n\n` +
           `━━━━━━━━━━━━━━\n` +
@@ -863,16 +957,22 @@ async function startServer() {
     res.json(await buildAdminState());
   });
 
-  // Reminder broadcast to Santas who haven't ordered yet (or general checkpoint reminder)
+  // Reminder broadcast to Santas who haven't ordered yet (or general checkpoint reminder) per district
   app.post('/api/admin/announce-pvz', requireAdmin, async (req, res) => {
     const settings = await getSettings();
-    if (!settings.pairedAt) {
-      res.status(400).json({ error: 'Сначала проведите жеребьёвку, чтобы у участников появились пары.' });
+    const district = normalizeDistrictId(
+      typeof req.body?.district === 'string' ? req.body.district : undefined,
+    );
+    const meta = getDistrictMeta(district);
+    if (!settings.districts?.[district]?.pairedAt) {
+      res.status(400).json({
+        error: `Сначала проведите жеребьёвку для района «${meta.shortName}», чтобы у участников появились пары.`,
+      });
       return;
     }
 
     const customNote = String(req.body?.note ?? '').trim().slice(0, 300);
-    const participants = await getAllParticipants();
+    const participants = (await getAllParticipants()).filter((p) => p.district === district);
     const byId = new Map(participants.map((p) => [p.id, p]));
     const notOrderedSantas = participants.filter((p) => {
       if (p.isReserveSanta || p.isExcluded || !p.assignedRecipientId) return false;
@@ -889,12 +989,15 @@ async function startServer() {
         ? notOrderedSantas
         : participants.filter((p) => !p.isReserveSanta && !p.isExcluded);
 
+    const wbSummary = getDistrictPvzSummary('wb', district);
+    const ozonSummary = getDistrictPvzSummary('ozon', district);
+
     const results = await runInBatches(recipientsList, 8, async (p) => {
       const body =
-        `Напоминание от «Тайного Санты» (santa.cuddle.su):\n` +
+        `Напоминание от «Тайного Санты» · ${meta.shortName} (santa.cuddle.su):\n` +
         `До ${ORDER_DEADLINE_LABEL} оформите подарок (800–1000 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров):\n` +
-        `• WB: ПВЗ 3в, 5а, 3и\n` +
-        `• Ozon: ПВЗ 3в, 5б, 5а, 3и\n` +
+        `• WB: ${wbSummary}\n` +
+        `• Ozon: ${ozonSummary}\n` +
         `Совет: выбирайте ПВЗ, где нет ваших личных покупок, чтобы сотрудник не выдал всё сразу.\n` +
         (customNote ? `\n${customNote}\n` : '') +
         `\n━━━━━━━━━━━━━━\n` +
@@ -903,7 +1006,7 @@ async function startServer() {
 
       return notifyParticipant({
         participantId: p.id,
-        title: `Напоминание: закажите подарок до ${ORDER_DEADLINE_LABEL}!`,
+        title: `Напоминание (${meta.shortName}): закажите подарок до ${ORDER_DEADLINE_LABEL}!`,
         body,
       });
     });
@@ -911,20 +1014,24 @@ async function startServer() {
     const tgSent = results.filter((r) => r.deliveredTelegram).length;
     const maxSent = results.filter((r) => r.deliveredMax).length;
 
-    settings.pvzAnnouncedAt = new Date().toISOString();
+    const announcedAt = new Date().toISOString();
+    settings.districts[district].pvzAnnouncedAt = announcedAt;
+    if (district === 'svetly') {
+      settings.pvzAnnouncedAt = announcedAt;
+    }
     await saveSettings(settings);
 
     await insertBroadcast({
       id: `br-${Date.now()}`,
       audience: notOrderedSantas.length > 0 ? 'not_ordered' : 'main',
-      templateTitle: `Напоминание заказать подарок (до ${ORDER_DEADLINE_LABEL})`,
+      templateTitle: `Напоминание заказать подарок (${meta.shortName}, до ${ORDER_DEADLINE_LABEL})`,
       message:
         customNote ||
-        `Напоминание оформить заказ до ${ORDER_DEADLINE_LABEL}: WB (3в, 5а, 3и) / Ozon (3в, 5б, 5а, 3и).`,
+        `Напоминание (${meta.shortName}) оформить заказ до ${ORDER_DEADLINE_LABEL}: WB (${wbSummary}) / Ozon (${ozonSummary}).`,
       recipientCount: recipientsList.length,
       telegramSentCount: tgSent,
       maxSentCount: maxSent,
-      sentAt: new Date().toISOString(),
+      sentAt: announcedAt,
     });
 
     res.json(await buildAdminState());
@@ -942,13 +1049,20 @@ async function startServer() {
     res.json(await buildAdminState());
   });
 
-  app.post('/api/admin/auto-exclude', requireAdmin, async (_req, res) => {
+  app.post('/api/admin/auto-exclude', requireAdmin, async (req, res) => {
     const settings = await getSettings();
-    if (!settings.pairedAt) {
+    const rawDistrict = req.body?.district;
+    const district: DistrictId | undefined =
+      rawDistrict === 'svetly' || rawDistrict === 'preobrazhensky' ? rawDistrict : undefined;
+
+    const hasPaired = district
+      ? Boolean(settings.districts?.[district]?.pairedAt)
+      : DISTRICT_IDS.some((d) => Boolean(settings.districts?.[d]?.pairedAt));
+    if (!hasPaired) {
       res.status(400).json({ error: 'Сначала проведите жеребьёвку.' });
       return;
     }
-    const result = await runAutoExcludeSweep({ triggeredBy: 'manual' });
+    const result = await runAutoExcludeSweep({ triggeredBy: 'manual', district });
     res.json({ state: await buildAdminState(), result });
   });
 
@@ -995,6 +1109,7 @@ async function startServer() {
       });
 
       const recHouse = getHouseName(Number(existing.building));
+      const recDistrict = normalizeDistrictId(existing.district, Number(existing.building));
       await notifyParticipant({
         participantId: coveredByReserveId,
         title: `Подстраховка соседа: ${existing.nick}`,
@@ -1002,7 +1117,7 @@ async function startServer() {
           `Организатор попросил вас выручить соседа ${existing.nick} (${recHouse}, подъезд ${existing.entrance}).\n` +
           `Интересы: ${existing.interests}\n` +
           `Пожелания: ${existing.wishes}\n\n` +
-          `Закажите подарок (800–1000 ₽) с быстрой доставкой на WB (ПВЗ 3в, 5а, 3и) или Ozon (ПВЗ 3в, 5б, 5а, 3и), где нет ваших личных покупок, и отметьте кнопкой ниже:`,
+          `Закажите подарок (800–1000 ₽) с быстрой доставкой на WB (${getDistrictPvzSummary('wb', recDistrict)}) или Ozon (${getDistrictPvzSummary('ozon', recDistrict)}), где нет ваших личных покупок, и отметьте кнопкой ниже:`,
         buttons: [
           [
             { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
@@ -1035,10 +1150,11 @@ async function startServer() {
           });
           return;
         }
+        const matchedHouse = findHouseById(Number(item.building));
         sanitized.push({
           id: String(item.id ?? `h-${Date.now()}`).slice(0, 60),
           nick,
-          building: Math.min(YARD_HOUSES.length, Math.max(1, Number(item.building) || 1)),
+          building: matchedHouse ? matchedHouse.id : 1,
           role: String(item.role ?? 'Помощник').trim().slice(0, 80) || 'Помощник',
           canAccessAdmin,
           adminCode: canAccessAdmin ? adminCode : null,
@@ -1049,6 +1165,11 @@ async function startServer() {
 
     let nextDeadlineIso = current.autoExcludeDeadlineIso;
     let nextAutoExcludedAt = current.autoExcludedAt;
+    const nextDistricts = {
+      svetly: { ...current.districts.svetly },
+      preobrazhensky: { ...current.districts.preobrazhensky },
+    };
+
     if (typeof patch.autoExcludeDeadlineIso === 'string') {
       const parsedMs = Date.parse(patch.autoExcludeDeadlineIso);
       if (!Number.isFinite(parsedMs)) {
@@ -1058,10 +1179,31 @@ async function startServer() {
       nextDeadlineIso = patch.autoExcludeDeadlineIso;
       if (parsedMs > Date.now()) {
         nextAutoExcludedAt = null;
+        nextDistricts.svetly.autoExcludedAt = null;
+        nextDistricts.preobrazhensky.autoExcludedAt = null;
       }
     }
     if (patch.autoExcludedAt === null) {
       nextAutoExcludedAt = null;
+      nextDistricts.svetly.autoExcludedAt = null;
+      nextDistricts.preobrazhensky.autoExcludedAt = null;
+    }
+
+    if (typeof patch.registrationOpen === 'boolean') {
+      nextDistricts.svetly.registrationOpen = patch.registrationOpen;
+    }
+
+    if (patch.districts && typeof patch.districts === 'object') {
+      for (const d of DISTRICT_IDS) {
+        const dp = patch.districts[d];
+        if (!dp || typeof dp !== 'object') continue;
+        if (typeof dp.registrationOpen === 'boolean') {
+          nextDistricts[d].registrationOpen = dp.registrationOpen;
+        }
+        if (dp.autoExcludedAt === null) {
+          nextDistricts[d].autoExcludedAt = null;
+        }
+      }
     }
 
     const updated = {
@@ -1074,16 +1216,14 @@ async function startServer() {
         typeof patch.pickupHours === 'string'
           ? patch.pickupHours.slice(0, 80)
           : current.pickupHours,
-      registrationOpen:
-        typeof patch.registrationOpen === 'boolean'
-          ? patch.registrationOpen
-          : current.registrationOpen,
+      registrationOpen: nextDistricts.svetly.registrationOpen,
       autoExcludeEnabled:
         typeof patch.autoExcludeEnabled === 'boolean'
           ? patch.autoExcludeEnabled
           : current.autoExcludeEnabled,
       autoExcludeDeadlineIso: nextDeadlineIso,
-      autoExcludedAt: nextAutoExcludedAt,
+      autoExcludedAt: nextDistricts.svetly.autoExcludedAt ?? nextAutoExcludedAt,
+      districts: nextDistricts,
       checklist: Array.isArray(patch.checklist) ? patch.checklist : current.checklist,
       helpers: nextHelpers,
     };
@@ -1092,10 +1232,11 @@ async function startServer() {
   });
 
   app.post('/api/admin/broadcast', requireAdmin, async (req, res) => {
-    const { audience, templateTitle, message } = req.body as {
+    const { audience, templateTitle, message, district } = req.body as {
       audience: BroadcastAudience;
       templateTitle: string;
       message: string;
+      district?: DistrictId | 'all';
     };
 
     if (!message || !message.trim()) {
@@ -1105,7 +1246,10 @@ async function startServer() {
 
     const participants = await getAllParticipants();
     const byId = new Map(participants.map((p) => [p.id, p]));
+    const filterDistrict = district === 'svetly' || district === 'preobrazhensky' ? district : 'all';
+
     const recipients = participants.filter((p) => {
+      if (filterDistrict !== 'all' && p.district !== filterDistrict) return false;
       if (audience === 'all') return true;
       if (audience === 'main') return !p.isReserveSanta && !p.isExcluded;
       if (audience === 'reserve') return p.isReserveSanta;
@@ -1140,7 +1284,8 @@ async function startServer() {
     await insertBroadcast({
       id: `br-${Date.now()}`,
       audience,
-      templateTitle: title,
+      templateTitle:
+        filterDistrict === 'all' ? title : `${title} (${getDistrictMeta(filterDistrict).shortName})`,
       message: cleanMessage,
       recipientCount: recipients.length,
       telegramSentCount,
@@ -1157,13 +1302,43 @@ async function startServer() {
   });
 
   app.post('/api/admin/wipe', requireAdmin, async (req, res) => {
-    await wipeAllData();
-    const settings = await getSettings();
-    settings.pairedAt = null;
-    settings.pvzAnnouncedAt = null;
-    settings.autoExcludedAt = null;
-    settings.registrationOpen = Boolean(req.body?.keepRegistrationOpen);
-    await saveSettings(settings);
+    const rawDistrict = req.body?.district;
+    const targetDistrict: DistrictId | null =
+      rawDistrict === 'svetly' || rawDistrict === 'preobrazhensky' ? rawDistrict : null;
+    const keepRegOpen = Boolean(req.body?.keepRegistrationOpen);
+    if (targetDistrict) {
+      await wipeDistrictData(targetDistrict);
+      const settings = await getSettings();
+      settings.districts[targetDistrict] = {
+        registrationOpen: keepRegOpen,
+        pairedAt: null,
+        pvzAnnouncedAt: null,
+        autoExcludedAt: null,
+      };
+      if (targetDistrict === 'svetly') {
+        settings.pairedAt = null;
+        settings.pvzAnnouncedAt = null;
+        settings.autoExcludedAt = null;
+        settings.registrationOpen = keepRegOpen;
+      }
+      await saveSettings(settings);
+    } else {
+      await wipeAllData();
+      const settings = await getSettings();
+      settings.pairedAt = null;
+      settings.pvzAnnouncedAt = null;
+      settings.autoExcludedAt = null;
+      settings.registrationOpen = keepRegOpen;
+      for (const d of DISTRICT_IDS) {
+        settings.districts[d] = {
+          registrationOpen: keepRegOpen,
+          pairedAt: null,
+          pvzAnnouncedAt: null,
+          autoExcludedAt: null,
+        };
+      }
+      await saveSettings(settings);
+    }
     res.json(await buildAdminState());
   });
 
@@ -1172,6 +1347,7 @@ async function startServer() {
     const byId = new Map(participants.map((p) => [p.id, p]));
     const header = [
       'Ник',
+      'Район',
       'Дом',
       'Подъезд',
       'Роль',
@@ -1199,6 +1375,7 @@ async function startServer() {
       const isLinked = p.telegramConnected || p.maxConnected;
       return [
         p.nick,
+        getDistrictMeta(p.district).shortName,
         getHouseName(p.building),
         p.entrance,
         p.isReserveSanta ? 'Резервный Санта' : 'Участник',

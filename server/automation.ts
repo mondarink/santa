@@ -13,7 +13,12 @@ import {
 } from './db.ts';
 import {
   AUTO_EXCLUDE_DEADLINE_LABEL,
+  DISTRICT_IDS,
+  type DistrictId,
+  getDistrictMeta,
+  getDistrictPvzSummary,
   getHouseName,
+  normalizeDistrictId,
   ORDER_DEADLINE_LABEL,
 } from '../src/lib/houses.ts';
 import {
@@ -81,41 +86,70 @@ export async function excludeAndSpliceBatch(
   let transferredCount = 0;
   let reassignedCount = 0;
 
-  // Walk from every active non-excluded Santa whose current target is in targetSet
-  const activeOuterSantas = allRows.filter(
-    (r) =>
-      !r.is_excluded &&
-      !r.is_reserve_santa &&
-      !targetSet.has(r.id) &&
-      r.assigned_recipient_id &&
-      targetSet.has(r.assigned_recipient_id),
-  );
+  for (const district of DISTRICT_IDS) {
+    const districtRows = allRows.filter(
+      (r) => normalizeDistrictId(r.district, Number(r.building)) === district,
+    );
+    const districtTargetIds = new Set(
+      [...targetSet].filter((id) => {
+        const row = byId.get(id);
+        return row && normalizeDistrictId(row.district, Number(row.building)) === district;
+      }),
+    );
+    if (districtTargetIds.size === 0) continue;
 
-  for (const santaA of activeOuterSantas) {
-    const headId = santaA.assigned_recipient_id!;
-    const head = byId.get(headId);
-    if (!head) continue;
+    // Walk from every active non-excluded Santa in this district whose current target is in districtTargetIds
+    const activeOuterSantas = districtRows.filter(
+      (r) =>
+        !r.is_excluded &&
+        !r.is_reserve_santa &&
+        !districtTargetIds.has(r.id) &&
+        r.assigned_recipient_id &&
+        districtTargetIds.has(r.assigned_recipient_id),
+    );
 
-    // Follow chain through consecutive excluded participants until first active non-excluded recipient B
-    const chainVisited = new Set<string>([santaA.id]);
-    let curr: ParticipantRow | undefined = head;
-    while (curr && targetSet.has(curr.id) && !chainVisited.has(curr.id)) {
-      chainVisited.add(curr.id);
-      handledChainHeads.add(curr.id);
-      curr = curr.assigned_recipient_id ? byId.get(curr.assigned_recipient_id) : undefined;
-    }
+    for (const santaA of activeOuterSantas) {
+      const headId = santaA.assigned_recipient_id!;
+      const head = byId.get(headId);
+      if (!head) continue;
 
-    let recipientB: ParticipantRow | undefined =
-      curr && !curr.is_excluded && !targetSet.has(curr.id) && curr.id !== santaA.id
-        ? curr
-        : undefined;
+      // Follow chain through consecutive excluded participants until first active non-excluded recipient B in the same district
+      const chainVisited = new Set<string>([santaA.id]);
+      let curr: ParticipantRow | undefined = head;
+      while (curr && districtTargetIds.has(curr.id) && !chainVisited.has(curr.id)) {
+        chainVisited.add(curr.id);
+        handledChainHeads.add(curr.id);
+        const nextRow: ParticipantRow | undefined = curr.assigned_recipient_id
+          ? byId.get(curr.assigned_recipient_id)
+          : undefined;
+        curr =
+          nextRow && normalizeDistrictId(nextRow.district, Number(nextRow.building)) === district
+            ? nextRow
+            : undefined;
+      }
 
-    // If B already has an active gift (e.g. manual exclude of a Santa who had ordered) or no valid B, pick fallback neighbor needing a gift
-    if (!recipientB || !needsGift(recipientB, targetSet) || claimedRecipientIds.has(recipientB.id)) {
-      recipientB = allRows.find(
-        (r) => r.id !== santaA.id && needsGift(r, targetSet) && !claimedRecipientIds.has(r.id),
-      );
-    }
+      let recipientB: ParticipantRow | undefined =
+        curr &&
+        !curr.is_excluded &&
+        !districtTargetIds.has(curr.id) &&
+        curr.id !== santaA.id &&
+        normalizeDistrictId(curr.district, Number(curr.building)) === district
+          ? curr
+          : undefined;
+
+      // If B already has an active gift or no valid B, pick fallback neighbor needing a gift in the SAME district
+      if (
+        !recipientB ||
+        !needsGift(recipientB, districtTargetIds) ||
+        claimedRecipientIds.has(recipientB.id)
+      ) {
+        recipientB = districtRows.find(
+          (r) =>
+            r.id !== santaA.id &&
+            needsGift(r, districtTargetIds) &&
+            !claimedRecipientIds.has(r.id),
+        );
+      }
 
     const activeGiftOnHead = hasActiveGiftPayload(head);
 
@@ -204,6 +238,8 @@ export async function excludeAndSpliceBatch(
           hadGift: false,
         });
 
+        const wbSummary = getDistrictPvzSummary('wb', district);
+        const ozonSummary = getDistrictPvzSummary('ozon', district);
         pendingNotifications.push(() =>
           notifyParticipant({
             participantId: santaA.id,
@@ -212,11 +248,11 @@ export async function excludeAndSpliceBatch(
               `━━━━━━━━━━━━━━\n` +
               `⛔ СТОП: ${head.nick} исключён — покупать ему подарок НЕ нужно!\n` +
               `━━━━━━━━━━━━━━\n\n` +
-              `✅ Ваш новый получатель:\n` +
+              `✅ Ваш новый получатель (${getDistrictMeta(district).shortName}):\n` +
               `• Сосед: ${recipientB!.nick} (${bHouse}, подъезд ${recipientB!.entrance})\n` +
               `• Интересы: ${recipientB!.interests}\n` +
               `• Пожелания: ${recipientB!.wishes}\n\n` +
-              `Закажите подарок (800–1000 ₽) на WB (3в, 5а, 3и) или Ozon (3в, 5б, 5а, 3и) туда, где нет ваших личных заказов, и отметьте кнопкой ниже:`,
+              `Закажите подарок (800–1000 ₽) на WB (${wbSummary}) или Ozon (${ozonSummary}) туда, где нет ваших личных заказов, и отметьте кнопкой ниже:`,
             buttons: [
               [
                 { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
@@ -267,38 +303,48 @@ export async function excludeAndSpliceBatch(
     }
   }
 
-  // Handle rare case: excluded node was covered by a Reserve Santa directly
-  for (const xId of targetSet) {
-    const x = byId.get(xId)!;
-    if (!x.covered_by_reserve_id || handledChainHeads.has(xId) || !hasActiveGiftPayload(x)) continue;
-    let curr: ParticipantRow | undefined = x.assigned_recipient_id
-      ? byId.get(x.assigned_recipient_id)
-      : undefined;
-    const seen = new Set<string>([x.id]);
-    while (curr && targetSet.has(curr.id) && !seen.has(curr.id)) {
-      seen.add(curr.id);
-      curr = curr.assigned_recipient_id ? byId.get(curr.assigned_recipient_id) : undefined;
-    }
-    const targetB =
-      curr && needsGift(curr, targetSet) && !claimedRecipientIds.has(curr.id)
-        ? curr
-        : allRows.find((r) => needsGift(r, targetSet) && !claimedRecipientIds.has(r.id));
+  // Handle rare case: excluded node was covered by a Reserve Santa directly (scoped per district)
+    for (const xId of districtTargetIds) {
+      const x = byId.get(xId)!;
+      if (!x.covered_by_reserve_id || handledChainHeads.has(xId) || !hasActiveGiftPayload(x)) continue;
+      let curr: ParticipantRow | undefined = x.assigned_recipient_id
+        ? byId.get(x.assigned_recipient_id)
+        : undefined;
+      const seen = new Set<string>([x.id]);
+      while (curr && districtTargetIds.has(curr.id) && !seen.has(curr.id)) {
+        seen.add(curr.id);
+        const nextRow = curr.assigned_recipient_id ? byId.get(curr.assigned_recipient_id) : undefined;
+        curr =
+          nextRow && normalizeDistrictId(nextRow.district, Number(nextRow.building)) === district
+            ? nextRow
+            : undefined;
+      }
+      const targetB =
+        curr &&
+        normalizeDistrictId(curr.district, Number(curr.building)) === district &&
+        needsGift(curr, districtTargetIds) &&
+        !claimedRecipientIds.has(curr.id)
+          ? curr
+          : districtRows.find(
+              (r) => needsGift(r, districtTargetIds) && !claimedRecipientIds.has(r.id),
+            );
 
-    if (targetB) {
-      claimedRecipientIds.add(targetB.id);
-      const nextStatus =
-        x.gift_status === 'pickup_day_chosen' || x.gift_status === 'code_sent'
-          ? 'arrived_pvz'
-          : x.gift_status;
-      await applyTransferredGiftState({
-        recipientId: targetB.id,
-        giftStatus: nextStatus,
-        orderMarketplace: x.order_marketplace,
-        orderPvzAddress: x.order_pvz_address,
-        coveredByReserveId: x.covered_by_reserve_id,
-      });
-      giftTransferredTo.set(x.id, targetB.nick);
-      transferredCount += 1;
+      if (targetB) {
+        claimedRecipientIds.add(targetB.id);
+        const nextStatus =
+          x.gift_status === 'pickup_day_chosen' || x.gift_status === 'code_sent'
+            ? 'arrived_pvz'
+            : x.gift_status;
+        await applyTransferredGiftState({
+          recipientId: targetB.id,
+          giftStatus: nextStatus,
+          orderMarketplace: x.order_marketplace,
+          orderPvzAddress: x.order_pvz_address,
+          coveredByReserveId: x.covered_by_reserve_id,
+        });
+        giftTransferredTo.set(x.id, targetB.nick);
+        transferredCount += 1;
+      }
     }
   }
 
@@ -384,6 +430,7 @@ let sweepInProgress = false;
 
 export async function runAutoExcludeSweep(options: {
   triggeredBy: 'auto' | 'manual';
+  district?: DistrictId;
 }): Promise<SpliceResult> {
   if (sweepInProgress) {
     return {
@@ -397,7 +444,15 @@ export async function runAutoExcludeSweep(options: {
   sweepInProgress = true;
   try {
     const settings = await getSettings();
-    if (!settings.pairedAt) {
+    const targetDistricts = options.district
+      ? [options.district].filter((d) => Boolean(settings.districts?.[d]?.pairedAt))
+      : DISTRICT_IDS.filter(
+          (d) =>
+            Boolean(settings.districts?.[d]?.pairedAt) &&
+            (options.triggeredBy === 'manual' || !settings.districts?.[d]?.autoExcludedAt),
+        );
+
+    if (targetDistricts.length === 0) {
       return {
         excludedCount: 0,
         transferredCount: 0,
@@ -410,55 +465,86 @@ export async function runAutoExcludeSweep(options: {
     const rows = await getAllParticipantRows();
     const byId = new Map(rows.map((r) => [r.id, r]));
 
-    const slackerIds = rows
-      .filter((p) => {
-        if (p.is_reserve_santa || p.is_excluded || !p.assigned_recipient_id) return false;
-        const target = byId.get(p.assigned_recipient_id);
-        return Boolean(
-          target &&
-            !target.covered_by_reserve_id &&
-            (target.gift_status === 'pending' ||
-              (target.gift_status === 'issue' && !target.order_marketplace)),
+    const combined: SpliceResult = {
+      excludedCount: 0,
+      transferredCount: 0,
+      reassignedCount: 0,
+      excludedNicks: [],
+      transfers: [],
+    };
+
+    for (const d of targetDistricts) {
+      const districtRows = rows.filter(
+        (r) => normalizeDistrictId(r.district, Number(r.building)) === d,
+      );
+      const slackerIds = districtRows
+        .filter((p) => {
+          if (p.is_reserve_santa || p.is_excluded || !p.assigned_recipient_id) return false;
+          const target = byId.get(p.assigned_recipient_id);
+          return Boolean(
+            target &&
+              normalizeDistrictId(target.district, Number(target.building)) === d &&
+              !target.covered_by_reserve_id &&
+              (target.gift_status === 'pending' ||
+                (target.gift_status === 'issue' && !target.order_marketplace)),
+          );
+        })
+        .map((p) => p.id);
+
+      const res = await excludeAndSpliceBatch(
+        slackerIds,
+        options.triggeredBy === 'auto' ? 'auto' : 'manual',
+      );
+
+      if (!settings.districts[d]) {
+        settings.districts[d] = {
+          registrationOpen: true,
+          pairedAt: null,
+          pvzAnnouncedAt: null,
+          autoExcludedAt: null,
+        };
+      }
+      settings.districts[d].autoExcludedAt = new Date().toISOString();
+
+      combined.excludedCount += res.excludedCount;
+      combined.transferredCount += res.transferredCount;
+      combined.reassignedCount += res.reassignedCount;
+      combined.excludedNicks.push(...res.excludedNicks);
+      combined.transfers.push(...res.transfers);
+
+      const dName = getDistrictMeta(d).shortName;
+      if (res.excludedCount > 0) {
+        await insertBroadcast({
+          id: `br-auto-${d}-${Date.now()}`,
+          audience: 'not_ordered',
+          templateTitle:
+            options.triggeredBy === 'auto'
+              ? `Авто-исключение и перенос (${dName})`
+              : `Ручной срез не заказавших (${dName})`,
+          message: `Район ${dName}. Исключено: ${res.excludedNicks.join(', ')}. Перенесено заказов: ${res.transferredCount}, переключено дарителей: ${res.reassignedCount}.`,
+          recipientCount: res.excludedCount,
+          telegramSentCount: res.excludedCount,
+          maxSentCount: 0,
+          sentAt: new Date().toISOString(),
+        });
+
+        await notifyAdminTelegram(
+          `🤖 ${options.triggeredBy === 'auto' ? 'Авто-исключение по дедлайну' : 'Срез не заказавших'} (${dName}) выполнен!\n` +
+            `• Исключено молчунов: ${res.excludedCount} (${res.excludedNicks.join(', ')})\n` +
+            `• Перенесено готовых подарков: ${res.transferredCount}\n` +
+            `• Переключено дарителей: ${res.reassignedCount}`,
         );
-      })
-      .map((p) => p.id);
-
-    const result = await excludeAndSpliceBatch(
-      slackerIds,
-      options.triggeredBy === 'auto' ? 'auto' : 'manual',
-    );
-
-    settings.autoExcludedAt = new Date().toISOString();
-    await saveSettings(settings);
-
-    if (result.excludedCount > 0) {
-      await insertBroadcast({
-        id: `br-auto-${Date.now()}`,
-        audience: 'not_ordered',
-        templateTitle:
-          options.triggeredBy === 'auto'
-            ? 'Авто-исключение и перенос подарков'
-            : 'Ручной срез не заказавших (перенос подарков)',
-        message: `Исключено: ${result.excludedNicks.join(', ')}. Перенесено заказов: ${result.transferredCount}, переключено дарителей: ${result.reassignedCount}.`,
-        recipientCount: result.excludedCount,
-        telegramSentCount: result.excludedCount,
-        maxSentCount: 0,
-        sentAt: new Date().toISOString(),
-      });
-
-      await notifyAdminTelegram(
-        `🤖 ${options.triggeredBy === 'auto' ? 'Авто-исключение по дедлайну' : 'Срез не заказавших'} выполнен!\n` +
-          `• Исключено молчунов: ${result.excludedCount} (${result.excludedNicks.join(', ')})\n` +
-          `• Перенесено готовых подарков: ${result.transferredCount}\n` +
-          `• Переключено дарителей: ${result.reassignedCount}`,
-      );
-    } else if (options.triggeredBy === 'auto') {
-      await notifyAdminTelegram(
-        '🤖 Авто-проверка дедлайна выполнена: все активные Санты уже заказали подарки, исключать никого не пришлось! 🎄',
-      );
+      } else if (options.triggeredBy === 'auto') {
+        await notifyAdminTelegram(
+          `🤖 Авто-проверка дедлайна (${dName}) выполнена: все активные Санты уже заказали подарки! 🎄`,
+        );
+      }
     }
 
-    return result;
+    settings.autoExcludedAt = settings.districts.svetly?.autoExcludedAt ?? new Date().toISOString();
+    await saveSettings(settings);
+
+    return combined;
   } finally {
     sweepInProgress = false;
   }
@@ -473,9 +559,12 @@ export function startAutoExcludeLoop(): void {
   const checkDeadline = async () => {
     try {
       const settings = await getSettings();
-      if (!settings.pairedAt || !settings.autoExcludeEnabled || settings.autoExcludedAt) {
-        return;
-      }
+      if (!settings.autoExcludeEnabled) return;
+      const dueDistricts = DISTRICT_IDS.filter(
+        (d) => settings.districts?.[d]?.pairedAt && !settings.districts?.[d]?.autoExcludedAt,
+      );
+      if (dueDistricts.length === 0) return;
+
       const deadlineMs = Date.parse(settings.autoExcludeDeadlineIso);
       if (!Number.isFinite(deadlineMs)) return;
       if (Date.now() >= deadlineMs) {

@@ -13,7 +13,12 @@ import type {
   MessengerChannel,
   Participant,
 } from '../src/types.ts';
-import { DEFAULT_AUTO_EXCLUDE_ISO, YARD_HOUSES } from '../src/lib/houses.ts';
+import {
+  ALL_HOUSES,
+  DEFAULT_AUTO_EXCLUDE_ISO,
+  type DistrictId,
+  normalizeDistrictId,
+} from '../src/lib/houses.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,6 +29,7 @@ const DB_FILE = path.join(DATA_DIR, 'santa.db');
 export interface ParticipantRow {
   id: string;
   nick: string;
+  district: string | null;
   building: number;
   entrance: number;
   interests: string;
@@ -57,7 +63,7 @@ function defaultSettings(): EventSettings {
   return {
     eventName: 'Тайный Санта',
     chatSize: 605,
-    buildingsCount: YARD_HOUSES.length,
+    buildingsCount: ALL_HOUSES.length,
     budget: '800–1000 ₽',
     pickupLocation:
       'WB: 3в, 5а, 3и · Ozon: 3в, 5б, 5а, 3и (без ваших личных заказов)',
@@ -68,6 +74,20 @@ function defaultSettings(): EventSettings {
     autoExcludeEnabled: true,
     autoExcludeDeadlineIso: DEFAULT_AUTO_EXCLUDE_ISO,
     autoExcludedAt: null,
+    districts: {
+      svetly: {
+        registrationOpen: true,
+        pairedAt: null,
+        pvzAnnouncedAt: null,
+        autoExcludedAt: null,
+      },
+      preobrazhensky: {
+        registrationOpen: true,
+        pairedAt: null,
+        pvzAnnouncedAt: null,
+        autoExcludedAt: null,
+      },
+    },
     helpers: [
       { id: 'h-1', nick: '@mondarink', building: 1, role: 'Главный организатор' },
       { id: 'h-2', nick: '@anna_helper', building: 5, role: 'Соорганизатор' },
@@ -90,10 +110,13 @@ function mapParticipant(row: ParticipantRow): Participant {
     row.order_marketplace === 'wb' || row.order_marketplace === 'ozon'
       ? row.order_marketplace
       : null;
+  const buildingNum = Number(row.building);
+  const district = normalizeDistrictId(row.district, buildingNum);
   return {
     id: row.id,
     nick: row.nick,
-    building: Number(row.building),
+    district,
+    building: buildingNum,
     entrance: Number(row.entrance),
     interests: row.interests,
     wishes: row.wishes,
@@ -191,6 +214,7 @@ export async function initDatabase(): Promise<void> {
       CREATE TABLE IF NOT EXISTS participants (
         id TEXT PRIMARY KEY,
         nick TEXT NOT NULL UNIQUE,
+        district TEXT NOT NULL DEFAULT 'svetly',
         building INTEGER NOT NULL,
         entrance INTEGER NOT NULL,
         interests TEXT NOT NULL,
@@ -211,6 +235,7 @@ export async function initDatabase(): Promise<void> {
         is_demo INTEGER NOT NULL DEFAULT 0
       );
 
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS district TEXT NOT NULL DEFAULT 'svetly';
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS preferred_messenger TEXT NOT NULL DEFAULT 'telegram';
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS max_chat_id TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS order_marketplace TEXT;
@@ -222,6 +247,7 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS santa_reminded_day TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS awaiting_bot_input TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS is_excluded INTEGER NOT NULL DEFAULT 0;
+      UPDATE participants SET district = 'preobrazhensky' WHERE building >= 100 AND district <> 'preobrazhensky';
 
       CREATE TABLE IF NOT EXISTS notifications (
         id TEXT PRIMARY KEY,
@@ -261,6 +287,7 @@ export async function initDatabase(): Promise<void> {
       CREATE TABLE IF NOT EXISTS participants (
         id TEXT PRIMARY KEY,
         nick TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        district TEXT NOT NULL DEFAULT 'svetly',
         building INTEGER NOT NULL,
         entrance INTEGER NOT NULL,
         interests TEXT NOT NULL,
@@ -318,6 +345,7 @@ export async function initDatabase(): Promise<void> {
     const pCols = sdb.prepare('PRAGMA table_info(participants)').all() as Array<{ name: string }>;
     const pColNames = new Set(pCols.map((c) => c.name));
     const extraCols = [
+      "district TEXT NOT NULL DEFAULT 'svetly'",
       "preferred_messenger TEXT NOT NULL DEFAULT 'telegram'",
       'max_chat_id TEXT',
       'order_marketplace TEXT',
@@ -336,6 +364,9 @@ export async function initDatabase(): Promise<void> {
         sdb.exec(`ALTER TABLE participants ADD COLUMN ${colDef}`);
       }
     }
+    sdb.exec(
+      "UPDATE participants SET district = 'preobrazhensky' WHERE building >= 100 AND district <> 'preobrazhensky'",
+    );
 
     const bCols = sdb.prepare('PRAGMA table_info(broadcasts)').all() as Array<{ name: string }>;
     if (!bCols.some((c) => c.name === 'max_sent_count')) {
@@ -371,8 +402,8 @@ export async function getSettings(): Promise<EventSettings> {
     parsed.eventName = 'Тайный Санта';
     changed = true;
   }
-  if (parsed.buildingsCount !== YARD_HOUSES.length) {
-    parsed.buildingsCount = YARD_HOUSES.length;
+  if (parsed.buildingsCount !== ALL_HOUSES.length) {
+    parsed.buildingsCount = ALL_HOUSES.length;
     changed = true;
   }
   if (parsed.pvzAnnouncedAt === undefined) {
@@ -430,6 +461,42 @@ export async function getSettings(): Promise<EventSettings> {
     parsed.autoExcludedAt = null;
     changed = true;
   }
+  if (!parsed.districts) {
+    parsed.districts = {
+      svetly: {
+        registrationOpen: parsed.registrationOpen ?? true,
+        pairedAt: parsed.pairedAt ?? null,
+        pvzAnnouncedAt: parsed.pvzAnnouncedAt ?? null,
+        autoExcludedAt: parsed.autoExcludedAt ?? null,
+      },
+      preobrazhensky: {
+        registrationOpen: true,
+        pairedAt: null,
+        pvzAnnouncedAt: null,
+        autoExcludedAt: null,
+      },
+    };
+    changed = true;
+  } else {
+    if (!parsed.districts.svetly) {
+      parsed.districts.svetly = {
+        registrationOpen: parsed.registrationOpen ?? true,
+        pairedAt: parsed.pairedAt ?? null,
+        pvzAnnouncedAt: parsed.pvzAnnouncedAt ?? null,
+        autoExcludedAt: parsed.autoExcludedAt ?? null,
+      };
+      changed = true;
+    }
+    if (!parsed.districts.preobrazhensky) {
+      parsed.districts.preobrazhensky = {
+        registrationOpen: true,
+        pairedAt: null,
+        pvzAnnouncedAt: null,
+        autoExcludedAt: null,
+      };
+      changed = true;
+    }
+  }
   if (changed) {
     await saveSettings(parsed);
   }
@@ -437,6 +504,12 @@ export async function getSettings(): Promise<EventSettings> {
 }
 
 export async function saveSettings(settings: EventSettings): Promise<void> {
+  if (settings.districts?.svetly) {
+    settings.registrationOpen = settings.districts.svetly.registrationOpen;
+    settings.pairedAt = settings.districts.svetly.pairedAt;
+    settings.pvzAnnouncedAt = settings.districts.svetly.pvzAnnouncedAt;
+    settings.autoExcludedAt = settings.districts.svetly.autoExcludedAt;
+  }
   const json = JSON.stringify(settings);
   if (DB_ENGINE === 'postgres') {
     await getPg().query(
@@ -514,6 +587,7 @@ export async function getParticipantRowByTelegramChatId(
 export async function insertParticipant(params: {
   id: string;
   nick: string;
+  district?: DistrictId;
   building: number;
   entrance: number;
   interests: string;
@@ -525,18 +599,20 @@ export async function insertParticipant(params: {
   registeredAt: string;
   isDemo?: boolean;
 }): Promise<void> {
+  const district = normalizeDistrictId(params.district, params.building);
   if (DB_ENGINE === 'postgres') {
     await getPg().query(
       `INSERT INTO participants (
-        id, nick, building, entrance, interests, wishes,
+        id, nick, district, building, entrance, interests, wishes,
         is_reserve_santa, consent_given, pin_code, preferred_messenger,
         telegram_link_token, telegram_chat_id, max_chat_id, pickup_code,
         assigned_recipient_id, gift_status, issue_note, covered_by_reserve_id,
         registered_at, is_demo
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, NULL, NULL, NULL, NULL, 'pending', NULL, NULL, $11, $12)`,
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11, NULL, NULL, NULL, NULL, 'pending', NULL, NULL, $12, $13)`,
       [
         params.id,
         params.nick,
+        district,
         params.building,
         params.entrance,
         params.interests,
@@ -553,16 +629,17 @@ export async function insertParticipant(params: {
     getSqlite()
       .prepare(
         `INSERT INTO participants (
-          id, nick, building, entrance, interests, wishes,
+          id, nick, district, building, entrance, interests, wishes,
           is_reserve_santa, consent_given, pin_code, preferred_messenger,
           telegram_link_token, telegram_chat_id, max_chat_id, pickup_code,
           assigned_recipient_id, gift_status, issue_note, covered_by_reserve_id,
           registered_at, is_demo
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, NULL, NULL, NULL, 'pending', NULL, NULL, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, NULL, NULL, NULL, 'pending', NULL, NULL, ?, ?)`,
       )
       .run(
         params.id,
         params.nick,
+        district,
         params.building,
         params.entrance,
         params.interests,
@@ -594,6 +671,11 @@ export async function updatePreferredMessenger(
 }
 
 export async function deleteParticipantById(targetId: string): Promise<void> {
+  const existing = await getParticipantRowById(targetId);
+  const district: DistrictId = existing
+    ? normalizeDistrictId(existing.district, Number(existing.building))
+    : 'svetly';
+
   if (DB_ENGINE === 'postgres') {
     const pool = getPg();
     const refRes = await pool.query(
@@ -608,11 +690,14 @@ export async function deleteParticipantById(targetId: string): Promise<void> {
           order_marketplace = NULL, order_pvz_address = NULL, pickup_target_date = NULL,
           pickup_day_label = NULL, pickup_code_text = NULL, pickup_qr_image = NULL,
           santa_reminded_day = NULL, awaiting_bot_input = NULL,
-          issue_note = NULL, covered_by_reserve_id = NULL`,
+          issue_note = NULL, covered_by_reserve_id = NULL
+         WHERE district = $1`,
+        [district],
       );
       const settings = await getSettings();
-      settings.pairedAt = null;
-      settings.pvzAnnouncedAt = null;
+      settings.districts[district].pairedAt = null;
+      settings.districts[district].pvzAnnouncedAt = null;
+      settings.districts[district].autoExcludedAt = null;
       await saveSettings(settings);
     }
   } else {
@@ -622,17 +707,21 @@ export async function deleteParticipantById(targetId: string): Promise<void> {
       .get(targetId) as { cnt: number };
     sdb.prepare('DELETE FROM participants WHERE id = ?').run(targetId);
     if (hadRef.cnt > 0) {
-      sdb.exec(
-        `UPDATE participants SET
-          assigned_recipient_id = NULL, pickup_code = NULL, gift_status = 'pending',
-          order_marketplace = NULL, order_pvz_address = NULL, pickup_target_date = NULL,
-          pickup_day_label = NULL, pickup_code_text = NULL, pickup_qr_image = NULL,
-          santa_reminded_day = NULL, awaiting_bot_input = NULL,
-          issue_note = NULL, covered_by_reserve_id = NULL`,
-      );
+      sdb
+        .prepare(
+          `UPDATE participants SET
+            assigned_recipient_id = NULL, pickup_code = NULL, gift_status = 'pending',
+            order_marketplace = NULL, order_pvz_address = NULL, pickup_target_date = NULL,
+            pickup_day_label = NULL, pickup_code_text = NULL, pickup_qr_image = NULL,
+            santa_reminded_day = NULL, awaiting_bot_input = NULL,
+            issue_note = NULL, covered_by_reserve_id = NULL
+           WHERE district = ?`,
+        )
+        .run(district);
       const settings = await getSettings();
-      settings.pairedAt = null;
-      settings.pvzAnnouncedAt = null;
+      settings.districts[district].pairedAt = null;
+      settings.districts[district].pvzAnnouncedAt = null;
+      settings.districts[district].autoExcludedAt = null;
       await saveSettings(settings);
     }
   }
@@ -1110,92 +1199,180 @@ export async function getParticipantRowByMaxChatId(
     .get(chatId) as unknown as ParticipantRow | undefined;
 }
 
+export interface LinkedBotUser {
+  id: string;
+  nick: string;
+  pin_code: string;
+  district: DistrictId;
+  building: number;
+}
+
 export async function linkTelegramByToken(
   token: string,
   chatId: string,
-): Promise<{ id: string; nick: string; pin_code: string } | null> {
+): Promise<LinkedBotUser | null> {
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query(
-      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram' WHERE telegram_link_token = $2 RETURNING id, nick, pin_code",
+      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram' WHERE telegram_link_token = $2 RETURNING id, nick, pin_code, district, building",
       [chatId, token],
     );
-    return (res.rows[0] as { id: string; nick: string; pin_code: string }) ?? null;
+    const r = res.rows[0] as
+      | { id: string; nick: string; pin_code: string; district: string | null; building: number }
+      | undefined;
+    if (!r) return null;
+    return {
+      id: r.id,
+      nick: r.nick,
+      pin_code: r.pin_code,
+      building: Number(r.building),
+      district: normalizeDistrictId(r.district, Number(r.building)),
+    };
   }
   const sdb = getSqlite();
   const row = sdb
-    .prepare('SELECT id, nick, pin_code FROM participants WHERE telegram_link_token = ?')
-    .get(token) as { id: string; nick: string; pin_code: string } | undefined;
+    .prepare('SELECT id, nick, pin_code, district, building FROM participants WHERE telegram_link_token = ?')
+    .get(token) as
+    | { id: string; nick: string; pin_code: string; district: string | null; building: number }
+    | undefined;
   if (!row) return null;
   sdb
     .prepare("UPDATE participants SET telegram_chat_id = ?, preferred_messenger = 'telegram' WHERE id = ?")
     .run(chatId, row.id);
-  return row;
+  return {
+    id: row.id,
+    nick: row.nick,
+    pin_code: row.pin_code,
+    building: Number(row.building),
+    district: normalizeDistrictId(row.district, Number(row.building)),
+  };
 }
 
 export async function linkTelegramByNick(
   nick: string,
   chatId: string,
-): Promise<{ id: string; nick: string; pin_code: string } | null> {
+): Promise<LinkedBotUser | null> {
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query(
-      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram' WHERE LOWER(nick) = LOWER($2) RETURNING id, nick, pin_code",
+      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram' WHERE LOWER(nick) = LOWER($2) RETURNING id, nick, pin_code, district, building",
       [chatId, nick],
     );
-    return (res.rows[0] as { id: string; nick: string; pin_code: string }) ?? null;
+    const r = res.rows[0] as
+      | { id: string; nick: string; pin_code: string; district: string | null; building: number }
+      | undefined;
+    if (!r) return null;
+    return {
+      id: r.id,
+      nick: r.nick,
+      pin_code: r.pin_code,
+      building: Number(r.building),
+      district: normalizeDistrictId(r.district, Number(r.building)),
+    };
   }
   const sdb = getSqlite();
   const row = sdb
-    .prepare('SELECT id, nick, pin_code FROM participants WHERE nick = ? COLLATE NOCASE')
-    .get(nick) as { id: string; nick: string; pin_code: string } | undefined;
+    .prepare('SELECT id, nick, pin_code, district, building FROM participants WHERE nick = ? COLLATE NOCASE')
+    .get(nick) as
+    | { id: string; nick: string; pin_code: string; district: string | null; building: number }
+    | undefined;
   if (!row) return null;
   sdb
     .prepare("UPDATE participants SET telegram_chat_id = ?, preferred_messenger = 'telegram' WHERE id = ?")
     .run(chatId, row.id);
-  return row;
+  return {
+    id: row.id,
+    nick: row.nick,
+    pin_code: row.pin_code,
+    building: Number(row.building),
+    district: normalizeDistrictId(row.district, Number(row.building)),
+  };
 }
 
 export async function linkMaxByToken(
   token: string,
   chatId: string,
-): Promise<{ id: string; nick: string; pin_code: string } | null> {
+): Promise<LinkedBotUser | null> {
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query(
-      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max' WHERE telegram_link_token = $2 RETURNING id, nick, pin_code",
+      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max' WHERE telegram_link_token = $2 RETURNING id, nick, pin_code, district, building",
       [chatId, token],
     );
-    return (res.rows[0] as { id: string; nick: string; pin_code: string }) ?? null;
+    const r = res.rows[0] as
+      | { id: string; nick: string; pin_code: string; district: string | null; building: number }
+      | undefined;
+    if (!r) return null;
+    return {
+      id: r.id,
+      nick: r.nick,
+      pin_code: r.pin_code,
+      building: Number(r.building),
+      district: normalizeDistrictId(r.district, Number(r.building)),
+    };
   }
   const sdb = getSqlite();
   const row = sdb
-    .prepare('SELECT id, nick, pin_code FROM participants WHERE telegram_link_token = ?')
-    .get(token) as { id: string; nick: string; pin_code: string } | undefined;
+    .prepare('SELECT id, nick, pin_code, district, building FROM participants WHERE telegram_link_token = ?')
+    .get(token) as
+    | { id: string; nick: string; pin_code: string; district: string | null; building: number }
+    | undefined;
   if (!row) return null;
   sdb
     .prepare("UPDATE participants SET max_chat_id = ?, preferred_messenger = 'max' WHERE id = ?")
     .run(chatId, row.id);
-  return row;
+  return {
+    id: row.id,
+    nick: row.nick,
+    pin_code: row.pin_code,
+    building: Number(row.building),
+    district: normalizeDistrictId(row.district, Number(row.building)),
+  };
 }
 
 export async function linkMaxByNick(
   nick: string,
   chatId: string,
-): Promise<{ id: string; nick: string; pin_code: string } | null> {
+): Promise<LinkedBotUser | null> {
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query(
-      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max' WHERE LOWER(nick) = LOWER($2) RETURNING id, nick, pin_code",
+      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max' WHERE LOWER(nick) = LOWER($2) RETURNING id, nick, pin_code, district, building",
       [chatId, nick],
     );
-    return (res.rows[0] as { id: string; nick: string; pin_code: string }) ?? null;
+    const r = res.rows[0] as
+      | { id: string; nick: string; pin_code: string; district: string | null; building: number }
+      | undefined;
+    if (!r) return null;
+    return {
+      id: r.id,
+      nick: r.nick,
+      pin_code: r.pin_code,
+      building: Number(r.building),
+      district: normalizeDistrictId(r.district, Number(r.building)),
+    };
   }
   const sdb = getSqlite();
   const row = sdb
-    .prepare('SELECT id, nick, pin_code FROM participants WHERE nick = ? COLLATE NOCASE')
-    .get(nick) as { id: string; nick: string; pin_code: string } | undefined;
+    .prepare('SELECT id, nick, pin_code, district, building FROM participants WHERE nick = ? COLLATE NOCASE')
+    .get(nick) as
+    | { id: string; nick: string; pin_code: string; district: string | null; building: number }
+    | undefined;
   if (!row) return null;
   sdb
     .prepare("UPDATE participants SET max_chat_id = ?, preferred_messenger = 'max' WHERE id = ?")
     .run(chatId, row.id);
-  return row;
+  return {
+    id: row.id,
+    nick: row.nick,
+    pin_code: row.pin_code,
+    building: Number(row.building),
+    district: normalizeDistrictId(row.district, Number(row.building)),
+  };
+}
+
+export async function wipeDistrictData(district: DistrictId): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('DELETE FROM participants WHERE district = $1', [district]);
+  } else {
+    getSqlite().prepare('DELETE FROM participants WHERE district = ?').run(district);
+  }
 }
 
 export async function wipeAllData(): Promise<void> {
