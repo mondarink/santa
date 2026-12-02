@@ -186,78 +186,150 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                  <th className="py-3 px-4">Санта (даритель)</th>
-                  <th className="py-3 px-4">Получатель</th>
-                  <th className="py-3 px-4">Канал Санты</th>
-                  <th className="py-3 px-4">Заказ и ПВЗ</th>
-                  <th className="py-3 px-4">Пожелания получателя</th>
-                  <th className="py-3 px-4 text-right">Карточка</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {pairedList.map((santa) => {
-                  const rec = santa.assignedRecipientId
-                    ? byId.get(santa.assignedRecipientId)!
-                    : null;
-                  if (!rec) return null;
+          <>
+            {/* Mobile Cards */}
+            <div className="md:hidden divide-y divide-slate-200">
+              {pairedList.map((santa) => {
+                const rec = santa.assignedRecipientId
+                  ? byId.get(santa.assignedRecipientId)!
+                  : null;
+                if (!rec) return null;
 
-                  return (
-                    <tr key={santa.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-3 px-4 align-top">
-                        <div className="font-semibold text-slate-900">{santa.nick}</div>
-                        <div className="text-xs text-slate-500 tabular-nums">
-                          {getHouseName(santa.building)} · Под. {santa.entrance}
+                return (
+                  <div key={santa.id} className="p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 text-xs space-y-0.5">
+                        <div>
+                          <span className="text-slate-500">Санта: </span>
+                          <span className="font-bold text-slate-900">{santa.nick}</span>
+                          <span className="text-slate-500">
+                            {' '}
+                            ({getHouseName(santa.building)}, п.{santa.entrance})
+                          </span>
                         </div>
-                      </td>
-                      <td className="py-3 px-4 align-top">
-                        <div className="font-semibold text-slate-900">{rec.nick}</div>
-                        <div className="text-xs text-slate-500 tabular-nums">
-                          {getHouseName(rec.building)} · Под. {rec.entrance}
+                        <div>
+                          <span className="text-slate-500">Дарит: </span>
+                          <span className="font-bold text-slate-900">{rec.nick}</span>
+                          <span className="text-slate-500">
+                            {' '}
+                            ({getHouseName(rec.building)}, п.{rec.entrance})
+                          </span>
                         </div>
-                      </td>
-                      <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
-                        {santa.telegramConnected ? (
-                          <span className="text-emerald-700 font-medium">Telegram подключён</span>
-                        ) : santa.maxConnected ? (
-                          <span className="text-emerald-700 font-medium">MAX подключён</span>
-                        ) : (
-                          <span className="text-amber-700">Не привязан</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
-                        {rec.orderMarketplace ? (
-                          <div>
-                            <span className="font-semibold text-slate-900">
-                              {rec.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'}
-                            </span>
-                            <div className="text-slate-500">{rec.orderPvzAddress}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSantaId(santa.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg shrink-0"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Детали
+                      </button>
+                    </div>
+
+                    <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 break-words whitespace-pre-wrap">
+                      <span className="font-semibold text-slate-600">Пожелания: </span>
+                      {rec.wishes}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span
+                        className={
+                          santa.telegramConnected || santa.maxConnected
+                            ? 'text-emerald-700 font-medium'
+                            : 'text-amber-700'
+                        }
+                      >
+                        {santa.telegramConnected
+                          ? 'Telegram подключён'
+                          : santa.maxConnected
+                            ? 'MAX подключён'
+                            : 'Бот не привязан'}
+                      </span>
+                      <span className="text-slate-600">
+                        {rec.orderMarketplace
+                          ? `${rec.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'} · ${rec.orderPvzAddress}`
+                          : 'Заказ не оформлен'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                    <th className="py-3 px-4">Санта (даритель)</th>
+                    <th className="py-3 px-4">Получатель</th>
+                    <th className="py-3 px-4">Канал Санты</th>
+                    <th className="py-3 px-4">Заказ и ПВЗ</th>
+                    <th className="py-3 px-4">Пожелания получателя</th>
+                    <th className="py-3 px-4 text-right">Карточка</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {pairedList.map((santa) => {
+                    const rec = santa.assignedRecipientId
+                      ? byId.get(santa.assignedRecipientId)!
+                      : null;
+                    if (!rec) return null;
+
+                    return (
+                      <tr key={santa.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-3 px-4 align-top">
+                          <div className="font-semibold text-slate-900">{santa.nick}</div>
+                          <div className="text-xs text-slate-500 tabular-nums">
+                            {getHouseName(santa.building)} · Под. {santa.entrance}
                           </div>
-                        ) : (
-                          <span className="text-slate-400">Ещё не заказан</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 align-top text-xs text-slate-600 max-w-xs truncate">
-                        {rec.wishes}
-                      </td>
-                      <td className="py-3 px-4 align-top text-right whitespace-nowrap">
-                        <button
-                          onClick={() => setSelectedSantaId(santa.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          Карточка
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top">
+                          <div className="font-semibold text-slate-900">{rec.nick}</div>
+                          <div className="text-xs text-slate-500 tabular-nums">
+                            {getHouseName(rec.building)} · Под. {rec.entrance}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
+                          {santa.telegramConnected ? (
+                            <span className="text-emerald-700 font-medium">Telegram подключён</span>
+                          ) : santa.maxConnected ? (
+                            <span className="text-emerald-700 font-medium">MAX подключён</span>
+                          ) : (
+                            <span className="text-amber-700">Не привязан</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
+                          {rec.orderMarketplace ? (
+                            <div>
+                              <span className="font-semibold text-slate-900">
+                                {rec.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'}
+                              </span>
+                              <div className="text-slate-500">{rec.orderPvzAddress}</div>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">Ещё не заказан</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 align-top text-xs text-slate-600 max-w-sm whitespace-pre-wrap break-words">
+                          {rec.wishes}
+                        </td>
+                        <td className="py-3 px-4 align-top text-right whitespace-nowrap">
+                          <button
+                            onClick={() => setSelectedSantaId(santa.id)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            Карточка
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </section>
 

@@ -564,35 +564,63 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 h-16 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Открыть навигацию"
-              className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-lg"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
+        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200">
+          <div className="h-14 sm:h-16 px-4 sm:px-8 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Открыть навигацию"
+                className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-lg"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
 
-            <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="hidden sm:inline text-slate-400 whitespace-nowrap">/admin</span>
-              <span className="hidden sm:inline text-slate-300" aria-hidden="true">
-                /
-              </span>
-              <h1 className="font-bold text-slate-900 truncate">{ADMIN_TITLES[adminTab]}</h1>
+              <div className="flex items-center gap-2 text-sm min-w-0">
+                <span className="hidden sm:inline text-slate-400 whitespace-nowrap">/admin</span>
+                <span className="hidden sm:inline text-slate-300" aria-hidden="true">
+                  /
+                </span>
+                <h1 className="font-bold text-slate-900 truncate">{ADMIN_TITLES[adminTab]}</h1>
+              </div>
             </div>
+
+            <button
+              onClick={() => setNewModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-bold text-white bg-[#E54B5E] hover:bg-[#D43B4E] rounded-xl transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span className="sm:inline hidden">Новая анкета</span>
+              <span className="sm:hidden">Анкета</span>
+            </button>
           </div>
 
-          <button
-            onClick={() => setNewModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#E54B5E] hover:bg-[#D43B4E] rounded-xl transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Новая анкета
-          </button>
+          <div className="lg:hidden flex items-center gap-1.5 px-4 pb-2.5 overflow-x-auto">
+            {ADMIN_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = adminTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setAdminTab(item.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                    active
+                      ? 'bg-[#E54B5E] text-white font-bold'
+                      : 'bg-slate-100 text-slate-700 font-medium'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{item.label}</span>
+                  {item.id === 'participants' && (
+                    <span className="opacity-80 tabular-nums">({mainCount})</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-8 max-w-6xl w-full mx-auto space-y-6">
+        <main className="flex-1 p-3 sm:p-8 max-w-6xl w-full mx-auto space-y-5 sm:space-y-6">
           {adminState.usingDefaultPassword && (
             <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
               <span>

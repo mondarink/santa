@@ -511,9 +511,165 @@ export function PickupDeskView({
         </div>
       </section>
 
-      {/* Orders & Codes Table */}
+      {/* Orders & Codes List */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile Cards */}
+        <div className="md:hidden divide-y divide-slate-200">
+          {filtered.map((recipient) => {
+            const santa = santaForRecipient.get(recipient.id);
+            const reserveCover = recipient.coveredByReserveId
+              ? byId.get(recipient.coveredByReserveId)
+              : undefined;
+            const badge = STATUS_BADGE_MAP[recipient.giftStatus];
+
+            return (
+              <div key={recipient.id} className="p-4 space-y-2.5 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-sm text-slate-900">{recipient.nick}</div>
+                    <div className="text-slate-500 tabular-nums">
+                      {getHouseName(recipient.building)} · Подъезд {recipient.entrance}
+                    </div>
+                  </div>
+                  <span className={`${badge.className} text-right shrink-0`}>{badge.label}</span>
+                </div>
+
+                <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 space-y-1">
+                  <div>
+                    <span className="text-slate-500">Дарит: </span>
+                    {reserveCover ? (
+                      <span className="font-semibold text-orange-700">
+                        Резерв: {reserveCover.nick} (вместо {santa?.nick ?? '—'})
+                      </span>
+                    ) : santa ? (
+                      <span className="font-medium text-slate-900">
+                        {santa.nick} ({getHouseName(santa.building)})
+                        {santa.isExcluded && (
+                          <span className="text-red-700 font-semibold"> (исключён)</span>
+                        )}
+                      </span>
+                    ) : (
+                      '—'
+                    )}
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Заказ: </span>
+                    {recipient.orderMarketplace ? (
+                      <span className="font-medium text-slate-900">
+                        {recipient.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'} ·{' '}
+                        {recipient.orderPvzAddress}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">Ещё не оформлен</span>
+                    )}
+                  </div>
+                  {recipient.pickupDayLabel && (
+                    <div>
+                      <span className="text-slate-500">Выдача: </span>
+                      <span className="font-medium text-slate-900">{recipient.pickupDayLabel}</span>
+                      {(recipient.pickupCodeText || recipient.hasPickupQrImage) && (
+                        <span className="ml-1.5 font-mono font-bold text-emerald-700">
+                          · {recipient.pickupCodeText ?? 'QR-скрин'}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {recipient.giftStatus === 'issue' && recipient.issueNote && (
+                    <div className="text-red-700">Проблема: {recipient.issueNote}</div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {santa &&
+                    !santa.isExcluded &&
+                    (recipient.giftStatus === 'pending' ||
+                      (recipient.giftStatus === 'issue' && !recipient.orderMarketplace)) && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleExcluded(santa.id, true)}
+                        className="px-2.5 py-1.5 font-semibold text-red-700 bg-red-50 rounded-lg"
+                      >
+                        Исключить Санту
+                      </button>
+                    )}
+
+                  {recipient.giftStatus === 'issue' ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateGiftStatus(recipient.id, {
+                          giftStatus: 'picked_up',
+                          issueNote: null,
+                        })
+                      }
+                      className="px-2.5 py-1.5 font-semibold text-emerald-700 bg-emerald-50 rounded-lg"
+                    >
+                      Вопрос решён
+                    </button>
+                  ) : (
+                    <>
+                      {recipient.giftStatus !== 'picked_up' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateGiftStatus(recipient.id, {
+                              giftStatus: 'picked_up',
+                              issueNote: null,
+                            })
+                          }
+                          className="px-2.5 py-1.5 font-medium text-emerald-700 bg-emerald-50 rounded-lg"
+                        >
+                          Получен
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIssueDraftId(recipient.id);
+                          setIssueText('');
+                        }}
+                        className="px-2.5 py-1.5 font-medium text-red-700 bg-white border border-red-200 rounded-lg"
+                      >
+                        Проблема
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {issueDraftId === recipient.id && (
+                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                    <input
+                      type="text"
+                      value={issueText}
+                      onChange={(e) => setIssueText(e.target.value)}
+                      placeholder="Причина (не заказал, не подошёл код)..."
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+                    />
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setIssueDraftId(null)}
+                        className="px-2 py-1 text-xs text-slate-600"
+                      >
+                        Отмена
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleReportIssue(recipient.id)}
+                        className="px-2.5 py-1 text-xs font-semibold text-white bg-red-600 rounded"
+                      >
+                        Зафиксировать
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Desktop Table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">

@@ -345,94 +345,105 @@ export function ParticipantsView({
             </div>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                  <th className="py-3 px-4">Участник и дом</th>
-                  <th className="py-3 px-4">Интересы и пожелания</th>
-                  <th className="py-3 px-4">PIN и мессенджер</th>
-                  <th className="py-3 px-4">Заказ и ПВЗ (для соседа)</th>
-                  <th className="py-3 px-4">Кому дарит</th>
-                  <th className="py-3 px-4">Статус</th>
-                  <th className="py-3 px-4 text-right">Действие</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {filtered.map((p) => {
-                  const linked = p.telegramConnected || p.maxConnected;
-                  const recipient = p.assignedRecipientId
-                    ? byId.get(p.assignedRecipientId)
-                    : undefined;
-                  const missingOutgoingOrder = hasUnorderedOutgoing(p);
-                  return (
-                    <tr
-                      key={p.id}
-                      className={`hover:bg-slate-50/70 transition-colors ${
-                        p.isExcluded ? 'bg-red-50/40' : ''
-                      }`}
-                    >
-                      <td className="py-3 px-4 align-top">
-                        <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+          <>
+            {/* Mobile Cards */}
+            <div className="md:hidden divide-y divide-slate-200">
+              {filtered.map((p) => {
+                const linked = p.telegramConnected || p.maxConnected;
+                const recipient = p.assignedRecipientId
+                  ? byId.get(p.assignedRecipientId)
+                  : undefined;
+                const missingOutgoingOrder = hasUnorderedOutgoing(p);
+
+                return (
+                  <div
+                    key={p.id}
+                    className={`p-4 space-y-3 ${p.isExcluded ? 'bg-red-50/40' : ''}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-sm text-slate-900 break-words flex flex-wrap items-center gap-x-1.5">
                           <span>{p.nick}</span>
                           {p.isExcluded && (
                             <span className="text-[11px] font-bold text-red-700">· Исключён</span>
                           )}
-                        </div>
-                        <div className="text-xs text-slate-500 tabular-nums mt-0.5">
-                          <span className="font-medium text-slate-700">
-                            {getDistrictMeta(p.district).shortName}
-                          </span>{' '}
-                          · {getHouseName(p.building)} · Подъезд {p.entrance}
                           {p.isReserveSanta && (
-                            <span className="text-orange-700 font-semibold"> · Резерв</span>
+                            <span className="text-[11px] font-semibold text-orange-700">
+                              · Резерв
+                            </span>
                           )}
                         </div>
-                      </td>
-                      <td className="py-3 px-4 align-top max-w-xs">
-                        <div className="text-xs font-medium text-slate-800">{p.interests}</div>
-                        <div className="text-xs text-slate-500 mt-0.5 line-clamp-2">{p.wishes}</div>
-                      </td>
-                      <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
-                        <div className="font-mono text-slate-800 tabular-nums">PIN {p.pinCode}</div>
-                        {linked ? (
-                          <div className="text-emerald-700 font-medium">
-                            {p.telegramConnected && p.maxConnected
-                              ? 'ТГ + MAX подключены'
-                              : p.telegramConnected
-                                ? 'Telegram подключён'
-                                : 'MAX подключён'}
-                          </div>
-                        ) : (
-                          <div className="text-amber-700 font-medium">
-                            {p.preferredMessenger === 'max' ? 'Ждёт MAX' : 'Ждёт Telegram'} (не
-                            привязан)
+                        <div className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                          <span className="font-semibold text-slate-800">
+                            {getDistrictMeta(p.district).shortName}
+                          </span>{' '}
+                          · {getHouseName(p.building)}, подъезд {p.entrance}
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <div className="text-xs font-mono font-semibold text-slate-800 tabular-nums">
+                          PIN {p.pinCode}
+                        </div>
+                        <div
+                          className={`text-[11px] font-medium ${
+                            linked ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {p.telegramConnected && p.maxConnected
+                            ? 'ТГ + MAX'
+                            : p.telegramConnected
+                              ? 'Telegram'
+                              : p.maxConnected
+                                ? 'MAX'
+                                : p.preferredMessenger === 'max'
+                                  ? 'Ждёт MAX'
+                                  : 'Ждёт ТГ'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-3 space-y-1.5 text-xs">
+                      <div className="text-slate-800 break-words whitespace-pre-wrap">
+                        <span className="font-semibold text-slate-600">Интересы: </span>
+                        {p.interests}
+                      </div>
+                      <div className="text-slate-700 break-words whitespace-pre-wrap">
+                        <span className="font-semibold text-slate-600">Пожелания: </span>
+                        {p.wishes}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <div className="bg-white border border-slate-200/80 rounded-lg p-2.5">
+                        <div className="text-[11px] text-slate-500">Входящий подарок</div>
+                        <div className="mt-0.5 font-medium text-slate-800 break-words">
+                          {p.isExcluded ? (
+                            <span className="text-red-700">Исключён</span>
+                          ) : p.isReserveSanta ? (
+                            <span className="text-slate-500">Резерв</span>
+                          ) : (
+                            <span className={STATUS_TEXT_CLASS[p.giftStatus]}>
+                              {STATUS_LABEL[p.giftStatus]}
+                            </span>
+                          )}
+                        </div>
+                        {p.orderMarketplace && (
+                          <div className="text-[11px] text-slate-500 mt-0.5 break-words">
+                            {p.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'} · {p.orderPvzAddress}
                           </div>
                         )}
-                      </td>
-                      <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">
-                        {p.isReserveSanta ? (
-                          <span className="text-slate-400">—</span>
-                        ) : p.orderMarketplace ? (
-                          <div>
-                            <div className="font-semibold text-slate-900">
-                              {p.orderMarketplace === 'ozon' ? 'Ozon' : 'Wildberries'}
-                            </div>
-                            <div className="text-slate-500">{p.orderPvzAddress}</div>
-                            {p.pickupDayLabel && (
-                              <div className="text-orange-700 mt-0.5">{p.pickupDayLabel}</div>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-slate-400">Ещё не заказан (входящий)</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">
+                      </div>
+
+                      <div className="bg-white border border-slate-200/80 rounded-lg p-2.5">
+                        <div className="text-[11px] text-slate-500">Кому дарит</div>
                         {recipient ? (
-                          <div>
-                            <div className="font-medium text-slate-900">{recipient.nick}</div>
+                          <>
+                            <div className="mt-0.5 font-medium text-slate-900 break-words">
+                              {recipient.nick}
+                            </div>
                             <div
-                              className={`tabular-nums ${
+                              className={`text-[11px] mt-0.5 tabular-nums ${
                                 missingOutgoingOrder
                                   ? 'text-red-700 font-semibold'
                                   : 'text-slate-500'
@@ -440,63 +451,207 @@ export function ParticipantsView({
                             >
                               {getHouseName(recipient.building)} ·{' '}
                               {recipient.orderMarketplace
-                                ? `${recipient.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'}`
+                                ? recipient.orderMarketplace === 'ozon'
+                                  ? 'Ozon'
+                                  : 'WB'
                                 : 'не заказал!'}
                             </div>
-                          </div>
+                          </>
                         ) : (
-                          <span className="text-slate-400">
+                          <div className="mt-0.5 text-slate-400">
                             {p.isReserveSanta ? 'В резерве' : 'Не распределён'}
-                          </span>
+                          </div>
                         )}
-                      </td>
-                      <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
-                        {p.isExcluded ? (
-                          <span className="text-red-700 font-semibold">Исключён из игры</span>
-                        ) : p.isReserveSanta ? (
-                          <span className="text-slate-500">Готов к подстраховке</span>
-                        ) : (
-                          <span className={STATUS_TEXT_CLASS[p.giftStatus]}>
-                            {STATUS_LABEL[p.giftStatus]}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 align-top text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          {!p.isReserveSanta && (
-                            <button
-                              type="button"
-                              onClick={() => onToggleExcluded(p.id, !p.isExcluded)}
-                              title={
-                                p.isExcluded
-                                  ? 'Вернуть участника в игру'
-                                  : 'Исключить из игры (если не купил подарок)'
-                              }
-                              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded transition-colors ${
-                                p.isExcluded
-                                  ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
-                                  : 'text-red-700 hover:bg-red-50'
-                              }`}
-                            >
-                              <UserX className="w-3.5 h-3.5" />
-                              {p.isExcluded ? 'Вернуть' : 'Исключить'}
-                            </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      {!p.isReserveSanta && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleExcluded(p.id, !p.isExcluded)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
+                            p.isExcluded
+                              ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                              : 'text-red-700 bg-white border-red-200 hover:bg-red-50'
+                          }`}
+                        >
+                          <UserX className="w-3.5 h-3.5" />
+                          {p.isExcluded ? 'Вернуть' : 'Исключить'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onDeleteParticipant(p.id)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 hover:text-red-600 rounded-lg transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Удалить
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                    <th className="py-3 px-4">Участник и дом</th>
+                    <th className="py-3 px-4">Интересы и пожелания</th>
+                    <th className="py-3 px-4">PIN и мессенджер</th>
+                    <th className="py-3 px-4">Заказ и ПВЗ (для соседа)</th>
+                    <th className="py-3 px-4">Кому дарит</th>
+                    <th className="py-3 px-4">Статус</th>
+                    <th className="py-3 px-4 text-right">Действие</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {filtered.map((p) => {
+                    const linked = p.telegramConnected || p.maxConnected;
+                    const recipient = p.assignedRecipientId
+                      ? byId.get(p.assignedRecipientId)
+                      : undefined;
+                    const missingOutgoingOrder = hasUnorderedOutgoing(p);
+                    return (
+                      <tr
+                        key={p.id}
+                        className={`hover:bg-slate-50/70 transition-colors ${
+                          p.isExcluded ? 'bg-red-50/40' : ''
+                        }`}
+                      >
+                        <td className="py-3 px-4 align-top">
+                          <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                            <span>{p.nick}</span>
+                            {p.isExcluded && (
+                              <span className="text-[11px] font-bold text-red-700">· Исключён</span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                            <span className="font-medium text-slate-700">
+                              {getDistrictMeta(p.district).shortName}
+                            </span>{' '}
+                            · {getHouseName(p.building)} · Подъезд {p.entrance}
+                            {p.isReserveSanta && (
+                              <span className="text-orange-700 font-semibold"> · Резерв</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top max-w-sm">
+                          <div className="text-xs font-medium text-slate-800 whitespace-pre-wrap break-words">
+                            {p.interests}
+                          </div>
+                          <div className="text-xs text-slate-500 mt-1 whitespace-pre-wrap break-words">
+                            {p.wishes}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
+                          <div className="font-mono text-slate-800 tabular-nums">PIN {p.pinCode}</div>
+                          {linked ? (
+                            <div className="text-emerald-700 font-medium">
+                              {p.telegramConnected && p.maxConnected
+                                ? 'ТГ + MAX подключены'
+                                : p.telegramConnected
+                                  ? 'Telegram подключён'
+                                  : 'MAX подключён'}
+                            </div>
+                          ) : (
+                            <div className="text-amber-700 font-medium">
+                              {p.preferredMessenger === 'max' ? 'Ждёт MAX' : 'Ждёт Telegram'} (не
+                              привязан)
+                            </div>
                           )}
-                          <button
-                            onClick={() => onDeleteParticipant(p.id)}
-                            aria-label={`Удалить анкету ${p.nick}`}
-                            className="p-1.5 text-slate-400 hover:text-red-600 rounded transition-colors"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">
+                          {p.isReserveSanta ? (
+                            <span className="text-slate-400">—</span>
+                          ) : p.orderMarketplace ? (
+                            <div>
+                              <div className="font-semibold text-slate-900">
+                                {p.orderMarketplace === 'ozon' ? 'Ozon' : 'Wildberries'}
+                              </div>
+                              <div className="text-slate-500">{p.orderPvzAddress}</div>
+                              {p.pickupDayLabel && (
+                                <div className="text-orange-700 mt-0.5">{p.pickupDayLabel}</div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">Ещё не заказан (входящий)</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">
+                          {recipient ? (
+                            <div>
+                              <div className="font-medium text-slate-900">{recipient.nick}</div>
+                              <div
+                                className={`tabular-nums ${
+                                  missingOutgoingOrder
+                                    ? 'text-red-700 font-semibold'
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                {getHouseName(recipient.building)} ·{' '}
+                                {recipient.orderMarketplace
+                                  ? `${recipient.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'}`
+                                  : 'не заказал!'}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">
+                              {p.isReserveSanta ? 'В резерве' : 'Не распределён'}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
+                          {p.isExcluded ? (
+                            <span className="text-red-700 font-semibold">Исключён из игры</span>
+                          ) : p.isReserveSanta ? (
+                            <span className="text-slate-500">Готов к подстраховке</span>
+                          ) : (
+                            <span className={STATUS_TEXT_CLASS[p.giftStatus]}>
+                              {STATUS_LABEL[p.giftStatus]}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 align-top text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            {!p.isReserveSanta && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleExcluded(p.id, !p.isExcluded)}
+                                title={
+                                  p.isExcluded
+                                    ? 'Вернуть участника в игру'
+                                    : 'Исключить из игры (если не купил подарок)'
+                                }
+                                className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded transition-colors ${
+                                  p.isExcluded
+                                    ? 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+                                    : 'text-red-700 hover:bg-red-50'
+                                }`}
+                              >
+                                <UserX className="w-3.5 h-3.5" />
+                                {p.isExcluded ? 'Вернуть' : 'Исключить'}
+                              </button>
+                            )}
+                            <button
+                              onClick={() => onDeleteParticipant(p.id)}
+                              aria-label={`Удалить анкету ${p.nick}`}
+                              className="p-1.5 text-slate-400 hover:text-red-600 rounded transition-colors"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
