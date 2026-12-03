@@ -49,7 +49,6 @@ import {
   getPickupDayOptions,
   ORDER_DEADLINE_LABEL,
 } from '../lib/houses';
-import giftPackageImg from '../assets/images/gift_mandarin_package_1795869015081.jpg';
 import { WinterMotionBackdrop } from './WinterMotionBackdrop';
 
 interface PublicResidentSiteProps {
@@ -226,7 +225,6 @@ export function PublicResidentSite({
   onRefreshStats,
   onGoToAdmin,
 }: PublicResidentSiteProps) {
-  const [imageFailed, setImageFailed] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [activeMode, setActiveMode] = useState<'register' | 'cabinet'>('register');
 
@@ -770,14 +768,13 @@ export function PublicResidentSite({
 
         <main className="relative z-10 flex-1">
           {/* HERO */}
-          <section className="max-w-5xl mx-auto px-4 sm:px-6 pt-10 sm:pt-14 pb-8">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
-              <motion.div
-                initial={{ opacity: 0, y: 18 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.48, ease: EASE_OUT }}
-                className="lg:col-span-7 flex flex-col justify-center space-y-5"
-              >
+          <section className="max-w-3xl mx-auto px-4 sm:px-6 pt-8 sm:pt-12 pb-4">
+            <motion.div
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.48, ease: EASE_OUT }}
+              className="flex flex-col justify-center space-y-4"
+            >
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-[#5E554F]">
                   <span className="font-semibold text-[#D63348]">Микрорайон Светлый</span>
                   <span aria-hidden="true">·</span>
@@ -882,46 +879,6 @@ export function PublicResidentSite({
                   </motion.button>
                 </div>
               </motion.div>
-
-              <motion.div
-                initial={{ opacity: 0, y: 22, scale: 0.98 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{ duration: 0.55, delay: 0.08, ease: EASE_OUT }}
-                whileHover={{ y: -4 }}
-                className="lg:col-span-5"
-              >
-                <div className="h-full bg-white rounded-3xl overflow-hidden border border-stone-200/80 shadow-[0_22px_50px_-24px_rgba(24,20,18,0.16)] flex flex-col">
-                  <div className="relative flex-1 min-h-[250px] bg-stone-100 overflow-hidden">
-                    {!imageFailed ? (
-                      <motion.img
-                        src={giftPackageImg}
-                        alt="Новогодний подарок от 800 до 1000 рублей с мандарином"
-                        referrerPolicy="no-referrer"
-                        onError={() => setImageFailed(true)}
-                        whileHover={{ scale: 1.03 }}
-                        transition={{ duration: 0.45, ease: EASE_OUT }}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center bg-gradient-to-br from-orange-50 to-amber-50">
-                        <Gift className="w-10 h-10 text-[#D63348] mb-3" />
-                        <div className="text-base font-bold text-[#181412]">
-                          Подарок от 800 до 1000 ₽ с WB или Ozon
-                        </div>
-                      </div>
-                    )}
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/35 via-black/10 to-transparent"
-                    />
-                  </div>
-                  <div className="px-5 py-3.5 flex items-center justify-between gap-2 text-xs text-[#5E554F] bg-white">
-                    <span className="font-semibold text-[#181412]">Без квартир и телефонов</span>
-                    <span>Только имя, дом и подъезд</span>
-                  </div>
-                </div>
-              </motion.div>
-            </div>
           </section>
 
           {/* MAIN WORKSPACE: STEP-BY-STEP CARDS (ONE OPEN CARD, OTHERS COLLAPSED & EXPANDABLE) */}
