@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -1409,6 +1410,31 @@ async function startServer() {
 
   const httpServer = http.createServer(app);
 
+  const isPreoRequest = (req: express.Request): boolean => {
+    const p = req.path.toLowerCase();
+    if (p === '/preo' || p === '/preo/') return true;
+    const raw = String(req.query.r ?? req.query.district ?? '').trim().toLowerCase();
+    return raw === 'preo' || raw === 'preobrazhensky' || raw === 'p';
+  };
+
+  const rewriteHtmlForDistrict = (html: string, preo: boolean): string => {
+    if (!preo) return html;
+    return html
+      .replace(/<title>[\s\S]*?<\/title>/i, '<title>Тайный Санта — Преображенский</title>')
+      .replace(
+        /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+        '<meta name="description" content="Новогодний «Тайный Санта» для соседей Преображенского: запись на сайте, привязка бота ТГ/MAX, жеребьёвка и заказ подарка на WB или Ozon с передачей кода выдачи." />',
+      )
+      .replace(
+        /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+        '<meta property="og:title" content="Тайный Санта — Преображенский" />',
+      )
+      .replace(
+        /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+        '<meta property="og:description" content="Новогодний обмен подарками среди соседей Преображенского: заказ на WB/Ozon в ближайший ПВЗ и передача кода выдачи через бота." />',
+      );
+  };
+
   if (process.env.NODE_ENV !== 'production') {
     const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
       createViteServer({
@@ -1423,6 +1449,16 @@ async function startServer() {
     app.use(async (req, res, next) => {
       try {
         const vite = await vitePromise;
+        if (
+          req.method === 'GET' &&
+          (req.path === '/' || req.path === '/preo' || req.path === '/preo/')
+        ) {
+          const rawHtml = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf-8');
+          const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+          const finalHtml = rewriteHtmlForDistrict(transformed, isPreoRequest(req));
+          res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').end(finalHtml);
+          return;
+        }
         vite.middlewares(req, res, next);
       } catch (err) {
         next(err);
@@ -1430,9 +1466,13 @@ async function startServer() {
     });
   } else {
     const distPath = path.join(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.use(express.static(distPath, { index: false }));
+    app.get('*', (req, res) => {
+      const html = fs.readFileSync(path.join(distPath, 'index.html'), 'utf-8');
+      res
+        .status(200)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(rewriteHtmlForDistrict(html, isPreoRequest(req)));
     });
   }
 

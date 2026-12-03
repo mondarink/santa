@@ -222,6 +222,10 @@ const INTEREST_PRESETS = [
 
 function getInitialDistrictFromUrl(): DistrictId {
   if (typeof window === 'undefined') return 'svetly';
+  const pathname = window.location.pathname.toLowerCase();
+  if (pathname === '/preo' || pathname.startsWith('/preo/')) {
+    return 'preobrazhensky';
+  }
   const params = new URLSearchParams(window.location.search);
   const raw = (params.get('district') || params.get('r') || '').trim().toLowerCase();
   if (raw === 'preo' || raw === 'preobrazhensky' || raw === 'p') {
@@ -590,7 +594,7 @@ export function PublicResidentSite({
     if (activeDistrict === 'preobrazhensky') {
       document.title = 'Тайный Санта — Преображенский';
     } else {
-      document.title = 'Тайный Санта — Микрорайон Светлый';
+      document.title = 'Тайный Санта — Светлый, Чижи и Подзолкова 21';
     }
   }, [activeDistrict]);
 
@@ -736,7 +740,7 @@ export function PublicResidentSite({
               </button>
 
               <a
-                href="/"
+                href={activeDistrict === 'preobrazhensky' ? '/?r=preo' : '/'}
                 className="inline-flex items-center gap-2 text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
               >
                 <Gift className="w-5 h-5 text-[#F5C97B]" />
@@ -881,10 +885,24 @@ export function PublicResidentSite({
                 transition={{ duration: 0.45, ease: EASE_OUT }}
                 className="max-w-[470px] space-y-4"
               >
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-white/85">
-                  <span>{activeDistrictMeta.name}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>Красноярск</span>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-white/90">
+                  {activeDistrict === 'svetly' ? (
+                    <>
+                      <span>Микрорайон Светлый</span>
+                      <span aria-hidden="true">·</span>
+                      <span>ЖК «Чижи»</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Подзолкова 21</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Красноярск</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>{activeDistrictMeta.name}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Красноярск</span>
+                    </>
+                  )}
                 </div>
 
                 <h1
@@ -896,7 +914,9 @@ export function PublicResidentSite({
                 </h1>
 
                 <p className="text-[14px] sm:text-[15px] text-white/90 leading-[1.55]">
-                  Дарим соседям подарки от{' '}
+                  {activeDistrict === 'svetly'
+                    ? 'Дарим соседям Светлого, «Чижей» и Подзолкова 21 подарки от '
+                    : 'Дарим соседям подарки от '}
                   <strong className="text-white font-bold">800 до 1000 ₽</strong>. Заказываем на{' '}
                   <strong className="text-[#F9A8D4] font-bold">Wildberries</strong> или{' '}
                   <strong className="text-[#93C5FD] font-bold">Ozon</strong> в ближайший ПВЗ, а код
@@ -2850,7 +2870,11 @@ export function PublicResidentSite({
             <div className="flex items-center gap-2">
               <HeartHandshake className="w-4 h-4 text-[#D92638]" />
               <span className="font-bold text-[#1C1917]">
-                Тайный Санта · {activeDistrictMeta.name} · Красноярск
+                Тайный Санта ·{' '}
+                {activeDistrict === 'svetly'
+                  ? 'Светлый, «Чижи» и Подзолкова 21'
+                  : activeDistrictMeta.name}{' '}
+                · Красноярск
               </span>
             </div>
             <button
