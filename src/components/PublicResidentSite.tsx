@@ -722,12 +722,6 @@ export function PublicResidentSite({
             </a>
 
             <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#5E554F]">
-              <a
-                href="#steps"
-                className="hover:text-[#181412] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-              >
-                Шаги игры
-              </a>
               <button
                 type="button"
                 onClick={() => openTab('register')}
@@ -742,6 +736,12 @@ export function PublicResidentSite({
               >
                 Кабинет
               </button>
+              <a
+                href="#steps"
+                className="hover:text-[#181412] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+              >
+                Шаги игры
+              </a>
               <a
                 href="#ideas"
                 className="hover:text-[#181412] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
@@ -921,114 +921,6 @@ export function PublicResidentSite({
                   </div>
                 </div>
               </motion.div>
-            </div>
-          </section>
-
-          {/* COLLAPSIBLE HOW THE GAME WORKS (ONLY ACTIVE STEP VISIBLE BY DEFAULT, OTHERS EXPANDABLE) */}
-          <section id="steps" className="max-w-5xl mx-auto px-4 sm:px-6 py-6 scroll-mt-20">
-            <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
-              <div>
-                <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#181412]">
-                  Как проходит игра
-                </h2>
-                <p className="text-xs sm:text-sm text-[#5E554F] mt-0.5">
-                  Сейчас открыт текущий шаг — нажмите на любой другой этап, чтобы развернуть
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-2.5">
-              {overviewSteps.map((item, idx) => {
-                const Icon = item.icon;
-                const isOpen = openOverviewStepIndex === idx;
-                const isCurrentActive = idx === activeOverviewStepIndex;
-                return (
-                  <motion.div
-                    key={item.num}
-                    layout
-                    transition={{ duration: 0.22, ease: EASE_OUT }}
-                    className={`rounded-2xl border overflow-hidden transition-colors ${
-                      isCurrentActive
-                        ? 'bg-white border-[#D63348]/45 shadow-[0_14px_34px_-18px_rgba(214,51,72,0.26)]'
-                        : isOpen
-                          ? 'bg-white border-stone-300 shadow-[0_10px_28px_-20px_rgba(24,20,18,0.16)]'
-                          : 'bg-white/80 border-stone-200/80 hover:border-stone-300'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => toggleOverviewStep(idx)}
-                      aria-expanded={isOpen}
-                      className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span
-                          className={`text-xs font-mono font-bold tabular-nums shrink-0 ${
-                            isCurrentActive ? 'text-[#D63348]' : 'text-[#5E554F]'
-                          }`}
-                        >
-                          {item.num}
-                        </span>
-                        <Icon
-                          className={`w-4 h-4 shrink-0 ${
-                            isCurrentActive ? 'text-[#D63348]' : 'text-[#5E554F]'
-                          }`}
-                        />
-                        <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="text-sm font-extrabold text-[#181412]">
-                            {item.title}
-                          </span>
-                          <span className="text-xs text-[#5E554F] tabular-nums">
-                            · {item.when}
-                            {isCurrentActive ? ' · Действующий шаг' : ''}
-                          </span>
-                        </div>
-                      </div>
-
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#5E554F] shrink-0">
-                        <span className="hidden sm:inline">
-                          {isOpen ? 'Свернуть' : 'Развернуть'}
-                        </span>
-                        <motion.span
-                          animate={{ rotate: isOpen ? 180 : 0 }}
-                          transition={{ duration: 0.2 }}
-                          className="inline-flex"
-                        >
-                          <ChevronDown className="w-4 h-4" />
-                        </motion.span>
-                      </span>
-                    </button>
-
-                    <AnimatePresence initial={false}>
-                      {isOpen && (
-                        <motion.div
-                          initial={{ opacity: 0, y: -4 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: -4 }}
-                          transition={{ duration: 0.18, ease: EASE_OUT }}
-                          className="px-4 sm:px-5 pb-4 pt-2.5 border-t border-stone-200/60 bg-white/95 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                        >
-                          <div className="space-y-1 max-w-3xl">
-                            <div className="text-xs font-bold text-[#181412]">{item.short}</div>
-                            <p className="text-xs sm:text-sm text-[#5E554F] leading-relaxed">
-                              {item.detail}
-                            </p>
-                          </div>
-                          {item.targetMode && (
-                            <button
-                              type="button"
-                              onClick={() => openTab(item.targetMode!)}
-                              className="px-4 py-2 text-xs font-bold text-[#181412] bg-[#F8F6F1] hover:bg-stone-200/70 border border-stone-200 rounded-xl transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
-                            >
-                              {item.ctaLabel}
-                            </button>
-                          )}
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </motion.div>
-                );
-              })}
             </div>
           </section>
 
@@ -2720,6 +2612,114 @@ export function PublicResidentSite({
                 )}
               </AnimatePresence>
             </motion.div>
+          </section>
+
+          {/* COLLAPSIBLE HOW THE GAME WORKS (BELOW REGISTRATION FOR FASTER SIGN-UP) */}
+          <section id="steps" className="max-w-3xl mx-auto px-4 sm:px-6 py-6 scroll-mt-20">
+            <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
+              <div>
+                <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#181412]">
+                  Как проходит игра
+                </h2>
+                <p className="text-xs sm:text-sm text-[#5E554F] mt-0.5">
+                  Сейчас открыт текущий шаг — нажмите на любой другой этап, чтобы развернуть
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {overviewSteps.map((item, idx) => {
+                const Icon = item.icon;
+                const isOpen = openOverviewStepIndex === idx;
+                const isCurrentActive = idx === activeOverviewStepIndex;
+                return (
+                  <motion.div
+                    key={item.num}
+                    layout
+                    transition={{ duration: 0.22, ease: EASE_OUT }}
+                    className={`rounded-2xl border overflow-hidden transition-colors ${
+                      isCurrentActive
+                        ? 'bg-white border-[#D63348]/45 shadow-[0_14px_34px_-18px_rgba(214,51,72,0.26)]'
+                        : isOpen
+                          ? 'bg-white border-stone-300 shadow-[0_10px_28px_-20px_rgba(24,20,18,0.16)]'
+                          : 'bg-white/80 border-stone-200/80 hover:border-stone-300'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleOverviewStep(idx)}
+                      aria-expanded={isOpen}
+                      className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`text-xs font-mono font-bold tabular-nums shrink-0 ${
+                            isCurrentActive ? 'text-[#D63348]' : 'text-[#5E554F]'
+                          }`}
+                        >
+                          {item.num}
+                        </span>
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            isCurrentActive ? 'text-[#D63348]' : 'text-[#5E554F]'
+                          }`}
+                        />
+                        <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="text-sm font-extrabold text-[#181412]">
+                            {item.title}
+                          </span>
+                          <span className="text-xs text-[#5E554F] tabular-nums">
+                            · {item.when}
+                            {isCurrentActive ? ' · Действующий шаг' : ''}
+                          </span>
+                        </div>
+                      </div>
+
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#5E554F] shrink-0">
+                        <span className="hidden sm:inline">
+                          {isOpen ? 'Свернуть' : 'Развернуть'}
+                        </span>
+                        <motion.span
+                          animate={{ rotate: isOpen ? 180 : 0 }}
+                          transition={{ duration: 0.2 }}
+                          className="inline-flex"
+                        >
+                          <ChevronDown className="w-4 h-4" />
+                        </motion.span>
+                      </span>
+                    </button>
+
+                    <AnimatePresence initial={false}>
+                      {isOpen && (
+                        <motion.div
+                          initial={{ opacity: 0, y: -4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          transition={{ duration: 0.18, ease: EASE_OUT }}
+                          className="px-4 sm:px-5 pb-4 pt-2.5 border-t border-stone-200/60 bg-white/95 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="space-y-1 max-w-2xl">
+                            <div className="text-xs font-bold text-[#181412]">{item.short}</div>
+                            <p className="text-xs sm:text-sm text-[#5E554F] leading-relaxed">
+                              {item.detail}
+                            </p>
+                          </div>
+                          {item.targetMode && (
+                            <button
+                              type="button"
+                              onClick={() => openTab(item.targetMode!)}
+                              className="px-4 py-2 text-xs font-bold text-[#181412] bg-[#F8F6F1] hover:bg-stone-200/70 border border-stone-200 rounded-xl transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
+                            >
+                              {item.ctaLabel}
+                            </button>
+                          )}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </motion.div>
+                );
+              })}
+            </div>
           </section>
 
           {/* FAQ */}
