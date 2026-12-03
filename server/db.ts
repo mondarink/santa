@@ -66,7 +66,7 @@ function defaultSettings(): EventSettings {
     buildingsCount: ALL_HOUSES.length,
     budget: '800–1000 ₽',
     pickupLocation:
-      'WB: 3в, 5а, 3и · Ozon: 3в, 5б, 5а, 3и (без ваших личных заказов)',
+      'WB: 3в, 5а, 3и, 15б к1, 15б к4 · Ozon: 3в, 5б, 5а, 3и, 15б к1–к3 (без ваших личных заказов)',
     pickupHours: 'Ежедневно 09:00–21:00',
     registrationOpen: true,
     pairedAt: null,
@@ -247,6 +247,8 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS santa_reminded_day TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS awaiting_bot_input TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS is_excluded INTEGER NOT NULL DEFAULT 0;
+      UPDATE participants SET building = 8, district = 'svetly' WHERE building = 108;
+      UPDATE participants SET district = 'svetly' WHERE building BETWEEN 1 AND 12 AND district <> 'svetly';
       UPDATE participants SET district = 'preobrazhensky' WHERE building >= 100 AND district <> 'preobrazhensky';
 
       CREATE TABLE IF NOT EXISTS notifications (
@@ -365,7 +367,7 @@ export async function initDatabase(): Promise<void> {
       }
     }
     sdb.exec(
-      "UPDATE participants SET district = 'preobrazhensky' WHERE building >= 100 AND district <> 'preobrazhensky'",
+      "UPDATE participants SET building = 8, district = 'svetly' WHERE building = 108; UPDATE participants SET district = 'svetly' WHERE building BETWEEN 1 AND 12 AND district <> 'svetly'; UPDATE participants SET district = 'preobrazhensky' WHERE building >= 100 AND district <> 'preobrazhensky'",
     );
 
     const bCols = sdb.prepare('PRAGMA table_info(broadcasts)').all() as Array<{ name: string }>;
@@ -416,7 +418,8 @@ export async function getSettings(): Promise<EventSettings> {
     parsed.pickupLocation.includes('Корпус 1') ||
     parsed.pickupLocation.includes('стеллаж') ||
     parsed.pickupLocation.includes('Мандарин') ||
-    !parsed.pickupLocation.includes('Ozon:')
+    !parsed.pickupLocation.includes('Ozon:') ||
+    !parsed.pickupLocation.includes('15б')
   ) {
     parsed.pickupLocation = defaults.pickupLocation;
     changed = true;

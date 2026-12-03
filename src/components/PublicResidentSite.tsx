@@ -39,7 +39,6 @@ import type {
 } from '../types';
 import {
   AUTO_EXCLUDE_DEADLINE_LABEL,
-  DISTRICT_IDS,
   type DistrictId,
   getAllowedPvzAddresses,
   getDistrictMeta,
@@ -97,9 +96,9 @@ function buildOverviewSteps(district: DistrictId) {
       num: '01',
       when: 'Сейчас · до 10 дек',
       title: 'Запись и подключение бота',
-      short: 'Выберите свой район, заполните анкету за минуту и подключите Telegram или MAX.',
+      short: 'Заполните анкету за минуту (имя, дом и подъезд) и подключите Telegram или MAX.',
       detail:
-        'Выберите район (Светлый или Преображенский), укажите имя (или @ник), дом и подъезд, напишите пару идей подарка от 800 до 1000 ₽ и на что возможна аллергия. После сохранения нажмите Start в боте Telegram или MAX — туда придут анкета соседа и код выдачи.',
+        'Укажите имя (или @ник), свой дом и подъезд, напишите пару идей подарка от 800 до 1000 ₽ и на что возможна аллергия. После сохранения нажмите Start в боте Telegram или MAX — туда придут анкета соседа и код выдачи.',
       ctaLabel: 'Заполнить анкету',
       targetMode: 'register' as const,
       icon: Bell,
@@ -108,9 +107,9 @@ function buildOverviewSteps(district: DistrictId) {
       num: '02',
       when: '11 декабря · 09:00',
       title: 'Жеребьёвка',
-      short: 'Система случайным образом выберет соседа из вашего района и пришлёт его пожелания в бот.',
+      short: `Система случайным образом выберет соседа из района «${meta.shortName}» и пришлёт его пожелания в бот.`,
       detail:
-        '11 декабря в 09:00 по Красноярску бот и ваш кабинет на сайте раскроют анкету соседа-получателя: его дом, подъезд, интересы и ограничения. Круги Светлого и Преображенского разыгрываются отдельно, а вы остаётесь инкогнито до самого конца!',
+        '11 декабря в 09:00 по Красноярску бот и ваш кабинет на сайте раскроют анкету соседа-получателя: его дом, подъезд, интересы и ограничения. Вы остаётесь инкогнито до самого конца!',
       ctaLabel: 'Открыть кабинет',
       targetMode: 'cabinet' as const,
       icon: CalendarClock,
@@ -154,15 +153,13 @@ function buildFaqItems(district: DistrictId) {
   const meta = getDistrictMeta(district);
   const wbSummary = getDistrictPvzSummary('wb', district);
   const ozonSummary = getDistrictPvzSummary('ozon', district);
+  const sameNameExample =
+    district === 'preobrazhensky' ? '«Наташа (Ломако 16)»' : '«Наташа (5а)»';
 
   return [
     {
       q: 'Можно ли написать просто имя, даже если у кого-то такое же?',
-      a: 'Да! Напишите любое имя (например, «Наташа» или «Саша») или @ник. Если два соседа в одном районе запишутся под одинаковым именем, система автоматически добавит к второму адрес дома (например, «Наташа (5а)» или «Наташа (Ломако 16)»), чтобы никого не перепутать.',
-    },
-    {
-      q: 'Смешиваются ли участники из Светлого и Преображенского?',
-      a: 'Нет. У каждого района свой отдельный круг жеребьёвки, свой список домов и свои ПВЗ, но сайт и боты Telegram/MAX общие — просто выберите нужный район при регистрации.',
+      a: `Да! Напишите любое имя (например, «Наташа» или «Саша») или @ник. Если два соседа запишутся под одинаковым именем, система автоматически добавит к второму номер дома (например, ${sameNameExample}), чтобы никого не перепутать.`,
     },
     {
       q: 'Почему нужно обязательно подключить Telegram или MAX на Шаге 2?',
@@ -170,7 +167,7 @@ function buildFaqItems(district: DistrictId) {
     },
     {
       q: 'Зачем выбирать ПВЗ, где нет моих личных заказов?',
-      a: `Сотрудники WB и Ozon по одному штрих-коду выдают сразу все заказы, которые лежат на вашем аккаунте в этом пункте. Чтобы сосед случайно не забрал ваши личные покупки вместе с подарком, просто выберите любой другой доступный ПВЗ в своём районе (${meta.shortName}: для WB — ${wbSummary}; для Ozon — ${ozonSummary}).`,
+      a: `Сотрудники WB и Ozon по одному штрих-коду выдают сразу все заказы, которые лежат на вашем аккаунте в этом пункте. Чтобы сосед случайно не забрал ваши личные покупки вместе с подарком, просто выберите любой другой доступный ПВЗ в нашем районе (${meta.shortName}: для WB — ${wbSummary}; для Ozon — ${ozonSummary}).`,
     },
     {
       q: 'Что будет, если кто-то не купит подарок или забудет нажать «Я заказал»?',
@@ -255,7 +252,7 @@ export function PublicResidentSite({
   });
 
   // Registration state
-  const [regDistrict, setRegDistrict] = useState<DistrictId>(() => getInitialDistrictFromUrl());
+  const [regDistrict] = useState<DistrictId>(() => getInitialDistrictFromUrl());
   const [nick, setNick] = useState('');
   const [building, setBuilding] = useState<number>(
     () => getHousesByDistrict(getInitialDistrictFromUrl())[0]?.id ?? 1,
@@ -326,16 +323,6 @@ export function PublicResidentSite({
   const regDistrictOpen =
     stats.districts?.[regDistrict]?.registrationOpen ?? stats.registrationOpen;
   const maxEntrances = getMaxEntrances(building);
-
-  const handleDistrictChange = (nextDistrict: DistrictId) => {
-    setRegDistrict(nextDistrict);
-    const houses = getHousesByDistrict(nextDistrict);
-    if (houses.length > 0) {
-      setBuilding(houses[0].id);
-      setEntrance(1);
-    }
-    setRegError(null);
-  };
 
   const handleBuildingChange = (nextBuilding: number) => {
     setBuilding(nextBuilding);
@@ -592,13 +579,20 @@ export function PublicResidentSite({
     !rec?.pickupTargetDate || rec.pickupTargetDate <= todayKrasnoyarskIso;
 
   const activeDistrict: DistrictId = cabinet?.participant.district ?? regDistrict;
+  const activeDistrictMeta = getDistrictMeta(activeDistrict);
   const overviewSteps = buildOverviewSteps(activeDistrict);
   const faqItems = buildFaqItems(activeDistrict);
   const heroPaired = cabinet
     ? isPaired
-    : Boolean(
-        stats.districts?.svetly?.pairedAt && stats.districts?.preobrazhensky?.pairedAt,
-      );
+    : Boolean(stats.districts?.[activeDistrict]?.pairedAt ?? stats.pairedAt);
+
+  useEffect(() => {
+    if (activeDistrict === 'preobrazhensky') {
+      document.title = 'Тайный Санта — Преображенский';
+    } else {
+      document.title = 'Тайный Санта — Микрорайон Светлый';
+    }
+  }, [activeDistrict]);
 
   // Determine currently active step in "Как проходит игра" (only active expanded by default)
   const activeOverviewStepIndex: number = (() => {
@@ -888,9 +882,7 @@ export function PublicResidentSite({
                 className="max-w-[470px] space-y-4"
               >
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-white/85">
-                  <span>Микрорайон Светлый</span>
-                  <span aria-hidden="true">·</span>
-                  <span>Преображенский</span>
+                  <span>{activeDistrictMeta.name}</span>
                   <span aria-hidden="true">·</span>
                   <span>Красноярск</span>
                 </div>
@@ -954,14 +946,6 @@ export function PublicResidentSite({
                       {100 + stats.totalMainParticipants}
                     </strong>{' '}
                     соседей в игре
-                    {(stats.districts?.svetly?.totalMainParticipants ?? 0) >= 20 &&
-                      (stats.districts?.preobrazhensky?.totalMainParticipants ?? 0) >= 20 && (
-                        <span className="text-xs text-white/85 tabular-nums">
-                          {' '}
-                          (Светлый: {50 + stats.districts.svetly.totalMainParticipants} · Преобр.:{' '}
-                          {50 + stats.districts.preobrazhensky.totalMainParticipants})
-                        </span>
-                      )}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>Жеребьёвка 11 декабря</span>
@@ -1354,56 +1338,6 @@ export function PublicResidentSite({
                                   </div>
                                 ) : (
                                   <div className="space-y-4">
-                                    <div>
-                                      <label className="block text-xs font-semibold text-[#181412] mb-1.5">
-                                        Выберите свой район
-                                      </label>
-                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                        {DISTRICT_IDS.map((dId) => {
-                                          const meta = getDistrictMeta(dId);
-                                          const isSelected = regDistrict === dId;
-                                          const districtOpen =
-                                            stats.districts?.[dId]?.registrationOpen ??
-                                            stats.registrationOpen;
-                                          return (
-                                            <motion.button
-                                              key={dId}
-                                              type="button"
-                                              whileTap={{ scale: 0.985 }}
-                                              onClick={() => handleDistrictChange(dId)}
-                                              className={`p-3 rounded-[16px] border text-left transition-colors ${
-                                                isSelected
-                                                  ? 'border-[#FECDD3] bg-[#FFF1F2] shadow-xs'
-                                                  : 'border-stone-200 bg-[#F7F6F2] hover:border-stone-300'
-                                              }`}
-                                            >
-                                              <div className="flex items-center justify-between gap-2">
-                                                <span
-                                                  className={`text-xs sm:text-sm font-bold ${
-                                                    isSelected
-                                                      ? 'text-[#BE123C]'
-                                                      : 'text-[#1C1917]'
-                                                  }`}
-                                                >
-                                                  {meta.name}
-                                                </span>
-                                                {!districtOpen && (
-                                                  <span className="text-[10px] font-semibold text-[#5E554F]">
-                                                    запись закрыта
-                                                  </span>
-                                                )}
-                                              </div>
-                                              <div className="text-[11px] text-[#5E554F] mt-0.5">
-                                                {dId === 'svetly'
-                                                  ? '7 домов · круг Светлого'
-                                                  : '26 домов (включая Подзолкова 19, 21)'}
-                                              </div>
-                                            </motion.button>
-                                          );
-                                        })}
-                                      </div>
-                                    </div>
-
                                     {!regDistrictOpen ? (
                                       <div className="py-5 text-sm text-[#5E554F] text-center space-y-3 bg-[#F8F6F1] rounded-2xl px-4">
                                         <p>
@@ -2916,7 +2850,7 @@ export function PublicResidentSite({
             <div className="flex items-center gap-2">
               <HeartHandshake className="w-4 h-4 text-[#D92638]" />
               <span className="font-bold text-[#1C1917]">
-                Тайный Санта · Светлый и Преображенский · Красноярск
+                Тайный Санта · {activeDistrictMeta.name} · Красноярск
               </span>
             </div>
             <button

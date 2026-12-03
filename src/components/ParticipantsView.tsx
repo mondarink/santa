@@ -233,7 +233,7 @@ export function ParticipantsView({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Все 7 домов
+                Все {YARD_HOUSES.length} домов
               </button>
               {getHousesByDistrict('svetly').map((h) => (
                 <button
@@ -258,7 +258,7 @@ export function ParticipantsView({
               className="px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-lg bg-white text-slate-700"
             >
               <option value="all">
-                {districtFilter === 'preobrazhensky' ? 'Все 26 домов Преображенского' : 'Все дома'}
+                {districtFilter === 'preobrazhensky' ? 'Все 25 домов Преображенского' : 'Все дома'}
               </option>
               {districtFilter === 'all' ? (
                 <>

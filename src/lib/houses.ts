@@ -27,6 +27,11 @@ export const YARD_HOUSES: YardHouse[] = [
   { id: 5, district: 'svetly', name: 'Подзолкова 5а', shortName: '5а', entrances: 5 },
   { id: 6, district: 'svetly', name: 'Подзолкова 5б', shortName: '5б', entrances: 1 },
   { id: 7, district: 'svetly', name: 'Подзолкова 5в', shortName: '5в', entrances: 1 },
+  { id: 8, district: 'svetly', name: 'Подзолкова 21', shortName: '21', entrances: 2 },
+  { id: 9, district: 'svetly', name: 'Подзолкова 15б к1', shortName: '15б к1', entrances: 2 },
+  { id: 10, district: 'svetly', name: 'Подзолкова 15б к2', shortName: '15б к2', entrances: 2 },
+  { id: 11, district: 'svetly', name: 'Подзолкова 15б к3', shortName: '15б к3', entrances: 2 },
+  { id: 12, district: 'svetly', name: 'Подзолкова 15б к4', shortName: '15б к4', entrances: 2 },
 ];
 
 export const PREOBRAZ_HOUSES: YardHouse[] = [
@@ -37,7 +42,6 @@ export const PREOBRAZ_HOUSES: YardHouse[] = [
   { id: 105, district: 'preobrazhensky', name: 'Подзолкова 12', shortName: 'Подзолкова 12', entrances: 15 },
   { id: 106, district: 'preobrazhensky', name: 'Подзолкова 19', shortName: 'Подзолкова 19', entrances: 1 },
   { id: 107, district: 'preobrazhensky', name: 'Подзолкова 20', shortName: 'Подзолкова 20', entrances: 2 },
-  { id: 108, district: 'preobrazhensky', name: 'Подзолкова 21', shortName: 'Подзолкова 21', entrances: 2 },
   { id: 109, district: 'preobrazhensky', name: 'Подзолкова 22', shortName: 'Подзолкова 22', entrances: 2 },
   { id: 110, district: 'preobrazhensky', name: 'Подзолкова 24', shortName: 'Подзолкова 24', entrances: 2 },
   { id: 111, district: 'preobrazhensky', name: 'Подзолкова 26', shortName: 'Подзолкова 26', entrances: 2 },
@@ -68,6 +72,8 @@ export const WB_PVZ_ADDRESSES = [
   'ул. Подзолкова, 3в',
   'ул. Подзолкова, 5а',
   'ул. Подзолкова, 3и',
+  'ул. Подзолкова, 15б к1',
+  'ул. Подзолкова, 15б к4',
 ] as const;
 
 export const OZON_PVZ_ADDRESSES = [
@@ -75,6 +81,9 @@ export const OZON_PVZ_ADDRESSES = [
   'ул. Подзолкова, 5б',
   'ул. Подзолкова, 5а',
   'ул. Подзолкова, 3и',
+  'ул. Подзолкова, 15б к1',
+  'ул. Подзолкова, 15б к2',
+  'ул. Подзолкова, 15б к3',
 ] as const;
 
 export const PREOBRAZ_WB_PVZ_ADDRESSES = [
@@ -113,17 +122,17 @@ export const DISTRICTS: Record<DistrictId, DistrictMeta> = {
     id: 'svetly',
     name: 'Микрорайон Светлый',
     shortName: 'Светлый',
-    subtitle: '7 домов (Подзолкова 3а–5в)',
+    subtitle: '12 домов (Подзолкова 3а–5в, 15б к1–к4, 21)',
     wbPvzList: WB_PVZ_ADDRESSES,
     ozonPvzList: OZON_PVZ_ADDRESSES,
-    wbSummary: '3в, 5а, 3и',
-    ozonSummary: '3в, 5б, 5а, 3и',
+    wbSummary: '3в, 5а, 3и, 15б к1, 15б к4',
+    ozonSummary: '3в, 5б, 5а, 3и, 15б к1, 15б к2, 15б к3',
   },
   preobrazhensky: {
     id: 'preobrazhensky',
     name: 'Преображенский',
     shortName: 'Преображенский',
-    subtitle: '26 домов (Подзолкова, Ломако, Авиаторов · включая Подзолкова 19 и 21)',
+    subtitle: '25 домов (Подзолкова, Ломако, Авиаторов)',
     wbPvzList: PREOBRAZ_WB_PVZ_ADDRESSES,
     ozonPvzList: PREOBRAZ_OZON_PVZ_ADDRESSES,
     wbSummary: 'Подзолкова 6, 10, 12, 19, 20, 22, 24, 26; Ломако 2, 12, 16; Авиаторов 43',
@@ -186,7 +195,7 @@ export function getDistrictPvzSummary(
 export function getShortPvzLabel(addr: string, district?: DistrictId): string {
   if (
     district === 'svetly' ||
-    (!district && /^ул\.\s*Подзолкова,\s*(3в|5а|5б|3и)$/i.test(addr.trim()))
+    (!district && /^ул\.\s*Подзолкова,\s*(3в|5а|5б|3и|15б\s*к[1-4])$/i.test(addr.trim()))
   ) {
     return addr.replace(/^ул\.\s*Подзолкова,\s*/i, '').trim() || addr;
   }
