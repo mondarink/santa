@@ -22,12 +22,14 @@ import {
   Lock,
   Mail,
   MapPin,
+  Menu,
   MessageCircle,
   Package,
   Plus,
   RefreshCw,
   Send,
   ShoppingBag,
+  X,
 } from 'lucide-react';
 import type {
   MarketplaceType,
@@ -50,6 +52,7 @@ import {
   ORDER_DEADLINE_LABEL,
 } from '../lib/houses';
 import { WinterMotionBackdrop } from './WinterMotionBackdrop';
+import heroWinterCourtyardImg from '../assets/images/hero_winter_courtyard_1796288273146.jpg';
 
 interface PublicResidentSiteProps {
   stats: PublicStatsResponse;
@@ -58,6 +61,19 @@ interface PublicResidentSiteProps {
 }
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
+
+const HERO_SNOW_CIRCLES = [
+  { left: '6%', size: 5, duration: '11s', delay: '0s', drift: '14px', opacity: 0.45 },
+  { left: '14%', size: 7, duration: '14s', delay: '2s', drift: '-16px', opacity: 0.35 },
+  { left: '22%', size: 4, duration: '10s', delay: '4s', drift: '12px', opacity: 0.52 },
+  { left: '33%', size: 6, duration: '13s', delay: '1.2s', drift: '-14px', opacity: 0.4 },
+  { left: '44%', size: 5, duration: '12s', delay: '3.4s', drift: '18px', opacity: 0.48 },
+  { left: '56%', size: 7, duration: '15s', delay: '0.6s', drift: '-18px', opacity: 0.34 },
+  { left: '65%', size: 4, duration: '10.5s', delay: '4.8s', drift: '10px', opacity: 0.55 },
+  { left: '74%', size: 6, duration: '13.5s', delay: '2.2s', drift: '-12px', opacity: 0.38 },
+  { left: '84%', size: 5, duration: '11.5s', delay: '5.2s', drift: '15px', opacity: 0.5 },
+  { left: '92%', size: 6, duration: '14.5s', delay: '1.5s', drift: '-15px', opacity: 0.32 },
+] as const;
 
 const PAIRING_TARGET_MS = new Date('2026-12-11T09:00:00+07:00').getTime();
 
@@ -227,6 +243,8 @@ export function PublicResidentSite({
 }: PublicResidentSiteProps) {
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [activeMode, setActiveMode] = useState<'register' | 'cabinet'>('register');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [heroImgError, setHeroImgError] = useState(false);
 
   // Scroll progress bar at top of viewport
   const { scrollYProgress } = useScroll();
@@ -336,6 +354,7 @@ export function PublicResidentSite({
 
   const openTab = (mode: 'register' | 'cabinet') => {
     setActiveMode(mode);
+    setMobileNavOpen(false);
     scrollToId('participate');
   };
 
@@ -705,44 +724,56 @@ export function PublicResidentSite({
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="relative min-h-screen bg-[#F8F6F1] text-[#181412] flex flex-col overflow-x-hidden">
+      <div className="relative min-h-screen bg-[#F7F6F2] text-[#1C1917] flex flex-col overflow-x-hidden">
         <WinterMotionBackdrop />
 
-        {/* Top Bar: strict 3-zone contract */}
-        <header className="sticky top-0 z-40 bg-[#F8F6F1]/85 backdrop-blur-md border-b border-stone-200/75">
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-            <a
-              href="/"
-              className="inline-flex items-center gap-2 text-lg font-extrabold tracking-tight text-[#181412] whitespace-nowrap shrink-0"
-            >
-              <Gift className="w-5 h-5 text-[#D63348]" />
-              <span>Тайный Санта</span>
-            </a>
+        {/* Festive Sticky Top Bar */}
+        <header className="sticky top-0 z-40 bg-[linear-gradient(90deg,#6B121B_0%,#8E1826_52%,#164234_100%)] text-white border-b border-white/10 shadow-sm">
+          <div className="max-w-[820px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-6">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen((prev) => !prev)}
+                aria-label={mobileNavOpen ? 'Закрыть меню' : 'Открыть меню'}
+                aria-expanded={mobileNavOpen}
+                className="md:hidden p-2 -ml-2 text-white/90 hover:text-white rounded-full hover:bg-white/10 transition-colors"
+              >
+                {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              </button>
 
-            <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#5E554F]">
+              <a
+                href="/"
+                className="inline-flex items-center gap-2 text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
+              >
+                <Gift className="w-5 h-5 text-[#F5C97B]" />
+                <span>Тайный Санта</span>
+              </a>
+            </div>
+
+            <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-white/85">
               <button
                 type="button"
                 onClick={() => openTab('register')}
-                className="hover:text-[#181412] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+                className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
               >
                 Записаться
               </button>
               <button
                 type="button"
                 onClick={() => openTab('cabinet')}
-                className="hover:text-[#181412] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+                className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
               >
                 Кабинет
               </button>
               <a
                 href="#steps"
-                className="hover:text-[#181412] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+                className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
               >
                 Шаги игры
               </a>
               <a
                 href="#ideas"
-                className="hover:text-[#181412] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+                className="hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
               >
                 Частые вопросы
               </a>
@@ -753,76 +784,157 @@ export function PublicResidentSite({
               whileHover={{ y: -1 }}
               whileTap={{ scale: 0.97 }}
               onClick={() => openTab('register')}
-              className="px-4 py-2 text-xs font-bold text-white bg-[#D63348] hover:bg-[#BD2438] rounded-xl transition-colors whitespace-nowrap shrink-0 shadow-[0_6px_18px_-6px_rgba(214,51,72,0.5)]"
+              className="px-4 sm:px-5 py-2 text-xs font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] border border-amber-200/40 rounded-full transition-colors whitespace-nowrap shrink-0 shadow-[0_6px_18px_rgba(217,38,56,0.4)]"
             >
               Участвовать
             </motion.button>
           </div>
 
+          <AnimatePresence>
+            {mobileNavOpen && (
+              <motion.nav
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.16, ease: EASE_OUT }}
+                className="md:hidden px-4 pb-3 pt-1 border-t border-white/10 flex flex-col gap-1 bg-[#5D1019]/95 backdrop-blur-md"
+              >
+                <button
+                  type="button"
+                  onClick={() => openTab('register')}
+                  className="w-full text-left px-3 py-2.5 text-sm font-semibold text-white rounded-xl hover:bg-white/10"
+                >
+                  Записаться в игру
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openTab('cabinet')}
+                  className="w-full text-left px-3 py-2.5 text-sm font-semibold text-white rounded-xl hover:bg-white/10"
+                >
+                  Мой кабинет
+                </button>
+                <a
+                  href="#steps"
+                  onClick={() => setMobileNavOpen(false)}
+                  className="w-full text-left px-3 py-2.5 text-sm font-medium text-white/90 rounded-xl hover:bg-white/10"
+                >
+                  Как проходит игра
+                </a>
+                <a
+                  href="#ideas"
+                  onClick={() => setMobileNavOpen(false)}
+                  className="w-full text-left px-3 py-2.5 text-sm font-medium text-white/90 rounded-xl hover:bg-white/10"
+                >
+                  Частые вопросы
+                </a>
+              </motion.nav>
+            )}
+          </AnimatePresence>
+
           {/* Hairline Scroll Progress Track */}
           <motion.div
             style={{ scaleX }}
-            className="h-[2px] w-full bg-[#D63348] origin-left"
+            className="h-[2px] w-full bg-[#F5C97B] origin-left"
           />
         </header>
 
         <main className="relative z-10 flex-1">
-          {/* HERO */}
-          <section className="max-w-3xl mx-auto px-4 sm:px-6 pt-8 sm:pt-12 pb-4">
-            <motion.div
-              initial={{ opacity: 0, y: 18 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.48, ease: EASE_OUT }}
-              className="flex flex-col justify-center space-y-4"
-            >
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-[#5E554F]">
-                  <span className="font-semibold text-[#D63348]">Микрорайон Светлый</span>
+          {/* FESTIVE HERO BANNER (WINE -> DARK RED -> PINE EMERALD + 3D COURTYARD + SNOWDRIFT) */}
+          <section className={`relative overflow-hidden bg-[linear-gradient(128deg,#6B121B_0%,#9E1B28_48%,#164234_100%)] text-white pt-6 sm:pt-10 ${heroImgError ? 'pb-12' : 'pb-0'} md:pb-24`}>
+            {/* Desktop 3D Winter Courtyard Backdrop (Right side artwork + seamless left gradient scrim) */}
+            {!heroImgError && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none select-none hidden md:block absolute inset-0"
+              >
+                <img
+                  src={heroWinterCourtyardImg}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  onError={() => setHeroImgError(true)}
+                  className="w-full h-full object-cover object-[78%_bottom] lg:object-right-bottom"
+                />
+                <div className="absolute inset-0 bg-[linear-gradient(90deg,rgba(107,18,27,0.96)_0%,rgba(107,18,27,0.88)_36%,rgba(142,24,38,0.45)_54%,rgba(22,66,52,0)_74%)]" />
+                <div className="absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-[#6B121B]/45 to-transparent" />
+              </div>
+            )}
+
+            {/* Lightweight CSS snow circles */}
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+              {HERO_SNOW_CIRCLES.map((flake, idx) => (
+                <span
+                  key={idx}
+                  className="hero-snow-circle"
+                  style={
+                    {
+                      left: flake.left,
+                      width: `${flake.size}px`,
+                      height: `${flake.size}px`,
+                      '--snow-duration': flake.duration,
+                      '--snow-delay': flake.delay,
+                      '--snow-drift': flake.drift,
+                      '--snow-opacity': flake.opacity,
+                    } as React.CSSProperties
+                  }
+                />
+              ))}
+            </div>
+
+            <div className="relative z-10 max-w-[820px] mx-auto px-4 sm:px-6">
+              <motion.div
+                initial={{ opacity: 0, y: 16 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.45, ease: EASE_OUT }}
+                className="max-w-[470px] space-y-4"
+              >
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-white/85">
+                  <span>Микрорайон Светлый</span>
                   <span aria-hidden="true">·</span>
-                  <span className="font-semibold text-[#D63348]">Преображенский</span>
+                  <span>Преображенский</span>
                   <span aria-hidden="true">·</span>
                   <span>Красноярск</span>
                 </div>
 
                 <h1
-                  className="text-4xl sm:text-5xl lg:text-[3.4rem] font-extrabold tracking-tight text-[#181412] leading-[1.06]"
+                  className="text-[28px] sm:text-[40px] lg:text-[42px] font-extrabold tracking-tight text-white leading-[1.15]"
                   style={{ textWrap: 'balance' }}
                 >
                   Новогодний Тайный Санта{' '}
-                  <span className="text-[#D63348]">для нашего двора</span>
+                  <span className="text-[#F5C97B]">для нашего двора</span>
                 </h1>
 
-                <p className="text-base sm:text-lg text-[#5E554F] leading-relaxed max-w-xl">
+                <p className="text-[14px] sm:text-[15px] text-white/90 leading-[1.55]">
                   Дарим соседям подарки от{' '}
-                  <strong className="text-[#181412]">800 до 1000 ₽</strong>. Заказываем на{' '}
-                  <strong className="text-[#CB11AB]">Wildberries</strong> или{' '}
-                  <strong className="text-[#005BFF]">Ozon</strong> в ближайший ПВЗ, а код выдачи
-                  передаём через бота в день получения.
+                  <strong className="text-white font-bold">800 до 1000 ₽</strong>. Заказываем на{' '}
+                  <strong className="text-[#F9A8D4] font-bold">Wildberries</strong> или{' '}
+                  <strong className="text-[#93C5FD] font-bold">Ozon</strong> в ближайший ПВЗ, а код
+                  выдачи передаём через бота в день получения.
                 </p>
 
-                {/* Live Countdown to Pairing (down to seconds) */}
+                {/* Live Countdown (Clean UI-Kit Card with Dashed Boxes, No Snow Overlays) */}
                 {!heroPaired && countdown.diff > 0 ? (
-                  <div className="bg-white/95 border border-stone-200/90 rounded-2xl p-3.5 sm:p-4 max-w-md shadow-[0_12px_30px_-22px_rgba(24,20,18,0.22)]">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#5E554F] mb-2">
-                      <span>До жеребьёвки (11 декабря, 09:00)</span>
-                      <span className="text-[#D63348] font-bold">Обратный отсчёт</span>
+                  <div className="max-w-[436px] bg-[#FCFAF6] text-[#1C1917] rounded-[18px] p-3 sm:p-3.5 border border-white/90 shadow-[0_14px_30px_rgba(28,25,23,0.22)]">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#57534E] mb-2">
+                      <span>До жеребьёвки 11 декабря · 09:00</span>
+                      <span className="text-[#BE123C] font-bold">Обратный отсчёт</span>
                     </div>
                     <div className="grid grid-cols-4 gap-2 text-center">
                       {(
                         [
-                          [countdown.days, 'дн'],
-                          [countdown.hours, 'ч'],
-                          [countdown.minutes, 'мин'],
-                          [countdown.seconds, 'сек'],
+                          [countdown.days, 'дней'],
+                          [countdown.hours, 'часов'],
+                          [countdown.minutes, 'минут'],
+                          [countdown.seconds, 'секунд'],
                         ] as const
                       ).map(([value, unit]) => (
                         <div
                           key={unit}
-                          className="bg-[#F8F6F1] border border-stone-200/70 rounded-xl py-2 px-1"
+                          className="bg-[#F8F5EE] border-[1.5px] border-dashed border-[#B6A598] rounded-[14px] py-2 px-1"
                         >
-                          <div className="text-xl sm:text-2xl font-mono font-extrabold text-[#181412] tabular-nums leading-none">
+                          <div className="text-[24px] sm:text-[28px] font-bold text-[#1C1917] tabular-nums leading-none">
                             {String(value).padStart(2, '0')}
                           </div>
-                          <div className="text-[10px] font-medium text-[#5E554F] mt-1">
+                          <div className="text-[11px] font-medium text-[#57534E] mt-1">
                             {unit}
                           </div>
                         </div>
@@ -830,21 +942,21 @@ export function PublicResidentSite({
                     </div>
                   </div>
                 ) : (
-                  <div className="inline-flex items-center gap-2 px-3.5 py-2 bg-white border border-stone-200/80 rounded-xl text-xs font-bold text-[#166544] w-fit">
+                  <div className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#ECFDF5] border border-[#A7F3D0] rounded-[16px] text-xs font-bold text-[#15803D] w-fit">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
                     <span>Жеребьёвка уже открыта — проверьте свой кабинет</span>
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-[#5E554F]">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-white/95">
                   <span>
-                    <strong className="text-[#181412] tabular-nums">
+                    <strong className="text-white tabular-nums">
                       {stats.totalMainParticipants}
                     </strong>{' '}
                     соседей в игре
                     {(stats.districts?.svetly?.totalMainParticipants ?? 0) >= 20 &&
                       (stats.districts?.preobrazhensky?.totalMainParticipants ?? 0) >= 20 && (
-                        <span className="text-xs text-[#5E554F] tabular-nums">
+                        <span className="text-xs text-white/85 tabular-nums">
                           {' '}
                           (Светлый: {stats.districts.svetly.totalMainParticipants} · Преобр.:{' '}
                           {stats.districts.preobrazhensky.totalMainParticipants})
@@ -857,13 +969,13 @@ export function PublicResidentSite({
                   <span>Подарки до 27 декабря</span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 pt-1">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 pt-1">
                   <motion.button
                     type="button"
                     whileHover={{ y: -2 }}
                     whileTap={{ scale: 0.98 }}
                     onClick={() => openTab('register')}
-                    className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-bold text-white bg-[#D63348] hover:bg-[#BD2438] rounded-2xl transition-colors whitespace-nowrap shrink-0 shadow-[0_14px_30px_-10px_rgba(214,51,72,0.5)]"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] border border-amber-200/35 rounded-full transition-colors whitespace-nowrap shrink-0 shadow-[0_10px_28px_rgba(217,38,56,0.45)]"
                   >
                     <span>Записаться в игру</span>
                     <ArrowRight className="w-4 h-4" />
@@ -873,22 +985,70 @@ export function PublicResidentSite({
                     whileHover={{ y: -2 }}
                     whileTap={{ scale: 0.98 }}
                     onClick={() => openTab('cabinet')}
-                    className="px-5 py-3.5 text-sm font-semibold text-[#181412] bg-white hover:bg-stone-50 border border-stone-200/90 rounded-2xl transition-colors whitespace-nowrap shrink-0"
+                    className="w-full sm:w-auto inline-flex items-center justify-center px-6 py-3.5 text-sm font-semibold text-[#1C1917] bg-white hover:bg-stone-100 border border-stone-200/80 rounded-full transition-colors whitespace-nowrap shrink-0 shadow-[0_8px_20px_rgba(28,25,23,0.14)]"
                   >
                     Мой кабинет
                   </motion.button>
                 </div>
               </motion.div>
+
+              {/* Mobile 3D Winter Courtyard Showcase (seamless top alpha fade into hero gradient + bottom merged under snowbank) */}
+              {!heroImgError && (
+                <div
+                  aria-hidden="true"
+                  className="md:hidden mt-1 -mx-4 relative h-[195px] overflow-hidden"
+                  style={{
+                    WebkitMaskImage:
+                      'linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,0.72) 34%, rgba(0,0,0,1) 62%)',
+                    maskImage:
+                      'linear-gradient(to bottom, rgba(0,0,0,0) 0%, rgba(0,0,0,0.72) 34%, rgba(0,0,0,1) 62%)',
+                  }}
+                >
+                  <img
+                    src={heroWinterCourtyardImg}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    onError={() => setHeroImgError(true)}
+                    className="w-full h-full object-cover object-[78%_bottom]"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Sweeping Multi-Layer Hero Bottom Snowdrift */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-[15] leading-none"
+            >
+              <svg
+                viewBox="0 0 1440 110"
+                className="w-full h-[46px] sm:h-[64px] md:h-[78px] block"
+                preserveAspectRatio="none"
+              >
+                <path
+                  d="M0,48 C220,92 420,18 680,52 C940,86 1190,14 1440,40 L1440,110 L0,110 Z"
+                  fill="#ECEFF4"
+                  opacity="0.88"
+                />
+                <path
+                  d="M0,66 C260,34 520,96 810,64 C1070,36 1270,74 1440,56 L1440,110 L0,110 Z"
+                  fill="#F7F6F2"
+                />
+              </svg>
+            </div>
           </section>
 
           {/* MAIN WORKSPACE: STEP-BY-STEP CARDS (ONE OPEN CARD, OTHERS COLLAPSED & EXPANDABLE) */}
-          <section id="participate" className="max-w-3xl mx-auto px-4 sm:px-6 py-6 scroll-mt-20">
+          <section
+            id="participate"
+            className="relative z-20 -mt-4 md:-mt-12 max-w-[820px] mx-auto px-4 sm:px-6 pb-6 scroll-mt-20"
+          >
             <motion.div
               initial={{ opacity: 0, y: 18 }}
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.12 }}
               transition={{ duration: 0.45, ease: EASE_OUT }}
-              className="bg-white border border-stone-200/85 rounded-3xl p-5 sm:p-8 shadow-[0_24px_56px_-24px_rgba(24,20,18,0.12)] space-y-4"
+              className="bg-white border border-stone-200/60 rounded-[24px] p-5 sm:p-8 shadow-[0_12px_32px_rgba(28,25,23,0.06)] space-y-4"
             >
               {/* Workspace Header: Mode switcher before login OR Progress bar after login */}
               {!cabinet ? (
@@ -896,17 +1056,17 @@ export function PublicResidentSite({
                   <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#F2EEE7] rounded-2xl">
                     {(
                       [
-                        ['register', 'Участвовать по шагам'],
-                        ['cabinet', 'Уже записался · вход по PIN'],
+                        ['register', 'Участвовать', 'Участвовать по шагам'],
+                        ['cabinet', 'Вход по PIN', 'Уже записался · вход по PIN'],
                       ] as const
-                    ).map(([mode, label]) => {
+                    ).map(([mode, shortLabel, fullLabel]) => {
                       const isActive = activeMode === mode;
                       return (
                         <button
                           key={mode}
                           type="button"
                           onClick={() => setActiveMode(mode)}
-                          className={`relative py-2.5 px-3 text-xs sm:text-sm font-bold rounded-xl transition-colors whitespace-nowrap z-10 truncate ${
+                          className={`relative py-2.5 px-3 text-xs sm:text-sm font-bold rounded-xl transition-colors whitespace-nowrap z-10 ${
                             isActive ? 'text-[#181412]' : 'text-[#5E554F] hover:text-[#181412]'
                           }`}
                         >
@@ -917,7 +1077,8 @@ export function PublicResidentSite({
                               className="absolute inset-0 bg-white rounded-xl shadow-xs -z-10"
                             />
                           )}
-                          {label}
+                          <span className="sm:hidden">{shortLabel}</span>
+                          <span className="hidden sm:inline">{fullLabel}</span>
                         </button>
                       );
                     })}
@@ -1028,19 +1189,19 @@ export function PublicResidentSite({
                       disabled={lookupBusy}
                       whileHover={{ y: -1 }}
                       whileTap={{ scale: 0.985 }}
-                      className="w-full py-3 text-sm font-bold text-white bg-[#181412] hover:bg-black rounded-2xl transition-colors"
+                      className="w-full py-3.5 text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] rounded-full transition-colors shadow-[0_8px_20px_rgba(217,38,56,0.28)]"
                     >
                       {lookupBusy ? 'Открываем...' : 'Войти и продолжить'}
                     </motion.button>
 
                     <div className="pt-2 border-t border-stone-100 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs text-[#5E554F]">Забыли PIN-код?</span>
+                        <span className="text-xs text-[#57534E]">Забыли PIN-код?</span>
                         <button
                           type="button"
                           onClick={handleRemindPin}
                           disabled={remindBusy}
-                          className="text-xs font-bold text-[#D63348] hover:underline disabled:opacity-50"
+                          className="text-xs font-bold text-[#D92638] hover:underline disabled:opacity-50"
                         >
                           {remindBusy ? 'Отправляем...' : 'Напомнить в Telegram / MAX'}
                         </button>
@@ -1105,10 +1266,10 @@ export function PublicResidentSite({
                         <motion.div
                           layout
                           transition={{ duration: 0.25, ease: EASE_OUT }}
-                          className={`rounded-2xl border overflow-hidden transition-colors ${
+                          className={`rounded-[16px] border overflow-hidden transition-colors ${
                             step1Phase === 'completed'
-                              ? 'bg-[#F3FAF6] border-[#CBEBD9]'
-                              : 'bg-white border-[#D63348]/45 shadow-[0_14px_34px_-16px_rgba(214,51,72,0.28)]'
+                              ? 'bg-[#ECFDF5] border-[#A7F3D0]'
+                              : 'bg-[#FFF1F2] border-[#FECDD3]'
                           }`}
                         >
                           <button
@@ -1119,9 +1280,9 @@ export function PublicResidentSite({
                           >
                             <div className="flex items-center gap-3 min-w-0">
                               {step1Phase === 'completed' ? (
-                                <CheckCircle2 className="w-4 h-4 text-[#166544] shrink-0" />
+                                <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0" />
                               ) : (
-                                <Gift className="w-4 h-4 text-[#D63348] shrink-0" />
+                                <Gift className="w-4 h-4 text-[#BE123C] shrink-0" />
                               )}
                               <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span className="text-sm font-bold text-[#181412]">
@@ -1210,18 +1371,18 @@ export function PublicResidentSite({
                                               type="button"
                                               whileTap={{ scale: 0.985 }}
                                               onClick={() => handleDistrictChange(dId)}
-                                              className={`p-3 rounded-xl border text-left transition-colors ${
+                                              className={`p-3 rounded-[16px] border text-left transition-colors ${
                                                 isSelected
-                                                  ? 'border-[#D63348] bg-[#D63348]/8 shadow-xs'
-                                                  : 'border-stone-200 bg-[#F8F6F1] hover:border-stone-300'
+                                                  ? 'border-[#FECDD3] bg-[#FFF1F2] shadow-xs'
+                                                  : 'border-stone-200 bg-[#F7F6F2] hover:border-stone-300'
                                               }`}
                                             >
                                               <div className="flex items-center justify-between gap-2">
                                                 <span
                                                   className={`text-xs sm:text-sm font-bold ${
                                                     isSelected
-                                                      ? 'text-[#D63348]'
-                                                      : 'text-[#181412]'
+                                                      ? 'text-[#BE123C]'
+                                                      : 'text-[#1C1917]'
                                                   }`}
                                                 >
                                                   {meta.name}
@@ -1380,10 +1541,10 @@ export function PublicResidentSite({
                                               key={preset}
                                               type="button"
                                               onClick={() => toggleInterestPreset(preset)}
-                                              className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                                              className={`px-3.5 py-1.5 text-xs font-medium rounded-full border transition-colors whitespace-nowrap ${
                                                 active
-                                                  ? 'bg-[#D63348] text-white border-[#D63348]'
-                                                  : 'bg-[#F8F6F1] text-[#5E554F] border-stone-200 hover:border-stone-300 hover:text-[#181412]'
+                                                  ? 'bg-[#D92638] text-white border-[#D92638]'
+                                                  : 'bg-[#F7F6F2] text-[#57534E] border-stone-200 hover:border-stone-300 hover:text-[#1C1917]'
                                               }`}
                                             >
                                               {active ? `✓ ${preset}` : `+ ${preset}`}
@@ -1432,7 +1593,7 @@ export function PublicResidentSite({
                                           disabled={regBusy}
                                           whileHover={{ y: -1 }}
                                           whileTap={{ scale: 0.985 }}
-                                          className="w-full py-3.5 text-sm font-bold text-white bg-[#D63348] hover:bg-[#BD2438] disabled:opacity-50 rounded-2xl transition-colors shadow-[0_12px_28px_-12px_rgba(214,51,72,0.55)]"
+                                          className="w-full py-3.5 text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] disabled:opacity-50 rounded-full transition-colors shadow-[0_10px_24px_-8px_rgba(217,38,56,0.5)]"
                                         >
                                           {regBusy ? 'Сохраняем заявку...' : 'Готово — перейти к Шагу 2'}
                                         </motion.button>
@@ -1454,12 +1615,12 @@ export function PublicResidentSite({
                         <motion.div
                           layout
                           transition={{ duration: 0.25, ease: EASE_OUT }}
-                          className={`rounded-2xl border overflow-hidden transition-colors ${
+                          className={`rounded-[16px] border overflow-hidden transition-colors ${
                             step2Phase === 'completed'
-                              ? 'bg-[#F3FAF6] border-[#CBEBD9]'
+                              ? 'bg-[#ECFDF5] border-[#A7F3D0]'
                               : step2Phase === 'active' || open
-                                ? 'bg-white border-[#D63348]/45 shadow-[0_14px_34px_-16px_rgba(214,51,72,0.28)]'
-                                : 'bg-[#F8F6F1]/90 border-stone-200/85'
+                                ? 'bg-[#FFF1F2] border-[#FECDD3]'
+                                : 'bg-[#F7F6F2] border-stone-200/85'
                           }`}
                         >
                           <button
@@ -1470,9 +1631,9 @@ export function PublicResidentSite({
                           >
                             <div className="flex items-center gap-3 min-w-0">
                               {step2Phase === 'completed' ? (
-                                <CheckCircle2 className="w-4 h-4 text-[#166544] shrink-0" />
+                                <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0" />
                               ) : step2Phase === 'active' ? (
-                                <Bell className="w-4 h-4 text-[#D63348] shrink-0" />
+                                <Bell className="w-4 h-4 text-[#BE123C] shrink-0" />
                               ) : (
                                 <Lock className="w-4 h-4 text-stone-400 shrink-0" />
                               )}
@@ -1627,12 +1788,12 @@ export function PublicResidentSite({
                         <motion.div
                           layout
                           transition={{ duration: 0.25, ease: EASE_OUT }}
-                          className={`rounded-2xl border overflow-hidden transition-colors ${
+                          className={`rounded-[16px] border overflow-hidden transition-colors ${
                             step3Phase === 'completed'
-                              ? 'bg-[#F3FAF6] border-[#CBEBD9]'
+                              ? 'bg-[#ECFDF5] border-[#A7F3D0]'
                               : open
-                                ? 'bg-white border-[#D63348]/45 shadow-[0_14px_34px_-16px_rgba(214,51,72,0.22)]'
-                                : 'bg-[#F8F6F1]/90 border-stone-200/85'
+                                ? 'bg-[#FFF1F2] border-[#FECDD3]'
+                                : 'bg-[#F7F6F2] border-stone-200/85'
                           }`}
                         >
                           <button
@@ -1643,9 +1804,9 @@ export function PublicResidentSite({
                           >
                             <div className="flex items-center gap-3 min-w-0">
                               {step3Phase === 'completed' ? (
-                                <CheckCircle2 className="w-4 h-4 text-[#166544] shrink-0" />
+                                <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0" />
                               ) : (
-                                <CalendarClock className="w-4 h-4 text-[#D63348] shrink-0" />
+                                <CalendarClock className="w-4 h-4 text-[#BE123C] shrink-0" />
                               )}
                               <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span className="text-sm font-bold text-[#181412]">
@@ -1762,12 +1923,12 @@ export function PublicResidentSite({
                           <motion.div
                             layout
                             transition={{ duration: 0.25, ease: EASE_OUT }}
-                            className={`rounded-2xl border overflow-hidden transition-colors ${
+                            className={`rounded-[16px] border overflow-hidden transition-colors ${
                               step4Phase === 'completed'
-                                ? 'bg-[#F3FAF6] border-[#CBEBD9]'
+                                ? 'bg-[#ECFDF5] border-[#A7F3D0]'
                                 : step4Phase === 'active' || open
-                                  ? 'bg-white border-[#D63348]/45 shadow-[0_14px_34px_-16px_rgba(214,51,72,0.28)]'
-                                  : 'bg-[#F8F6F1]/90 border-stone-200/85'
+                                  ? 'bg-[#FFF1F2] border-[#FECDD3]'
+                                  : 'bg-[#F7F6F2] border-stone-200/85'
                             }`}
                           >
                             <button
@@ -1778,9 +1939,9 @@ export function PublicResidentSite({
                             >
                               <div className="flex items-center gap-3 min-w-0">
                                 {step4Phase === 'completed' ? (
-                                  <CheckCircle2 className="w-4 h-4 text-[#166544] shrink-0" />
+                                  <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0" />
                                 ) : step4Phase === 'active' ? (
-                                  <ShoppingBag className="w-4 h-4 text-[#D63348] shrink-0" />
+                                  <ShoppingBag className="w-4 h-4 text-[#BE123C] shrink-0" />
                                 ) : (
                                   <Lock className="w-4 h-4 text-stone-400 shrink-0" />
                                 )}
@@ -1952,16 +2113,16 @@ export function PublicResidentSite({
                                                 'Отметили заказ и сообщили вашему получателю! Шаг 5 разблокирован.',
                                               )
                                             }
-                                            className="w-full py-3 px-4 text-xs sm:text-sm font-bold text-white bg-[#D63348] hover:bg-[#BD2438] disabled:opacity-40 rounded-xl transition-colors"
+                                            className="w-full py-3.5 px-4 text-xs sm:text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] disabled:opacity-40 rounded-full transition-colors"
                                           >
                                             {actionBusy ? 'Сохраняем...' : 'Я заказал подарок!'}
                                           </motion.button>
                                         </div>
                                       ) : rec.giftStatus === 'ordered' ? (
                                         <div className="space-y-3">
-                                          <div className="text-xs text-[#5E554F]">
+                                          <div className="text-xs text-[#57534E]">
                                             Заказ оформлен:{' '}
-                                            <strong className="text-[#181412]">
+                                            <strong className="text-[#1C1917]">
                                               {formatMarketplace(rec.orderMarketplace)} ·{' '}
                                               {rec.orderPvzAddress}
                                             </strong>
@@ -1979,7 +2140,7 @@ export function PublicResidentSite({
                                                 'Сообщили получателю! Ждём, когда он выберет день.',
                                               )
                                             }
-                                            className="w-full py-3 px-4 text-xs sm:text-sm font-bold text-white bg-[#181412] hover:bg-black disabled:opacity-50 rounded-xl transition-colors inline-flex items-center justify-center gap-2"
+                                            className="w-full py-3.5 px-4 text-xs sm:text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] disabled:opacity-50 rounded-full transition-colors inline-flex items-center justify-center gap-2"
                                           >
                                             <Package className="w-4 h-4" />
                                             Подарок приехал в ПВЗ
@@ -2079,7 +2240,7 @@ export function PublicResidentSite({
                                                 setCodeInput('');
                                                 setQrPreview(null);
                                               }}
-                                              className="w-full py-3 px-4 text-xs sm:text-sm font-bold text-white bg-[#D63348] hover:bg-[#BD2438] disabled:opacity-40 rounded-xl transition-colors"
+                                              className="w-full py-3.5 px-4 text-xs sm:text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] disabled:opacity-40 rounded-full transition-colors"
                                             >
                                               {actionBusy
                                                 ? 'Отправляем...'
@@ -2210,12 +2371,12 @@ export function PublicResidentSite({
                           <motion.div
                             layout
                             transition={{ duration: 0.25, ease: EASE_OUT }}
-                            className={`rounded-2xl border overflow-hidden transition-colors ${
+                            className={`rounded-[16px] border overflow-hidden transition-colors ${
                               step5Phase === 'completed'
-                                ? 'bg-[#F3FAF6] border-[#CBEBD9]'
+                                ? 'bg-[#ECFDF5] border-[#A7F3D0]'
                                 : step5Phase === 'active' || open
-                                  ? 'bg-white border-[#D63348]/45 shadow-[0_14px_34px_-16px_rgba(214,51,72,0.28)]'
-                                  : 'bg-[#F8F6F1]/90 border-stone-200/85'
+                                  ? 'bg-[#FFF1F2] border-[#FECDD3]'
+                                  : 'bg-[#F7F6F2] border-stone-200/85'
                             }`}
                           >
                             <button
@@ -2226,11 +2387,11 @@ export function PublicResidentSite({
                             >
                               <div className="flex items-center gap-3 min-w-0">
                                 {step5Phase === 'completed' ? (
-                                  <CheckCircle2 className="w-4 h-4 text-[#166544] shrink-0" />
+                                  <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0" />
                                 ) : isExcluded || hasUnorderedOutgoing ? (
-                                  <Lock className="w-4 h-4 text-[#D63348] shrink-0" />
+                                  <Lock className="w-4 h-4 text-[#BE123C] shrink-0" />
                                 ) : step5Phase === 'active' ? (
-                                  <Gift className="w-4 h-4 text-[#D63348] shrink-0" />
+                                  <Gift className="w-4 h-4 text-[#BE123C] shrink-0" />
                                 ) : (
                                   <CalendarClock className="w-4 h-4 text-stone-400 shrink-0" />
                                 )}
@@ -2317,7 +2478,7 @@ export function PublicResidentSite({
                                       <button
                                         type="button"
                                         onClick={() => setActiveCabinetStepOverride('step4')}
-                                        className="w-full py-2.5 px-4 text-xs font-bold text-white bg-[#D63348] hover:bg-[#BD2438] rounded-xl transition-colors"
+                                        className="w-full py-3 px-4 text-xs font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] rounded-full transition-colors"
                                       >
                                         Перейти к Шагу 4 и отметить заказ
                                       </button>
@@ -2372,7 +2533,7 @@ export function PublicResidentSite({
                                                 `Записали выбранный день: ${opt.label}!`,
                                               )
                                             }
-                                            className="py-2.5 px-3 text-xs font-bold text-[#181412] bg-[#F8F6F1] hover:bg-[#D63348] hover:text-white border border-stone-200 rounded-xl transition-colors"
+                                            className="py-2.5 px-3 text-xs font-semibold text-[#1C1917] bg-[#F7F6F2] hover:bg-[#D92638] hover:text-white border border-stone-200 rounded-full transition-colors"
                                           >
                                             {opt.label}
                                           </motion.button>
@@ -2572,13 +2733,13 @@ export function PublicResidentSite({
           </section>
 
           {/* COLLAPSIBLE HOW THE GAME WORKS (BELOW REGISTRATION FOR FASTER SIGN-UP) */}
-          <section id="steps" className="max-w-3xl mx-auto px-4 sm:px-6 py-6 scroll-mt-20">
+          <section id="steps" className="max-w-[820px] mx-auto px-4 sm:px-6 py-6 scroll-mt-20">
             <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
               <div>
-                <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#181412]">
+                <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#1C1917]">
                   Как проходит игра
                 </h2>
-                <p className="text-xs sm:text-sm text-[#5E554F] mt-0.5">
+                <p className="text-xs sm:text-sm text-[#57534E] mt-0.5">
                   Сейчас открыт текущий шаг — нажмите на любой другой этап, чтобы развернуть
                 </p>
               </div>
@@ -2589,17 +2750,20 @@ export function PublicResidentSite({
                 const Icon = item.icon;
                 const isOpen = openOverviewStepIndex === idx;
                 const isCurrentActive = idx === activeOverviewStepIndex;
+                const isPastStep = idx < activeOverviewStepIndex;
                 return (
                   <motion.div
                     key={item.num}
                     layout
                     transition={{ duration: 0.22, ease: EASE_OUT }}
-                    className={`rounded-2xl border overflow-hidden transition-colors ${
+                    className={`rounded-[16px] border overflow-hidden transition-colors ${
                       isCurrentActive
-                        ? 'bg-white border-[#D63348]/45 shadow-[0_14px_34px_-18px_rgba(214,51,72,0.26)]'
-                        : isOpen
-                          ? 'bg-white border-stone-300 shadow-[0_10px_28px_-20px_rgba(24,20,18,0.16)]'
-                          : 'bg-white/80 border-stone-200/80 hover:border-stone-300'
+                        ? 'bg-[#FFF1F2] border-[#FECDD3] shadow-[0_8px_24px_rgba(190,18,60,0.08)]'
+                        : isPastStep
+                          ? 'bg-[#ECFDF5] border-[#A7F3D0]'
+                          : isOpen
+                            ? 'bg-white border-stone-300 shadow-[0_12px_32px_rgba(28,25,23,0.06)]'
+                            : 'bg-white border-stone-200/80 hover:border-stone-300 shadow-[0_4px_16px_rgba(28,25,23,0.03)]'
                     }`}
                   >
                     <button
@@ -2611,28 +2775,40 @@ export function PublicResidentSite({
                       <div className="flex items-center gap-3 min-w-0">
                         <span
                           className={`text-xs font-mono font-bold tabular-nums shrink-0 ${
-                            isCurrentActive ? 'text-[#D63348]' : 'text-[#5E554F]'
+                            isCurrentActive
+                              ? 'text-[#BE123C]'
+                              : isPastStep
+                                ? 'text-[#15803D]'
+                                : 'text-[#57534E]'
                           }`}
                         >
                           {item.num}
                         </span>
                         <Icon
                           className={`w-4 h-4 shrink-0 ${
-                            isCurrentActive ? 'text-[#D63348]' : 'text-[#5E554F]'
+                            isCurrentActive
+                              ? 'text-[#BE123C]'
+                              : isPastStep
+                                ? 'text-[#15803D]'
+                                : 'text-[#57534E]'
                           }`}
                         />
                         <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="text-sm font-extrabold text-[#181412]">
+                          <span className="text-sm font-bold text-[#1C1917]">
                             {item.title}
                           </span>
-                          <span className="text-xs text-[#5E554F] tabular-nums">
+                          <span
+                            className={`text-xs tabular-nums ${
+                              isCurrentActive ? 'text-[#BE123C] font-semibold' : 'text-[#57534E]'
+                            }`}
+                          >
                             · {item.when}
                             {isCurrentActive ? ' · Действующий шаг' : ''}
                           </span>
                         </div>
                       </div>
 
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#5E554F] shrink-0">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#57534E] shrink-0">
                         <span className="hidden sm:inline">
                           {isOpen ? 'Свернуть' : 'Развернуть'}
                         </span>
@@ -2656,8 +2832,8 @@ export function PublicResidentSite({
                           className="px-4 sm:px-5 pb-4 pt-2.5 border-t border-stone-200/60 bg-white/95 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                         >
                           <div className="space-y-1 max-w-2xl">
-                            <div className="text-xs font-bold text-[#181412]">{item.short}</div>
-                            <p className="text-xs sm:text-sm text-[#5E554F] leading-relaxed">
+                            <div className="text-xs font-bold text-[#1C1917]">{item.short}</div>
+                            <p className="text-xs sm:text-sm text-[#57534E] leading-relaxed">
                               {item.detail}
                             </p>
                           </div>
@@ -2665,7 +2841,7 @@ export function PublicResidentSite({
                             <button
                               type="button"
                               onClick={() => openTab(item.targetMode!)}
-                              className="px-4 py-2 text-xs font-bold text-[#181412] bg-[#F8F6F1] hover:bg-stone-200/70 border border-stone-200 rounded-xl transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
+                              className="px-4 py-2 text-xs font-semibold text-[#1C1917] bg-[#F7F6F2] hover:bg-stone-200/70 border border-stone-200 rounded-full transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
                             >
                               {item.ctaLabel}
                             </button>
@@ -2680,9 +2856,9 @@ export function PublicResidentSite({
           </section>
 
           {/* FAQ */}
-          <section id="ideas" className="max-w-5xl mx-auto px-4 sm:px-6 py-4 space-y-4 pb-14 scroll-mt-20">
-            <div className="max-w-3xl mx-auto">
-              <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#181412]">
+          <section id="ideas" className="max-w-[820px] mx-auto px-4 sm:px-6 py-4 space-y-4 pb-14 scroll-mt-20">
+            <div>
+              <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#1C1917]">
                 Частые вопросы
               </h2>
             </div>
@@ -2692,7 +2868,7 @@ export function PublicResidentSite({
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.15 }}
               transition={{ duration: 0.42, ease: EASE_OUT }}
-              className="max-w-3xl mx-auto divide-y divide-stone-200/70 bg-white border border-stone-200/80 rounded-3xl overflow-hidden"
+              className="divide-y divide-stone-200/70 bg-white border border-stone-200/60 rounded-[24px] shadow-[0_12px_32px_rgba(28,25,23,0.06)] overflow-hidden"
             >
               {faqItems.map((item, idx) => {
                 const isOpen = openFaq === idx;
@@ -2701,14 +2877,14 @@ export function PublicResidentSite({
                     <button
                       type="button"
                       onClick={() => setOpenFaq(isOpen ? null : idx)}
-                      className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left font-bold text-sm text-[#181412] hover:bg-[#F8F6F1]/80 transition-colors"
+                      className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left font-bold text-sm text-[#1C1917] hover:bg-[#F7F6F2]/80 transition-colors"
                     >
                       <span>{item.q}</span>
                       <motion.span
                         animate={{ rotate: isOpen ? 45 : 0 }}
                         transition={{ duration: 0.2 }}
                         className={`inline-flex shrink-0 ${
-                          isOpen ? 'text-[#D63348]' : 'text-[#5E554F]'
+                          isOpen ? 'text-[#D92638]' : 'text-[#57534E]'
                         }`}
                       >
                         <Plus className="w-4 h-4" />
@@ -2722,7 +2898,7 @@ export function PublicResidentSite({
                           animate={{ opacity: 1, y: 0 }}
                           exit={{ opacity: 0, y: -4 }}
                           transition={{ duration: 0.18, ease: EASE_OUT }}
-                          className="px-5 pb-4 text-xs sm:text-sm text-[#5E554F] leading-relaxed"
+                          className="px-5 pb-4 text-xs sm:text-sm text-[#57534E] leading-relaxed"
                         >
                           {item.a}
                         </motion.div>
@@ -2735,18 +2911,18 @@ export function PublicResidentSite({
           </section>
         </main>
 
-        <footer className="relative z-10 bg-white/85 border-t border-stone-200/75 py-6">
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#5E554F]">
+        <footer className="relative z-10 bg-white/90 border-t border-stone-200/75 py-6">
+          <div className="max-w-[820px] mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#57534E]">
             <div className="flex items-center gap-2">
-              <HeartHandshake className="w-4 h-4 text-[#D63348]" />
-              <span className="font-bold text-[#181412]">
+              <HeartHandshake className="w-4 h-4 text-[#D92638]" />
+              <span className="font-bold text-[#1C1917]">
                 Тайный Санта · Светлый и Преображенский · Красноярск
               </span>
             </div>
             <button
               type="button"
               onClick={onGoToAdmin}
-              className="inline-flex items-center gap-1.5 font-semibold text-[#5E554F] hover:text-[#181412]"
+              className="inline-flex items-center gap-1.5 font-semibold text-[#57534E] hover:text-[#1C1917]"
             >
               <Lock className="w-3.5 h-3.5" />
               Вход для организатора
