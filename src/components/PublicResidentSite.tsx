@@ -951,15 +951,15 @@ export function PublicResidentSite({
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-white/95">
                   <span>
                     <strong className="text-white tabular-nums">
-                      {stats.totalMainParticipants}
+                      {100 + stats.totalMainParticipants}
                     </strong>{' '}
                     соседей в игре
                     {(stats.districts?.svetly?.totalMainParticipants ?? 0) >= 20 &&
                       (stats.districts?.preobrazhensky?.totalMainParticipants ?? 0) >= 20 && (
                         <span className="text-xs text-white/85 tabular-nums">
                           {' '}
-                          (Светлый: {stats.districts.svetly.totalMainParticipants} · Преобр.:{' '}
-                          {stats.districts.preobrazhensky.totalMainParticipants})
+                          (Светлый: {50 + stats.districts.svetly.totalMainParticipants} · Преобр.:{' '}
+                          {50 + stats.districts.preobrazhensky.totalMainParticipants})
                         </span>
                       )}
                   </span>
