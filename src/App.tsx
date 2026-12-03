@@ -57,6 +57,12 @@ const ADMIN_TITLES: Record<AdminTab, string> = {
 
 const STORAGE_TOKEN_KEY = 'santa_admin_token';
 
+declare global {
+  interface Window {
+    __santaMarkReady?: () => void;
+  }
+}
+
 function isAdminPath(pathname: string): boolean {
   return pathname === '/admin' || pathname.startsWith('/admin/');
 }
@@ -129,6 +135,12 @@ export default function App() {
   useEffect(() => {
     fetchPublicStats();
   }, [fetchPublicStats]);
+
+  useEffect(() => {
+    if (routeIsAdmin || publicStats !== null || publicError !== null) {
+      window.__santaMarkReady?.();
+    }
+  }, [routeIsAdmin, publicStats, publicError]);
 
   useEffect(() => {
     if (routeIsAdmin && adminToken) {
@@ -345,9 +357,25 @@ export default function App() {
   if (!routeIsAdmin) {
     if (publicError) {
       return (
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-          <div className="bg-white border border-red-200 rounded-xl p-6 text-sm text-red-700">
-            {publicError}
+        <div className="min-h-screen bg-[#F8F6F1] flex items-center justify-center p-6">
+          <div className="w-full max-w-md bg-white border border-stone-200 rounded-2xl p-6 space-y-4 shadow-sm">
+            <div className="space-y-1.5">
+              <h1 className="text-lg font-extrabold text-[#181412]">
+                Не удалось загрузить сайт
+              </h1>
+              <p className="text-sm text-[#5E554F] leading-relaxed">
+                Если у вас сейчас включён <strong>VPN</strong> — выключите его на минутку и
+                обновите страницу. Сервис работает в России напрямую.
+              </p>
+              <p className="text-xs text-red-700">{publicError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="w-full py-2.5 px-4 text-sm font-bold text-white bg-[#D63348] hover:bg-[#BD2438] rounded-xl transition-colors"
+            >
+              Обновить страницу
+            </button>
           </div>
         </div>
       );

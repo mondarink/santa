@@ -201,6 +201,23 @@ function formatMarketplace(mp: MarketplaceType | null): string {
   return 'WB / Ozon';
 }
 
+const INTEREST_PRESETS = [
+  'Чай, кофе и сладкое',
+  'Уют для дома и свечи',
+  'Тёплые носки или плед',
+  'Сюрприз на вкус Санты',
+] as const;
+
+function getInitialDistrictFromUrl(): DistrictId {
+  if (typeof window === 'undefined') return 'svetly';
+  const params = new URLSearchParams(window.location.search);
+  const raw = (params.get('district') || params.get('r') || '').trim().toLowerCase();
+  if (raw === 'preo' || raw === 'preobrazhensky' || raw === 'p') {
+    return 'preobrazhensky';
+  }
+  return 'svetly';
+}
+
 type StepKey = 'step1' | 'step2' | 'step3' | 'step4' | 'step5';
 type StepPhase = 'completed' | 'active' | 'future';
 
@@ -222,9 +239,11 @@ export function PublicResidentSite({
   });
 
   // Registration state
-  const [regDistrict, setRegDistrict] = useState<DistrictId>('svetly');
+  const [regDistrict, setRegDistrict] = useState<DistrictId>(() => getInitialDistrictFromUrl());
   const [nick, setNick] = useState('');
-  const [building, setBuilding] = useState(1);
+  const [building, setBuilding] = useState<number>(
+    () => getHousesByDistrict(getInitialDistrictFromUrl())[0]?.id ?? 1,
+  );
   const [entrance, setEntrance] = useState(1);
   const [preferredMessenger, setPreferredMessenger] = useState<MessengerChannel>('telegram');
   const [interests, setInterests] = useState('');
@@ -232,6 +251,20 @@ export function PublicResidentSite({
   const [consentGiven, setConsentGiven] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
   const [regBusy, setRegBusy] = useState(false);
+
+  const toggleInterestPreset = (preset: string) => {
+    setInterests((prev) => {
+      const parts = prev
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const exists = parts.some((p) => p.toLowerCase() === preset.toLowerCase());
+      if (exists) {
+        return parts.filter((p) => p.toLowerCase() !== preset.toLowerCase()).join(', ');
+      }
+      return [...parts, preset].join(', ');
+    });
+  };
 
   // Neighbor cabinet lookup state
   const [loginNick, setLoginNick] = useState('');
@@ -812,13 +845,14 @@ export function PublicResidentSite({
                       {stats.totalMainParticipants}
                     </strong>{' '}
                     соседей в игре
-                    {stats.districts?.preobrazhensky?.totalMainParticipants > 0 && (
-                      <span className="text-xs text-[#5E554F] tabular-nums">
-                        {' '}
-                        (Светлый: {stats.districts.svetly.totalMainParticipants} · Преобр.:{' '}
-                        {stats.districts.preobrazhensky.totalMainParticipants})
-                      </span>
-                    )}
+                    {(stats.districts?.svetly?.totalMainParticipants ?? 0) >= 20 &&
+                      (stats.districts?.preobrazhensky?.totalMainParticipants ?? 0) >= 20 && (
+                        <span className="text-xs text-[#5E554F] tabular-nums">
+                          {' '}
+                          (Светлый: {stats.districts.svetly.totalMainParticipants} · Преобр.:{' '}
+                          {stats.districts.preobrazhensky.totalMainParticipants})
+                        </span>
+                      )}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>Жеребьёвка 11 декабря</span>
@@ -1483,21 +1517,45 @@ export function PublicResidentSite({
                                         required
                                         value={interests}
                                         onChange={(e) => setInterests(e.target.value)}
-                                        placeholder="Чай с бергамотом, тёплые носки, свечи, мёд, настолки..."
+                                        placeholder="Выберите ниже в 1 касание или напишите своё"
                                         className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#D63348]"
                                       />
+                                      <div className="flex flex-wrap gap-1.5 mt-2">
+                                        {INTEREST_PRESETS.map((preset) => {
+                                          const active = interests
+                                            .split(',')
+                                            .map((s) => s.trim().toLowerCase())
+                                            .includes(preset.toLowerCase());
+                                          return (
+                                            <button
+                                              key={preset}
+                                              type="button"
+                                              onClick={() => toggleInterestPreset(preset)}
+                                              className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                                                active
+                                                  ? 'bg-[#D63348] text-white border-[#D63348]'
+                                                  : 'bg-[#F8F6F1] text-[#5E554F] border-stone-200 hover:border-stone-300 hover:text-[#181412]'
+                                              }`}
+                                            >
+                                              {active ? `✓ ${preset}` : `+ ${preset}`}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
                                     </div>
 
                                     <div>
                                       <label className="block text-xs font-semibold text-[#181412] mb-1">
-                                        Пожелания или на что есть аллергия
+                                        Пожелания или аллергия{' '}
+                                        <span className="font-normal text-[#5E554F]">
+                                          (необязательно)
+                                        </span>
                                       </label>
                                       <textarea
                                         rows={2}
-                                        required
                                         value={wishes}
                                         onChange={(e) => setWishes(e.target.value)}
-                                        placeholder="Например: буду рада всему, только без орехов и горького шоколада"
+                                        placeholder="Например: без орехов и горького шоколада (можно оставить пустым)"
                                         className="w-full px-3.5 py-2.5 text-sm bg-[#F8F6F1] border border-stone-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#D63348]"
                                       />
                                     </div>
@@ -1512,12 +1570,10 @@ export function PublicResidentSite({
                                           className="mt-0.5 h-4 w-4 rounded border-stone-300 text-[#D63348]"
                                         />
                                         <span>
-                                          Обещаю до {ORDER_DEADLINE_LABEL} заказать подарок (от 800 до
-                                          1000 ₽) с быстрой доставкой на WB/Ozon и нажать «Я
-                                          заказал подарок». Знаю, что без этого получение моего
-                                          подарка закрыто, а {AUTO_EXCLUDE_DEADLINE_LABEL} система
-                                          автоматически исключит не заказавших и перенесёт их
-                                          входящий подарок подопечному; после НГ анкеты удалят.
+                                          Подтверждаю, что до {ORDER_DEADLINE_LABEL} закажу подарок
+                                          (800–1000 ₽) на WB/Ozon и нажму «Я заказал» (иначе участие
+                                          аннулируется {AUTO_EXCLUDE_DEADLINE_LABEL}). После Нового
+                                          года анкеты удаляются.
                                         </span>
                                       </label>
                                     </div>

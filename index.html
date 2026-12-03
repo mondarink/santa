@@ -13,9 +13,111 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <style>
+      #santa-vpn-modal[hidden] {
+        display: none;
+      }
+      #santa-vpn-modal {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        background: rgba(24, 20, 18, 0.48);
+        backdrop-filter: blur(4px);
+        font-family: 'Manrope', system-ui, -apple-system, sans-serif;
+      }
+      #santa-vpn-modal .svm-card {
+        width: 100%;
+        max-width: 400px;
+        background: #ffffff;
+        color: #181412;
+        border: 1px solid rgba(24, 20, 18, 0.1);
+        border-radius: 22px;
+        padding: 22px;
+        box-shadow: 0 24px 60px -18px rgba(24, 20, 18, 0.35);
+      }
+      #santa-vpn-modal .svm-title {
+        margin: 0 0 8px;
+        font-size: 18px;
+        line-height: 1.25;
+        font-weight: 800;
+      }
+      #santa-vpn-modal .svm-text {
+        margin: 0 0 18px;
+        font-size: 14px;
+        line-height: 1.5;
+        color: #5e554f;
+      }
+      #santa-vpn-modal .svm-actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      #santa-vpn-modal .svm-btn-primary {
+        flex: 1 1 160px;
+        border: 0;
+        border-radius: 12px;
+        padding: 11px 16px;
+        background: #d63348;
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      #santa-vpn-modal .svm-btn-secondary {
+        flex: 0 1 auto;
+        border: 1px solid #e7e5e4;
+        border-radius: 12px;
+        padding: 11px 14px;
+        background: #f8f6f1;
+        color: #181412;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    </style>
   </head>
   <body class="bg-[#F8F6F1] text-[#181412] antialiased selection:bg-[#D63348]/15 selection:text-[#181412]">
     <div id="root"></div>
+    <div id="santa-vpn-modal" hidden role="dialog" aria-modal="true" aria-labelledby="svm-title">
+      <div class="svm-card">
+        <h2 id="svm-title" class="svm-title">Сайт долго открывается?</h2>
+        <p class="svm-text">
+          Если у вас сейчас включён <strong>VPN</strong> — выключите его на минутку и обновите страницу. Сервис работает в России напрямую и откроется сразу.
+        </p>
+        <div class="svm-actions">
+          <button type="button" class="svm-btn-primary" onclick="window.location.reload()">
+            Обновить страницу
+          </button>
+          <button type="button" class="svm-btn-secondary" onclick="window.__santaDismissVpnModal && window.__santaDismissVpnModal()">
+            Подождать
+          </button>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        window.__santaAppReady = false;
+        var modal = document.getElementById('santa-vpn-modal');
+        var timer = setTimeout(function () {
+          if (!window.__santaAppReady && modal) {
+            modal.hidden = false;
+          }
+        }, 3000);
+        window.__santaMarkReady = function () {
+          window.__santaAppReady = true;
+          clearTimeout(timer);
+          if (modal) modal.hidden = true;
+        };
+        window.__santaDismissVpnModal = function () {
+          clearTimeout(timer);
+          if (modal) modal.hidden = true;
+        };
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
