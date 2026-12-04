@@ -4,12 +4,15 @@ import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
 import { fileURLToPath } from 'url';
 import type {
+  AffiliateOffer,
+  AffiliateSettings,
   BroadcastAudience,
   BroadcastLog,
   ChecklistItem,
   EventSettings,
   GiftStatus,
   HelperMember,
+  MarketplaceType,
   MessengerChannel,
   Participant,
 } from '../src/types.ts';
@@ -100,6 +103,12 @@ function defaultSettings(): EventSettings {
       { id: 'c-5', label: 'Авто-исключение не заказавших и перенос их подарков подопечным', deadline: '24–27 дек', done: false },
       { id: 'c-6', label: 'Удалить анкеты и личные данные после раздачи', deadline: '28+ дек', done: false },
     ],
+    affiliate: {
+      enabled: true,
+      disclosureNote: 'Реклама · Партнёрская подборка организатора',
+      ozonSearchDeeplinkTemplate: '',
+      wbSearchDeeplinkTemplate: '',
+    },
   };
 }
 
@@ -274,6 +283,25 @@ export async function initDatabase(): Promise<void> {
       );
 
       ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS max_sent_count INTEGER NOT NULL DEFAULT 0;
+
+      CREATE TABLE IF NOT EXISTS affiliate_offers (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        marketplace TEXT NOT NULL,
+        price_rub INTEGER NOT NULL,
+        rating DOUBLE PRECISION NOT NULL DEFAULT 4.8,
+        reviews_count INTEGER NOT NULL DEFAULT 0,
+        delivery_days_max INTEGER NOT NULL DEFAULT 4,
+        delivery_label TEXT NOT NULL DEFAULT '2–4 дня',
+        keywords TEXT NOT NULL DEFAULT '',
+        allergen_tags TEXT NOT NULL DEFAULT '',
+        affiliate_url TEXT NOT NULL,
+        is_universal INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        click_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
   } else {
     const sdb = getSqlite();
@@ -340,6 +368,25 @@ export async function initDatabase(): Promise<void> {
         telegram_sent_count INTEGER NOT NULL DEFAULT 0,
         max_sent_count INTEGER NOT NULL DEFAULT 0,
         sent_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS affiliate_offers (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        marketplace TEXT NOT NULL,
+        price_rub INTEGER NOT NULL,
+        rating REAL NOT NULL DEFAULT 4.8,
+        reviews_count INTEGER NOT NULL DEFAULT 0,
+        delivery_days_max INTEGER NOT NULL DEFAULT 4,
+        delivery_label TEXT NOT NULL DEFAULT '2–4 дня',
+        keywords TEXT NOT NULL DEFAULT '',
+        allergen_tags TEXT NOT NULL DEFAULT '',
+        affiliate_url TEXT NOT NULL,
+        is_universal INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        click_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
       );
     `);
 
@@ -499,6 +546,10 @@ export async function getSettings(): Promise<EventSettings> {
       };
       changed = true;
     }
+  }
+  if (!parsed.affiliate) {
+    parsed.affiliate = defaults.affiliate;
+    changed = true;
   }
   if (changed) {
     await saveSettings(parsed);
@@ -1596,4 +1647,214 @@ export function createLinkToken(): string {
   return `snt_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
 }
 
-export type { ChecklistItem, HelperMember };
+interface AffiliateOfferRow {
+  id: string;
+  title: string;
+  marketplace: string;
+  price_rub: number;
+  rating: number;
+  reviews_count: number;
+  delivery_days_max: number;
+  delivery_label: string;
+  keywords: string;
+  allergen_tags: string;
+  affiliate_url: string;
+  is_universal: number | boolean;
+  is_active: number | boolean;
+  click_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapAffiliateOffer(row: AffiliateOfferRow): AffiliateOffer {
+  const mp: MarketplaceType = row.marketplace === 'wb' ? 'wb' : 'ozon';
+  return {
+    id: row.id,
+    title: row.title,
+    marketplace: mp,
+    priceRub: Number(row.price_rub),
+    rating: Number(Number(row.rating).toFixed(1)),
+    reviewsCount: Number(row.reviews_count),
+    deliveryDaysMax: Number(row.delivery_days_max),
+    deliveryLabel: row.delivery_label,
+    keywords: row.keywords,
+    allergenTags: row.allergen_tags,
+    affiliateUrl: row.affiliate_url,
+    isUniversal: Boolean(row.is_universal),
+    isActive: Boolean(row.is_active),
+    clickCount: Number(row.click_count || 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export async function getAllAffiliateOffers(): Promise<AffiliateOffer[]> {
+  let rows: AffiliateOfferRow[];
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query('SELECT * FROM affiliate_offers ORDER BY created_at DESC');
+    rows = res.rows as AffiliateOfferRow[];
+  } else {
+    rows = getSqlite()
+      .prepare('SELECT * FROM affiliate_offers ORDER BY created_at DESC')
+      .all() as unknown as AffiliateOfferRow[];
+  }
+  return rows.map(mapAffiliateOffer);
+}
+
+export async function getActiveAffiliateOffers(): Promise<AffiliateOffer[]> {
+  let rows: AffiliateOfferRow[];
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      'SELECT * FROM affiliate_offers WHERE is_active = 1 ORDER BY rating DESC, reviews_count DESC',
+    );
+    rows = res.rows as AffiliateOfferRow[];
+  } else {
+    rows = getSqlite()
+      .prepare(
+        'SELECT * FROM affiliate_offers WHERE is_active = 1 ORDER BY rating DESC, reviews_count DESC',
+      )
+      .all() as unknown as AffiliateOfferRow[];
+  }
+  return rows.map(mapAffiliateOffer);
+}
+
+export async function upsertAffiliateOffer(input: {
+  id?: string;
+  title: string;
+  marketplace: MarketplaceType;
+  priceRub: number;
+  rating: number;
+  reviewsCount: number;
+  deliveryDaysMax: number;
+  deliveryLabel: string;
+  keywords: string;
+  allergenTags: string;
+  affiliateUrl: string;
+  isUniversal: boolean;
+  isActive: boolean;
+}): Promise<AffiliateOffer> {
+  const now = new Date().toISOString();
+  const id = input.id?.trim() || `off-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const marketplace: MarketplaceType = input.marketplace === 'wb' ? 'wb' : 'ozon';
+  const priceRub = Math.max(100, Math.min(20000, Math.round(Number(input.priceRub) || 900)));
+  const rating = Math.max(1, Math.min(5, Math.round((Number(input.rating) || 4.8) * 10) / 10));
+  const reviewsCount = Math.max(0, Math.round(Number(input.reviewsCount) || 0));
+  const deliveryDaysMax = Math.max(1, Math.min(30, Math.round(Number(input.deliveryDaysMax) || 4)));
+  const deliveryLabel = input.deliveryLabel.trim().slice(0, 60) || `до ${deliveryDaysMax} дн.`;
+  const title = input.title.trim().slice(0, 140);
+  const keywords = input.keywords.trim().slice(0, 400);
+  const allergenTags = input.allergenTags.trim().slice(0, 240);
+  const affiliateUrl = input.affiliateUrl.trim().slice(0, 1000);
+  const isUniversal = input.isUniversal ? 1 : 0;
+  const isActive = input.isActive ? 1 : 0;
+
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      `INSERT INTO affiliate_offers (
+        id, title, marketplace, price_rub, rating, reviews_count,
+        delivery_days_max, delivery_label, keywords, allergen_tags,
+        affiliate_url, is_universal, is_active, click_count, created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14, $14)
+      ON CONFLICT (id) DO UPDATE SET
+        title = EXCLUDED.title,
+        marketplace = EXCLUDED.marketplace,
+        price_rub = EXCLUDED.price_rub,
+        rating = EXCLUDED.rating,
+        reviews_count = EXCLUDED.reviews_count,
+        delivery_days_max = EXCLUDED.delivery_days_max,
+        delivery_label = EXCLUDED.delivery_label,
+        keywords = EXCLUDED.keywords,
+        allergen_tags = EXCLUDED.allergen_tags,
+        affiliate_url = EXCLUDED.affiliate_url,
+        is_universal = EXCLUDED.is_universal,
+        is_active = EXCLUDED.is_active,
+        updated_at = EXCLUDED.updated_at
+      RETURNING *`,
+      [
+        id,
+        title,
+        marketplace,
+        priceRub,
+        rating,
+        reviewsCount,
+        deliveryDaysMax,
+        deliveryLabel,
+        keywords,
+        allergenTags,
+        affiliateUrl,
+        isUniversal,
+        isActive,
+        now,
+      ],
+    );
+    return mapAffiliateOffer(res.rows[0] as AffiliateOfferRow);
+  }
+
+  const sdb = getSqlite();
+  sdb
+    .prepare(
+      `INSERT INTO affiliate_offers (
+        id, title, marketplace, price_rub, rating, reviews_count,
+        delivery_days_max, delivery_label, keywords, allergen_tags,
+        affiliate_url, is_universal, is_active, click_count, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        marketplace = excluded.marketplace,
+        price_rub = excluded.price_rub,
+        rating = excluded.rating,
+        reviews_count = excluded.reviews_count,
+        delivery_days_max = excluded.delivery_days_max,
+        delivery_label = excluded.delivery_label,
+        keywords = excluded.keywords,
+        allergen_tags = excluded.allergen_tags,
+        affiliate_url = excluded.affiliate_url,
+        is_universal = excluded.is_universal,
+        is_active = excluded.is_active,
+        updated_at = excluded.updated_at`,
+    )
+    .run(
+      id,
+      title,
+      marketplace,
+      priceRub,
+      rating,
+      reviewsCount,
+      deliveryDaysMax,
+      deliveryLabel,
+      keywords,
+      allergenTags,
+      affiliateUrl,
+      isUniversal,
+      isActive,
+      now,
+      now,
+    );
+
+  const row = sdb
+    .prepare('SELECT * FROM affiliate_offers WHERE id = ?')
+    .get(id) as unknown as AffiliateOfferRow;
+  return mapAffiliateOffer(row);
+}
+
+export async function deleteAffiliateOffer(id: string): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('DELETE FROM affiliate_offers WHERE id = $1', [id]);
+  } else {
+    getSqlite().prepare('DELETE FROM affiliate_offers WHERE id = ?').run(id);
+  }
+}
+
+export async function incrementAffiliateOfferClick(id: string): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE affiliate_offers SET click_count = click_count + 1 WHERE id = $1', [
+      id,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE affiliate_offers SET click_count = click_count + 1 WHERE id = ?')
+      .run(id);
+  }
+}
+
+export type { AffiliateSettings, ChecklistItem, HelperMember };

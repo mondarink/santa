@@ -9,6 +9,7 @@ import {
   PackageCheck,
   Plus,
   Server,
+  ShoppingBag,
   Shuffle,
   Users,
   X,
@@ -29,9 +30,17 @@ import { PairingView } from './components/PairingView';
 import { PickupDeskView } from './components/PickupDeskView';
 import { BotAndBroadcastView } from './components/BotAndBroadcastView';
 import { DeployGuideView } from './components/DeployGuideView';
+import { AffiliateCatalogView } from './components/AffiliateCatalogView';
 import { NewParticipantModal } from './components/NewParticipantModal';
 
-type AdminTab = 'overview' | 'participants' | 'pairing' | 'pickup' | 'bot' | 'deploy';
+type AdminTab =
+  | 'overview'
+  | 'participants'
+  | 'pairing'
+  | 'gifts'
+  | 'pickup'
+  | 'bot'
+  | 'deploy';
 
 const ADMIN_NAV_ITEMS: Array<{
   id: AdminTab;
@@ -41,6 +50,7 @@ const ADMIN_NAV_ITEMS: Array<{
   { id: 'overview', label: 'Обзор и План', icon: LayoutDashboard },
   { id: 'participants', label: 'Участники', icon: Users },
   { id: 'pairing', label: 'Жеребьёвка', icon: Shuffle },
+  { id: 'gifts', label: 'Подборки и реф-ссылки', icon: ShoppingBag },
   { id: 'pickup', label: 'Заказы и коды', icon: PackageCheck },
   { id: 'bot', label: 'ТГ / MAX и Рассылки', icon: Bot },
   { id: 'deploy', label: 'Деплой на santa.cuddle.su', icon: Server },
@@ -50,6 +60,7 @@ const ADMIN_TITLES: Record<AdminTab, string> = {
   overview: 'Обзор и План запуска',
   participants: 'Участники и анкеты',
   pairing: 'Жеребьёвка по всему двору',
+  gifts: 'Партнёрские подборки WB и Ozon',
   pickup: 'Заказы WB / Ozon и коды выдачи',
   bot: 'Уведомления в Telegram и MAX',
   deploy: 'Запуск на домене santa.cuddle.su',
@@ -698,6 +709,17 @@ export default function App() {
               settings={adminState.settings}
               participants={adminState.participants}
               onRunPairing={handleRunPairing}
+            />
+          )}
+
+          {adminTab === 'gifts' && (
+            <AffiliateCatalogView
+              settings={adminState.settings}
+              offers={adminState.offers || []}
+              participants={adminState.participants}
+              adminToken={adminToken}
+              onStateUpdated={(next) => setAdminState(next)}
+              onUpdateSettings={handleUpdateSettings}
             />
           )}
 

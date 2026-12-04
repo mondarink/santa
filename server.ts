@@ -35,7 +35,10 @@ import {
   createLinkToken,
   createPinCode,
   DB_ENGINE,
+  deleteAffiliateOffer,
   deleteParticipantById,
+  getActiveAffiliateOffers,
+  getAllAffiliateOffers,
   getAllParticipants,
   getBroadcasts,
   getNotificationsCount,
@@ -43,6 +46,7 @@ import {
   getParticipantRowById,
   getParticipantRowByNick,
   getSettings,
+  incrementAffiliateOfferClick,
   initDatabase,
   insertBroadcast,
   insertParticipant,
@@ -53,6 +57,7 @@ import {
   updatePairingAssignments,
   updateParticipantGiftStatus,
   updatePreferredMessenger,
+  upsertAffiliateOffer,
   wipeAllData,
   wipeDistrictData,
 } from './server/db.ts';
@@ -81,6 +86,13 @@ import {
   runAutoExcludeSweep,
   startAutoExcludeLoop,
 } from './server/automation.ts';
+import {
+  analyzeCatalogCoverage,
+  formatRecommendationsForBot,
+  matchGiftOffersForRecipient,
+  matchGiftOffersWithDiagnostics,
+  parseQuickOfferText,
+} from './server/gifts.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -219,6 +231,7 @@ async function buildAdminState(): Promise<AdminStateResponse & { dbEngine: 'post
     settings: await getSettings(),
     participants: await getAllParticipants(),
     broadcasts: await getBroadcasts(),
+    offers: await getAllAffiliateOffers(),
     notificationsCount: await getNotificationsCount(),
     telegramBotEnabled: isTelegramEnabled(),
     telegramBotUsername: TELEGRAM_BOT_USERNAME,
@@ -415,6 +428,23 @@ async function startServer() {
     const myDistrict = normalizeDistrictId(row.district, Number(row.building));
     const dSettings = settings.districts?.[myDistrict];
 
+    let recommendedGifts: NeighborLookupResponse['recommendedGifts'] = undefined;
+    if (
+      recRow &&
+      !row.is_excluded &&
+      (recRow.gift_status === 'pending' || recRow.gift_status === 'issue')
+    ) {
+      const activeOffers = await getActiveAffiliateOffers();
+      const matched = matchGiftOffersForRecipient(
+        { interests: recRow.interests, wishes: recRow.wishes },
+        activeOffers,
+        { limit: 3, affiliateSettings: settings.affiliate },
+      );
+      if (matched.length > 0) {
+        recommendedGifts = matched;
+      }
+    }
+
     const payload: NeighborLookupResponse = {
       participant: {
         id: row.id,
@@ -464,6 +494,8 @@ async function startServer() {
             hasPickupQrImage: Boolean(recRow.pickup_qr_image),
           }
         : null,
+      recommendedGifts,
+      affiliateDisclosure: settings.affiliate?.disclosureNote,
       notifications,
       settings: {
         pickupLocation: settings.pickupLocation,
@@ -478,6 +510,18 @@ async function startServer() {
     };
 
     res.json(payload);
+  });
+
+  app.post('/api/public/affiliate-click', async (req, res) => {
+    const offerId = String(req.body?.offerId ?? '').trim().slice(0, 80);
+    if (offerId && !offerId.startsWith('fallback-')) {
+      try {
+        await incrementAffiliateOfferClick(offerId);
+      } catch (err) {
+        console.warn('[AffiliateClick] Error incrementing click:', err);
+      }
+    }
+    res.json({ ok: true });
   });
 
   app.post('/api/public/remind-pin', async (req, res) => {
@@ -923,12 +967,19 @@ async function startServer() {
 
     const wbSummary = getDistrictPvzSummary('wb', district);
     const ozonSummary = getDistrictPvzSummary('ozon', district);
+    const activeOffers = await getActiveAffiliateOffers();
     const byId = new Map(mainParticipants.map((p) => [p.id, p]));
     await runInBatches(mainParticipants, 8, async (santa) => {
       const recId = assignment.get(santa.id);
       const rec = recId ? byId.get(recId) : undefined;
       if (!rec) return;
       const recHouse = getHouseName(rec.building);
+      const recs = matchGiftOffersForRecipient(
+        { interests: rec.interests, wishes: rec.wishes },
+        activeOffers,
+        { limit: 3, affiliateSettings: settings.affiliate },
+      );
+      const recsBlock = formatRecommendationsForBot(recs, settings.affiliate?.disclosureNote);
 
       await notifyParticipant({
         participantId: santa.id,
@@ -936,7 +987,8 @@ async function startServer() {
         body:
           `🎄 Вы дарите подарок соседу: ${rec.nick} (${recHouse}, подъезд ${rec.entrance})\n` +
           `• Интересы: ${rec.interests}\n` +
-          `• Пожелания: ${rec.wishes}\n\n` +
+          `• Пожелания: ${rec.wishes}\n` +
+          (recsBlock ? `${recsBlock}\n` : '\n') +
           `Как оформить заказ (бюджет 800–1000 ₽, район ${meta.shortName}):\n` +
           `1. До ${ORDER_DEADLINE_LABEL} закажите подарок с БЫСТРОЙ доставкой по РФ (до 27 декабря, не из-за границы):\n` +
           `   • WB: ${wbSummary}\n` +
@@ -993,14 +1045,28 @@ async function startServer() {
 
     const wbSummary = getDistrictPvzSummary('wb', district);
     const ozonSummary = getDistrictPvzSummary('ozon', district);
+    const activeOffers = await getActiveAffiliateOffers();
 
     const results = await runInBatches(recipientsList, 8, async (p) => {
+      const targetRec = p.assignedRecipientId ? byId.get(p.assignedRecipientId) : undefined;
+      const recs = targetRec
+        ? matchGiftOffersForRecipient(
+            { interests: targetRec.interests, wishes: targetRec.wishes },
+            activeOffers,
+            { limit: 3, affiliateSettings: settings.affiliate },
+          )
+        : [];
+      const recsBlock = targetRec
+        ? formatRecommendationsForBot(recs, settings.affiliate?.disclosureNote)
+        : '';
+
       const body =
         `Напоминание от «Тайного Санты» · ${meta.shortName} (santa.cuddle.su):\n` +
         `До ${ORDER_DEADLINE_LABEL} оформите подарок (800–1000 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров):\n` +
         `• WB: ${wbSummary}\n` +
         `• Ozon: ${ozonSummary}\n` +
         `Совет: выбирайте ПВЗ, где нет ваших личных покупок, чтобы сотрудник не выдал всё сразу.\n` +
+        (recsBlock ? `${recsBlock}` : '') +
         (customNote ? `\n${customNote}\n` : '') +
         `\n━━━━━━━━━━━━━━\n` +
         `⚠️ После заказа обязательно нажмите «Я заказал» в боте или на сайте! Иначе выдача вашего подарка закрыта, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков.\n` +
@@ -1112,13 +1178,27 @@ async function startServer() {
 
       const recHouse = getHouseName(Number(existing.building));
       const recDistrict = normalizeDistrictId(existing.district, Number(existing.building));
+      const [activeOffers, currentSettings] = await Promise.all([
+        getActiveAffiliateOffers(),
+        getSettings(),
+      ]);
+      const recs = matchGiftOffersForRecipient(
+        { interests: existing.interests, wishes: existing.wishes },
+        activeOffers,
+        { limit: 3, affiliateSettings: currentSettings.affiliate },
+      );
+      const recsBlock = formatRecommendationsForBot(
+        recs,
+        currentSettings.affiliate?.disclosureNote,
+      );
       await notifyParticipant({
         participantId: coveredByReserveId,
         title: `Подстраховка соседа: ${existing.nick}`,
         body:
           `Организатор попросил вас выручить соседа ${existing.nick} (${recHouse}, подъезд ${existing.entrance}).\n` +
           `Интересы: ${existing.interests}\n` +
-          `Пожелания: ${existing.wishes}\n\n` +
+          `Пожелания: ${existing.wishes}\n` +
+          (recsBlock ? `${recsBlock}\n` : '\n') +
           `Закажите подарок (800–1000 ₽) с быстрой доставкой на WB (${getDistrictPvzSummary('wb', recDistrict)}) или Ozon (${getDistrictPvzSummary('ozon', recDistrict)}), где нет ваших личных покупок, и отметьте кнопкой ниже:`,
         buttons: [
           [
@@ -1208,6 +1288,36 @@ async function startServer() {
       }
     }
 
+    let nextAffiliate = current.affiliate ?? {
+      enabled: true,
+      disclosureNote: 'Реклама · Партнёрская подборка организатора',
+      ozonSearchDeeplinkTemplate: '',
+      wbSearchDeeplinkTemplate: '',
+    };
+    if (patch.affiliate && typeof patch.affiliate === 'object') {
+      const ap = patch.affiliate as Record<string, unknown>;
+      const sanitizeTpl = (val: unknown): string => {
+        const s = typeof val === 'string' ? val.trim().slice(0, 600) : '';
+        if (!s) return '';
+        return /^https?:\/\//i.test(s) ? s : '';
+      };
+      nextAffiliate = {
+        enabled: typeof ap.enabled === 'boolean' ? ap.enabled : nextAffiliate.enabled,
+        disclosureNote:
+          typeof ap.disclosureNote === 'string'
+            ? ap.disclosureNote.trim().slice(0, 120) || nextAffiliate.disclosureNote
+            : nextAffiliate.disclosureNote,
+        ozonSearchDeeplinkTemplate:
+          ap.ozonSearchDeeplinkTemplate !== undefined
+            ? sanitizeTpl(ap.ozonSearchDeeplinkTemplate)
+            : nextAffiliate.ozonSearchDeeplinkTemplate,
+        wbSearchDeeplinkTemplate:
+          ap.wbSearchDeeplinkTemplate !== undefined
+            ? sanitizeTpl(ap.wbSearchDeeplinkTemplate)
+            : nextAffiliate.wbSearchDeeplinkTemplate,
+      };
+    }
+
     const updated = {
       ...current,
       pickupLocation:
@@ -1228,6 +1338,7 @@ async function startServer() {
       districts: nextDistricts,
       checklist: Array.isArray(patch.checklist) ? patch.checklist : current.checklist,
       helpers: nextHelpers,
+      affiliate: nextAffiliate,
     };
     await saveSettings(updated);
     res.json(await buildAdminState());
@@ -1341,6 +1452,205 @@ async function startServer() {
       }
       await saveSettings(settings);
     }
+    res.json(await buildAdminState());
+  });
+
+  // ---- AFFILIATE CATALOG ENDPOINTS (/admin) ----
+
+  app.post('/api/admin/offers', requireAdmin, async (req, res) => {
+    const body = req.body ?? {};
+    const title = String(body.title ?? '').trim();
+    const affiliateUrl = String(body.affiliateUrl ?? '').trim();
+    if (title.length < 3) {
+      res.status(400).json({ error: 'Укажите название товара (минимум 3 символа).' });
+      return;
+    }
+    if (!/^https?:\/\/\S+/i.test(affiliateUrl)) {
+      res.status(400).json({ error: 'Вставьте реальную ссылку (начинается с https:// или http://).' });
+      return;
+    }
+    const marketplace: MarketplaceType = body.marketplace === 'wb' ? 'wb' : 'ozon';
+    await upsertAffiliateOffer({
+      id: typeof body.id === 'string' ? body.id : undefined,
+      title,
+      marketplace,
+      priceRub: Number(body.priceRub) || 900,
+      rating: Number(body.rating) || 4.8,
+      reviewsCount: Number(body.reviewsCount) || 0,
+      deliveryDaysMax: Number(body.deliveryDaysMax) || 4,
+      deliveryLabel: String(body.deliveryLabel ?? '').trim() || `до ${Number(body.deliveryDaysMax) || 4} дн.`,
+      keywords: String(body.keywords ?? ''),
+      allergenTags: String(body.allergenTags ?? ''),
+      affiliateUrl,
+      isUniversal: Boolean(body.isUniversal),
+      isActive: body.isActive !== false,
+    });
+    res.status(201).json(await buildAdminState());
+  });
+
+  app.put('/api/admin/offers/:id', requireAdmin, async (req, res) => {
+    const body = req.body ?? {};
+    const title = String(body.title ?? '').trim();
+    const affiliateUrl = String(body.affiliateUrl ?? '').trim();
+    if (title.length < 3) {
+      res.status(400).json({ error: 'Укажите название товара (минимум 3 символа).' });
+      return;
+    }
+    if (!/^https?:\/\/\S+/i.test(affiliateUrl)) {
+      res.status(400).json({ error: 'Некорректная партнёрская ссылка (ожидается https://...).' });
+      return;
+    }
+    const marketplace: MarketplaceType = body.marketplace === 'wb' ? 'wb' : 'ozon';
+    await upsertAffiliateOffer({
+      id: req.params.id,
+      title,
+      marketplace,
+      priceRub: Number(body.priceRub) || 900,
+      rating: Number(body.rating) || 4.8,
+      reviewsCount: Number(body.reviewsCount) || 0,
+      deliveryDaysMax: Number(body.deliveryDaysMax) || 4,
+      deliveryLabel: String(body.deliveryLabel ?? '').trim() || `до ${Number(body.deliveryDaysMax) || 4} дн.`,
+      keywords: String(body.keywords ?? ''),
+      allergenTags: String(body.allergenTags ?? ''),
+      affiliateUrl,
+      isUniversal: Boolean(body.isUniversal),
+      isActive: body.isActive !== false,
+    });
+    res.json(await buildAdminState());
+  });
+
+  app.post('/api/admin/offers/bulk', requireAdmin, async (req, res) => {
+    const rawText = String(req.body?.lines ?? '').trim();
+    if (!rawText) {
+      res.status(400).json({ error: 'Вставьте хотя бы одну строку для импорта.' });
+      return;
+    }
+
+    const lines = rawText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'));
+
+    let addedCount = 0;
+    let skippedCount = 0;
+    const errors: string[] = [];
+
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const line = lines[idx];
+      const parts = line.split('|').map((p) => p.trim());
+      if (parts.length < 3) {
+        skippedCount += 1;
+        errors.push(`Строка ${idx + 1}: нужно минимум 3 поля через «|» (Название | ozon/wb | ... | ссылка).`);
+        continue;
+      }
+
+      // Allow flexible formats: either 9 fields or simplified 4+ fields where URL is the last field
+      const url = parts[parts.length - 1];
+      if (!/^https?:\/\/\S+/i.test(url)) {
+        skippedCount += 1;
+        errors.push(`Строка ${idx + 1}: в конце строки должна быть ссылка https://...`);
+        continue;
+      }
+
+      const title = parts[0];
+      const mpRaw = (parts[1] || 'ozon').toLowerCase();
+      const marketplace: MarketplaceType = mpRaw.includes('wb') || mpRaw.includes('wild') ? 'wb' : 'ozon';
+      const priceRub = parts.length >= 4 ? Number(parts[2].replace(/[^\d]/g, '')) || 900 : 900;
+      const rating = parts.length >= 5 ? Number(parts[3].replace(',', '.')) || 4.8 : 4.8;
+      const reviewsCount = parts.length >= 6 ? Number(parts[4].replace(/[^\d]/g, '')) || 0 : 0;
+      const deliveryRaw = parts.length >= 7 ? parts[5] : '3';
+      const deliveryDaysMax = Number(deliveryRaw.replace(/[^\d]/g, '')) || 4;
+      const deliveryLabel = /[а-яa-z]/i.test(deliveryRaw)
+        ? deliveryRaw
+        : `до ${deliveryDaysMax} дн.`;
+      const keywords = parts.length >= 8 ? parts[6] : title;
+      const allergenTags = parts.length >= 9 ? parts[7] : '';
+      const isUniversal = /сюрприз|универсал/i.test(`${title} ${keywords}`);
+
+      await upsertAffiliateOffer({
+        title,
+        marketplace,
+        priceRub,
+        rating,
+        reviewsCount,
+        deliveryDaysMax,
+        deliveryLabel,
+        keywords,
+        allergenTags,
+        affiliateUrl: url,
+        isUniversal,
+        isActive: true,
+      });
+      addedCount += 1;
+    }
+
+    res.json({
+      addedCount,
+      skippedCount,
+      errors,
+      state: await buildAdminState(),
+    });
+  });
+
+  app.post('/api/admin/offers/quick-import', requireAdmin, async (req, res) => {
+    const rawText = String(req.body?.text ?? '').trim();
+    if (!rawText) {
+      res.status(400).json({ error: 'Вставьте хотя бы одну строку с названием и ссылкой.' });
+      return;
+    }
+
+    const { items, errors } = parseQuickOfferText(rawText);
+    for (const item of items) {
+      await upsertAffiliateOffer({
+        ...item,
+        isActive: true,
+      });
+    }
+
+    res.json({
+      addedCount: items.length,
+      skippedCount: errors.length,
+      errors,
+      state: await buildAdminState(),
+    });
+  });
+
+  app.get('/api/admin/offers/coverage', requireAdmin, async (_req, res) => {
+    const [participants, offers, settings] = await Promise.all([
+      getAllParticipants(),
+      getAllAffiliateOffers(),
+      getSettings(),
+    ]);
+    res.json(analyzeCatalogCoverage(participants, offers, settings.affiliate));
+  });
+
+  app.post('/api/admin/offers/preview', requireAdmin, async (req, res) => {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    let interests = String(req.body?.interests ?? '');
+    let wishes = String(req.body?.wishes ?? '');
+
+    if (participantId) {
+      const row = await getParticipantRowById(participantId);
+      if (row) {
+        interests = row.interests;
+        wishes = row.wishes;
+      }
+    }
+
+    const [activeOffers, settings] = await Promise.all([
+      getActiveAffiliateOffers(),
+      getSettings(),
+    ]);
+    const result = matchGiftOffersWithDiagnostics(
+      { interests, wishes },
+      activeOffers,
+      { limit: 3, affiliateSettings: settings.affiliate },
+    );
+    res.json({ interests, wishes, ...result });
+  });
+
+  app.delete('/api/admin/offers/:id', requireAdmin, async (req, res) => {
+    await deleteAffiliateOffer(req.params.id);
     res.json(await buildAdminState());
   });
 

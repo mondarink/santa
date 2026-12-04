@@ -67,6 +67,46 @@ export interface DistrictEventState {
   autoExcludedAt: string | null;
 }
 
+export interface AffiliateOffer {
+  id: string;
+  title: string;
+  marketplace: MarketplaceType;
+  priceRub: number;
+  rating: number;
+  reviewsCount: number;
+  deliveryDaysMax: number;
+  deliveryLabel: string;
+  keywords: string;
+  allergenTags: string;
+  affiliateUrl: string;
+  isUniversal: boolean;
+  isActive: boolean;
+  clickCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RecommendedGiftItem {
+  id: string;
+  title: string;
+  marketplace: MarketplaceType;
+  priceRub: number;
+  rating: number;
+  reviewsCount: number;
+  deliveryDaysMax: number;
+  deliveryLabel: string;
+  affiliateUrl: string;
+  matchReason: string;
+  isSearchFallback?: boolean;
+}
+
+export interface AffiliateSettings {
+  enabled: boolean;
+  disclosureNote: string;
+  ozonSearchDeeplinkTemplate: string;
+  wbSearchDeeplinkTemplate: string;
+}
+
 export interface EventSettings {
   eventName: string;
   chatSize: number;
@@ -83,6 +123,7 @@ export interface EventSettings {
   districts: Record<DistrictId, DistrictEventState>;
   helpers: HelperMember[];
   checklist: ChecklistItem[];
+  affiliate?: AffiliateSettings;
 }
 
 export type BroadcastAudience =
@@ -184,6 +225,8 @@ export interface NeighborLookupResponse {
     pickupCodeText: string | null;
     hasPickupQrImage: boolean;
   } | null;
+  recommendedGifts?: RecommendedGiftItem[];
+  affiliateDisclosure?: string;
   notifications: NeighborNotificationItem[];
   settings: {
     pickupLocation: string;
@@ -201,6 +244,7 @@ export interface AdminStateResponse {
   settings: EventSettings;
   participants: Participant[];
   broadcasts: BroadcastLog[];
+  offers: AffiliateOffer[];
   notificationsCount: number;
   telegramBotEnabled: boolean;
   telegramBotUsername: string | null;

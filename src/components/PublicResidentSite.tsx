@@ -15,6 +15,7 @@ import {
   ChevronDown,
   Clock,
   Copy,
+  ExternalLink,
   Gift,
   HeartHandshake,
   ImagePlus,
@@ -29,6 +30,8 @@ import {
   RefreshCw,
   Send,
   ShoppingBag,
+  Sparkles,
+  Star,
   X,
 } from 'lucide-react';
 import type {
@@ -1970,6 +1973,90 @@ export function PublicResidentSite({
                                       ) : rec.giftStatus === 'pending' ||
                                       rec.giftStatus === 'issue' ? (
                                         <div className="space-y-3">
+                                          {cabinet.recommendedGifts &&
+                                            cabinet.recommendedGifts.length > 0 && (
+                                              <div className="p-3.5 rounded-xl bg-gradient-to-br from-[#F8F6F1] to-white border border-stone-200/90 space-y-2.5">
+                                                <div className="flex items-center justify-between gap-2">
+                                                  <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#181412]">
+                                                    <Sparkles className="w-3.5 h-3.5 text-[#D63348]" />
+                                                    Идеи подарка под анкету {rec.nick}
+                                                  </div>
+                                                  <span className="text-[10px] text-[#7A716A]">
+                                                    {cabinet.affiliateDisclosure ||
+                                                      'Реклама · Партнёрская подборка'}
+                                                  </span>
+                                                </div>
+
+                                                <div className="grid grid-cols-1 gap-2">
+                                                  {cabinet.recommendedGifts.map((gift) => (
+                                                    <a
+                                                      key={gift.id}
+                                                      href={gift.affiliateUrl}
+                                                      target="_blank"
+                                                      rel="noopener noreferrer"
+                                                      onClick={() => {
+                                                        void fetch('/api/public/affiliate-click', {
+                                                          method: 'POST',
+                                                          headers: {
+                                                            'Content-Type': 'application/json',
+                                                          },
+                                                          body: JSON.stringify({
+                                                            offerId: gift.id,
+                                                          }),
+                                                          keepalive: true,
+                                                        }).catch(() => {});
+                                                      }}
+                                                      className="group p-2.5 rounded-xl bg-white border border-stone-200 hover:border-[#D63348]/60 hover:shadow-xs transition-all flex items-center justify-between gap-3"
+                                                    >
+                                                      <div className="min-w-0 space-y-1">
+                                                        <div className="text-xs font-bold text-[#181412] group-hover:text-[#D63348] transition-colors line-clamp-2">
+                                                          {gift.title}
+                                                        </div>
+                                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#5E554F]">
+                                                          <span
+                                                            className={`font-bold ${
+                                                              gift.marketplace === 'ozon'
+                                                                ? 'text-[#005BFF]'
+                                                                : 'text-[#8B219B]'
+                                                            }`}
+                                                          >
+                                                            {gift.marketplace === 'ozon'
+                                                              ? 'Ozon'
+                                                              : 'Wildberries'}
+                                                          </span>
+                                                          {!gift.isSearchFallback && (
+                                                            <>
+                                                              <span className="font-extrabold text-[#181412]">
+                                                                {gift.priceRub} ₽
+                                                              </span>
+                                                              <span className="inline-flex items-center gap-0.5 text-amber-700 font-semibold">
+                                                                <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                                                                {gift.rating.toFixed(1)}
+                                                                {gift.reviewsCount > 0 && (
+                                                                  <span className="text-[#7A716A] font-normal">
+                                                                    ({gift.reviewsCount.toLocaleString('ru-RU')})
+                                                                  </span>
+                                                                )}
+                                                              </span>
+                                                            </>
+                                                          )}
+                                                          <span>· {gift.deliveryLabel}</span>
+                                                        </div>
+                                                        <div className="text-[11px] text-[#7A716A]">
+                                                          {gift.matchReason}
+                                                        </div>
+                                                      </div>
+
+                                                      <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#181412] group-hover:bg-[#D63348] text-white text-[11px] font-bold transition-colors whitespace-nowrap">
+                                                        Открыть
+                                                        <ExternalLink className="w-3 h-3" />
+                                                      </span>
+                                                    </a>
+                                                  ))}
+                                                </div>
+                                              </div>
+                                            )}
+
                                           <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1 leading-relaxed">
                                             <div className="font-bold">
                                               Важно: закажите до {ORDER_DEADLINE_LABEL} и нажмите «Я заказал подарок!»

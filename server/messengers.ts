@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createNotificationRecord,
+  getActiveAffiliateOffers,
   getActiveSantaForRecipient,
   getAllParticipants,
   getDuePickupReminders,
@@ -25,6 +26,10 @@ import {
   setSantaRemindedDay,
   type ParticipantRow,
 } from './db.ts';
+import {
+  formatRecommendationsForBot,
+  matchGiftOffersForRecipient,
+} from './gifts.ts';
 import {
   AUTO_EXCLUDE_DEADLINE_LABEL,
   type DistrictId,
@@ -1185,9 +1190,21 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
   const ozonSummary = getDistrictPvzSummary('ozon', recDistrict);
 
   if (rec.gift_status === 'pending' || rec.gift_status === 'issue') {
+    const [activeOffers, settings] = await Promise.all([
+      getActiveAffiliateOffers(),
+      getSettings(),
+    ]);
+    const recs = matchGiftOffersForRecipient(
+      { interests: rec.interests, wishes: rec.wishes },
+      activeOffers,
+      { limit: 3, affiliateSettings: settings.affiliate },
+    );
+    const recsBlock = formatRecommendationsForBot(recs, settings.affiliate?.disclosureNote);
+
     return {
       text:
         baseCard +
+        (recsBlock ? `${recsBlock}\n` : '') +
         `Что нужно сделать до ${ORDER_DEADLINE_LABEL}:\n` +
         `1. Выберите подарок (800–1000 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров).\n` +
         `2. Оформите на один из ПВЗ (${districtShort}):\n` +
