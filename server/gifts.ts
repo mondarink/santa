@@ -563,6 +563,8 @@ export function matchGiftOffersWithDiagnostics(
     deliveryLabel: offer.deliveryLabel,
     affiliateUrl: offer.affiliateUrl,
     matchReason: reasonParts.join(' · '),
+    legalText: offer.legalText || undefined,
+    imageUrl: offer.imageUrl || undefined,
   }));
 
   if (recommendations.length < limit) {
@@ -673,10 +675,11 @@ export function formatRecommendationsForBot(
       ? `${mpName} · ${item.deliveryLabel}`
       : `${mpName} · ${item.priceRub} ₽ · ★${item.rating.toFixed(1)}${reviewsStr} · ${item.deliveryLabel}`;
 
+    const legalLine = item.legalText?.trim() ? `\n   (${item.legalText.trim()})` : '';
     return (
       `${idx + 1}) ${item.title}\n` +
       `   ${statsLine} (${item.matchReason})\n` +
-      `   👉 ${item.affiliateUrl}`
+      `   👉 ${item.affiliateUrl}${legalLine}`
     );
   });
 
@@ -841,40 +844,7 @@ export function parseQuickOfferText(rawText: string): {
       continue;
     }
 
-    // Auto-extract keywords & semantic cluster tags
-    const normTitle = normalizeRu(title);
-    const tokens = tokenizeRu(title);
-    const tagSet = new Set<string>(tokens);
-
-    for (const cluster of TOPIC_CLUSTERS) {
-      if (cluster.stems.some((st) => normTitle.includes(st))) {
-        for (const lblWord of cluster.label.split(/\s+/)) {
-          if (lblWord.length >= 3) tagSet.add(lblWord);
-        }
-        tagSet.add(cluster.stems[0]);
-      }
-    }
-
-    const isUniversal =
-      /ча[йяюе]|кофе|плед|свеч|круж|термос|носк|сюрприз|универсал|полотенц|соль/.test(normTitle);
-    if (isUniversal) {
-      tagSet.add('сюрприз');
-    }
-
-    // Auto-detect common allergens (ignoring "без ...")
-    const sanitizedForAllergens = normTitle.replace(/без\s+[a-zа-я0-9-]+/g, ' ');
-    const allergenList: string[] = [];
-    if (/шоколад|какао|трюфел/.test(sanitizedForAllergens)) allergenList.push('шоколад');
-    if (/орех|арахис|фундук|миндал|кешью|фисташ/.test(sanitizedForAllergens)) {
-      allergenList.push('орехи');
-    }
-    if (/(?:^|\s)мед(?:ом|а|у|ов)?(?:\s|$)|крем-мед/.test(sanitizedForAllergens)) {
-      allergenList.push('мёд');
-    }
-    if (/цитрус|апельсин|мандарин|лимон/.test(sanitizedForAllergens)) {
-      allergenList.push('цитрус');
-    }
-    if (/куриц|курин/.test(sanitizedForAllergens)) allergenList.push('курица');
+    const meta = analyzeProductTextMetadata(title);
 
     items.push({
       title: title.slice(0, 140),
@@ -884,12 +854,62 @@ export function parseQuickOfferText(rawText: string): {
       reviewsCount: 500,
       deliveryDaysMax: 4,
       deliveryLabel: '2–4 дня по РФ',
-      keywords: Array.from(tagSet).slice(0, 10).join(', '),
-      allergenTags: allergenList.join(', '),
+      keywords: meta.keywords,
+      allergenTags: meta.allergenTags,
       affiliateUrl,
-      isUniversal,
+      isUniversal: meta.isUniversal,
     });
   }
 
   return { items, errors };
+}
+
+export function analyzeProductTextMetadata(
+  title: string,
+  extraText = '',
+): {
+  keywords: string;
+  allergenTags: string;
+  isUniversal: boolean;
+} {
+  const combinedText = `${title} ${extraText}`.trim();
+  const normCombined = normalizeRu(combinedText);
+  const tokens = tokenizeRu(combinedText);
+  const tagSet = new Set<string>(tokens);
+
+  for (const cluster of TOPIC_CLUSTERS) {
+    if (cluster.stems.some((st) => normCombined.includes(st))) {
+      for (const lblWord of cluster.label.split(/\s+/)) {
+        if (lblWord.length >= 3) tagSet.add(lblWord);
+      }
+      tagSet.add(cluster.stems[0]);
+    }
+  }
+
+  const normTitle = normalizeRu(title);
+  const isUniversal =
+    /ча[йяюе]|кофе|плед|свеч|круж|термос|носк|сюрприз|универсал|полотенц|соль/.test(normTitle);
+  if (isUniversal) {
+    tagSet.add('сюрприз');
+  }
+
+  const sanitizedForAllergens = normTitle.replace(/без\s+[a-zа-я0-9-]+/g, ' ');
+  const allergenList: string[] = [];
+  if (/шоколад|какао|трюфел/.test(sanitizedForAllergens)) allergenList.push('шоколад');
+  if (/орех|арахис|фундук|миндал|кешью|фисташ/.test(sanitizedForAllergens)) {
+    allergenList.push('орехи');
+  }
+  if (/(?:^|\s)мед(?:ом|а|у|ов)?(?:\s|$)|крем-мед/.test(sanitizedForAllergens)) {
+    allergenList.push('мёд');
+  }
+  if (/цитрус|апельсин|мандарин|лимон/.test(sanitizedForAllergens)) {
+    allergenList.push('цитрус');
+  }
+  if (/куриц|курин/.test(sanitizedForAllergens)) allergenList.push('курица');
+
+  return {
+    keywords: Array.from(tagSet).slice(0, 12).join(', '),
+    allergenTags: allergenList.join(', '),
+    isUniversal,
+  };
 }

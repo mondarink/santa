@@ -299,9 +299,18 @@ export async function initDatabase(): Promise<void> {
         is_universal INTEGER NOT NULL DEFAULT 0,
         is_active INTEGER NOT NULL DEFAULT 1,
         click_count INTEGER NOT NULL DEFAULT 0,
+        legal_text TEXT NOT NULL DEFAULT '',
+        image_url TEXT NOT NULL DEFAULT '',
+        source_provider TEXT NOT NULL DEFAULT 'manual',
+        commission_label TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      ALTER TABLE affiliate_offers ADD COLUMN IF NOT EXISTS legal_text TEXT NOT NULL DEFAULT '';
+      ALTER TABLE affiliate_offers ADD COLUMN IF NOT EXISTS image_url TEXT NOT NULL DEFAULT '';
+      ALTER TABLE affiliate_offers ADD COLUMN IF NOT EXISTS source_provider TEXT NOT NULL DEFAULT 'manual';
+      ALTER TABLE affiliate_offers ADD COLUMN IF NOT EXISTS commission_label TEXT NOT NULL DEFAULT '';
     `);
   } else {
     const sdb = getSqlite();
@@ -385,6 +394,10 @@ export async function initDatabase(): Promise<void> {
         is_universal INTEGER NOT NULL DEFAULT 0,
         is_active INTEGER NOT NULL DEFAULT 1,
         click_count INTEGER NOT NULL DEFAULT 0,
+        legal_text TEXT NOT NULL DEFAULT '',
+        image_url TEXT NOT NULL DEFAULT '',
+        source_provider TEXT NOT NULL DEFAULT 'manual',
+        commission_label TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -420,6 +433,21 @@ export async function initDatabase(): Promise<void> {
     const bCols = sdb.prepare('PRAGMA table_info(broadcasts)').all() as Array<{ name: string }>;
     if (!bCols.some((c) => c.name === 'max_sent_count')) {
       sdb.exec('ALTER TABLE broadcasts ADD COLUMN max_sent_count INTEGER NOT NULL DEFAULT 0');
+    }
+
+    const aCols = sdb.prepare('PRAGMA table_info(affiliate_offers)').all() as Array<{ name: string }>;
+    const aColNames = new Set(aCols.map((c) => c.name));
+    const extraOfferCols = [
+      "legal_text TEXT NOT NULL DEFAULT ''",
+      "image_url TEXT NOT NULL DEFAULT ''",
+      "source_provider TEXT NOT NULL DEFAULT 'manual'",
+      "commission_label TEXT NOT NULL DEFAULT ''",
+    ];
+    for (const colDef of extraOfferCols) {
+      const colName = colDef.split(' ')[0];
+      if (!aColNames.has(colName)) {
+        sdb.exec(`ALTER TABLE affiliate_offers ADD COLUMN ${colDef}`);
+      }
     }
   }
 
@@ -1662,6 +1690,10 @@ interface AffiliateOfferRow {
   is_universal: number | boolean;
   is_active: number | boolean;
   click_count: number;
+  legal_text: string | null;
+  image_url: string | null;
+  source_provider: string | null;
+  commission_label: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1683,6 +1715,10 @@ function mapAffiliateOffer(row: AffiliateOfferRow): AffiliateOffer {
     isUniversal: Boolean(row.is_universal),
     isActive: Boolean(row.is_active),
     clickCount: Number(row.click_count || 0),
+    legalText: row.legal_text?.trim() || '',
+    imageUrl: row.image_url?.trim() || '',
+    sourceProvider: row.source_provider === 'takprodam' ? 'takprodam' : 'manual',
+    commissionLabel: row.commission_label?.trim() || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1732,6 +1768,10 @@ export async function upsertAffiliateOffer(input: {
   affiliateUrl: string;
   isUniversal: boolean;
   isActive: boolean;
+  legalText?: string;
+  imageUrl?: string;
+  sourceProvider?: 'manual' | 'takprodam';
+  commissionLabel?: string;
 }): Promise<AffiliateOffer> {
   const now = new Date().toISOString();
   const id = input.id?.trim() || `off-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -1747,14 +1787,21 @@ export async function upsertAffiliateOffer(input: {
   const affiliateUrl = input.affiliateUrl.trim().slice(0, 1000);
   const isUniversal = input.isUniversal ? 1 : 0;
   const isActive = input.isActive ? 1 : 0;
+  const legalText = String(input.legalText ?? '').trim().slice(0, 400);
+  const rawImg = String(input.imageUrl ?? '').trim().slice(0, 1000);
+  const imageUrl = /^https?:\/\/\S+/i.test(rawImg) ? rawImg : '';
+  const sourceProvider = input.sourceProvider === 'takprodam' ? 'takprodam' : 'manual';
+  const commissionLabel = String(input.commissionLabel ?? '').trim().slice(0, 80);
 
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query(
       `INSERT INTO affiliate_offers (
         id, title, marketplace, price_rub, rating, reviews_count,
         delivery_days_max, delivery_label, keywords, allergen_tags,
-        affiliate_url, is_universal, is_active, click_count, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14, $14)
+        affiliate_url, is_universal, is_active, click_count,
+        legal_text, image_url, source_provider, commission_label,
+        created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14, $15, $16, $17, $18, $18)
       ON CONFLICT (id) DO UPDATE SET
         title = EXCLUDED.title,
         marketplace = EXCLUDED.marketplace,
@@ -1768,6 +1815,10 @@ export async function upsertAffiliateOffer(input: {
         affiliate_url = EXCLUDED.affiliate_url,
         is_universal = EXCLUDED.is_universal,
         is_active = EXCLUDED.is_active,
+        legal_text = EXCLUDED.legal_text,
+        image_url = EXCLUDED.image_url,
+        source_provider = EXCLUDED.source_provider,
+        commission_label = EXCLUDED.commission_label,
         updated_at = EXCLUDED.updated_at
       RETURNING *`,
       [
@@ -1784,6 +1835,10 @@ export async function upsertAffiliateOffer(input: {
         affiliateUrl,
         isUniversal,
         isActive,
+        legalText,
+        imageUrl,
+        sourceProvider,
+        commissionLabel,
         now,
       ],
     );
@@ -1796,8 +1851,10 @@ export async function upsertAffiliateOffer(input: {
       `INSERT INTO affiliate_offers (
         id, title, marketplace, price_rub, rating, reviews_count,
         delivery_days_max, delivery_label, keywords, allergen_tags,
-        affiliate_url, is_universal, is_active, click_count, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        affiliate_url, is_universal, is_active, click_count,
+        legal_text, image_url, source_provider, commission_label,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         marketplace = excluded.marketplace,
@@ -1811,6 +1868,10 @@ export async function upsertAffiliateOffer(input: {
         affiliate_url = excluded.affiliate_url,
         is_universal = excluded.is_universal,
         is_active = excluded.is_active,
+        legal_text = excluded.legal_text,
+        image_url = excluded.image_url,
+        source_provider = excluded.source_provider,
+        commission_label = excluded.commission_label,
         updated_at = excluded.updated_at`,
     )
     .run(
@@ -1827,6 +1888,10 @@ export async function upsertAffiliateOffer(input: {
       affiliateUrl,
       isUniversal,
       isActive,
+      legalText,
+      imageUrl,
+      sourceProvider,
+      commissionLabel,
       now,
       now,
     );

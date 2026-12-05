@@ -93,6 +93,16 @@ import {
   matchGiftOffersWithDiagnostics,
   parseQuickOfferText,
 } from './server/gifts.ts';
+import {
+  fetchTakprodamCommissionSummary,
+  fetchTakprodamSources,
+  getConfiguredSourceId,
+  getTakprodamSubid,
+  isTakprodamConfigured,
+  resolveApprovedSourceId,
+  startTakprodamAutoSyncLoop,
+  syncTakprodamCatalog,
+} from './server/takprodam.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -239,6 +249,9 @@ async function buildAdminState(): Promise<AdminStateResponse & { dbEngine: 'post
     maxBotUsername: getEffectiveMaxBotUsername(),
     usingDefaultPassword: USING_DEFAULT_PASSWORD,
     dbEngine: DB_ENGINE,
+    takprodamConfigured: isTakprodamConfigured(),
+    takprodamSourceId: getConfiguredSourceId(),
+    takprodamSubid: getTakprodamSubid(),
   };
 }
 
@@ -318,6 +331,7 @@ async function startServer() {
   }
   startPickupDayReminderLoop();
   startAutoExcludeLoop();
+  startTakprodamAutoSyncLoop();
 
   // ---- PUBLIC RESIDENT ENDPOINTS ----
 
@@ -1652,6 +1666,74 @@ async function startServer() {
   app.delete('/api/admin/offers/:id', requireAdmin, async (req, res) => {
     await deleteAffiliateOffer(req.params.id);
     res.json(await buildAdminState());
+  });
+
+  // ---- TAKPRODAM PUBLISHER API v2 (/admin) ----
+
+  app.get('/api/admin/takprodam/status', requireAdmin, async (_req, res) => {
+    if (!isTakprodamConfigured()) {
+      res.json({
+        configured: false,
+        sourceId: null,
+        subid: getTakprodamSubid(),
+        sources: [],
+        commissions: null,
+      });
+      return;
+    }
+
+    try {
+      const [sources, commissions] = await Promise.all([
+        fetchTakprodamSources(),
+        fetchTakprodamCommissionSummary().catch(() => null),
+      ]);
+      res.json({
+        configured: true,
+        sourceId: resolveApprovedSourceId(sources),
+        subid: getTakprodamSubid(),
+        sources,
+        commissions,
+      });
+    } catch (err) {
+      res.status(502).json({
+        configured: true,
+        sourceId: getConfiguredSourceId(),
+        subid: getTakprodamSubid(),
+        sources: [],
+        commissions: null,
+        error: err instanceof Error ? err.message : 'Не удалось подключиться к API Такпродам.',
+      });
+    }
+  });
+
+  app.post('/api/admin/takprodam/sync', requireAdmin, async (req, res) => {
+    const body = req.body ?? {};
+    const minPrice = Number(body.minPrice) || 400;
+    const maxPrice = Number(body.maxPrice) || 1350;
+    const includePromotions = body.includePromotions !== false;
+    const favoritesOnly = Boolean(body.favoritesOnly);
+    const rawMps = Array.isArray(body.marketplaces) ? body.marketplaces : [];
+    const marketplaces: Array<'Ozon' | 'Wildberries'> = [];
+    if (rawMps.includes('Ozon')) marketplaces.push('Ozon');
+    if (rawMps.includes('Wildberries')) marketplaces.push('Wildberries');
+
+    try {
+      const sync = await syncTakprodamCatalog({
+        minPrice,
+        maxPrice,
+        includePromotions,
+        favoritesOnly,
+        marketplaces: marketplaces.length > 0 ? marketplaces : ['Ozon', 'Wildberries'],
+      });
+      res.json({
+        sync,
+        state: await buildAdminState(),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Ошибка синхронизации с API Такпродам.',
+      });
+    }
   });
 
   app.get('/api/admin/export/csv', requireAdmin, async (_req, res) => {
