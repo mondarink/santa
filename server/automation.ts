@@ -8,6 +8,7 @@ import {
   getSettings,
   insertBroadcast,
   reassignSantaRecipient,
+  resetGiftStateToPending,
   saveSettings,
   setParticipantExcluded,
   type ParticipantRow,
@@ -23,6 +24,7 @@ import {
   ORDER_DEADLINE_LABEL,
 } from '../src/lib/houses.ts';
 import {
+  evaluateWaveReadiness,
   formatGiftStatusRussian,
   formatMarketplaceLabel,
   notifyAdminTelegram,
@@ -49,14 +51,19 @@ function hasActiveGiftPayload(row: ParticipantRow): boolean {
   );
 }
 
-function needsGift(row: ParticipantRow, excludingSet: Set<string>): boolean {
-  return (
-    !row.is_excluded &&
-    !excludingSet.has(row.id) &&
-    !row.is_reserve_santa &&
-    !row.covered_by_reserve_id &&
-    (row.gift_status === 'pending' || (row.gift_status === 'issue' && !row.order_marketplace))
-  );
+function needsGift(
+  row: ParticipantRow,
+  excludingSet: Set<string>,
+  santaByRecipientId: Map<string, string>,
+): boolean {
+  if (row.is_excluded || excludingSet.has(row.id) || row.is_reserve_santa || row.covered_by_reserve_id) {
+    return false;
+  }
+  if (row.gift_status === 'pending' || (row.gift_status === 'issue' && !row.order_marketplace)) {
+    return true;
+  }
+  const currentSantaId = santaByRecipientId.get(row.id);
+  return Boolean(currentSantaId && excludingSet.has(currentSantaId) && row.gift_status !== 'picked_up');
 }
 
 export async function excludeAndSpliceBatch(
@@ -81,6 +88,13 @@ export async function excludeAndSpliceBatch(
       excludedNicks: [],
       transfers: [],
     };
+  }
+
+  const santaByRecipientId = new Map<string, string>();
+  for (const r of allRows) {
+    if (r.assigned_recipient_id && !r.is_excluded && !r.is_reserve_santa) {
+      santaByRecipientId.set(r.assigned_recipient_id, r.id);
+    }
   }
 
   const claimedRecipientIds = new Set<string>();
@@ -145,13 +159,13 @@ export async function excludeAndSpliceBatch(
       // If B already has an active gift or no valid B, pick fallback neighbor needing a gift in the SAME district
       if (
         !recipientB ||
-        !needsGift(recipientB, districtTargetIds) ||
+        !needsGift(recipientB, districtTargetIds, santaByRecipientId) ||
         claimedRecipientIds.has(recipientB.id)
       ) {
         recipientB = districtRows.find(
           (r) =>
             r.id !== santaA.id &&
-            needsGift(r, districtTargetIds) &&
+            needsGift(r, districtTargetIds, santaByRecipientId) &&
             !claimedRecipientIds.has(r.id),
         );
       }
@@ -233,8 +247,8 @@ export async function excludeAndSpliceBatch(
           }),
         );
       } else {
-        if (recipientB.gift_status === 'issue') {
-          await clearParticipantIssueNote(recipientB.id);
+        if (recipientB.gift_status !== 'pending') {
+          await resetGiftStateToPending(recipientB.id);
         }
         transfers.push({
           fromSantaNick: santaA.nick,
@@ -341,11 +355,11 @@ export async function excludeAndSpliceBatch(
       const targetB =
         curr &&
         normalizeDistrictId(curr.district, Number(curr.building)) === district &&
-        needsGift(curr, districtTargetIds) &&
+        needsGift(curr, districtTargetIds, santaByRecipientId) &&
         !claimedRecipientIds.has(curr.id)
           ? curr
           : districtRows.find(
-              (r) => needsGift(r, districtTargetIds) && !claimedRecipientIds.has(r.id),
+              (r) => needsGift(r, districtTargetIds, santaByRecipientId) && !claimedRecipientIds.has(r.id),
             );
 
       if (targetB) {
@@ -372,10 +386,28 @@ export async function excludeAndSpliceBatch(
   for (const xId of targetSet) {
     const x = byId.get(xId)!;
     excludedNicks.push(x.nick);
+    if (x.assigned_recipient_id && !claimedRecipientIds.has(x.assigned_recipient_id)) {
+      const orphan = byId.get(x.assigned_recipient_id);
+      if (
+        orphan &&
+        !orphan.is_excluded &&
+        !targetSet.has(orphan.id) &&
+        !orphan.covered_by_reserve_id &&
+        orphan.gift_status !== 'pending' &&
+        orphan.gift_status !== 'picked_up'
+      ) {
+        await resetGiftStateToPending(orphan.id);
+      }
+    }
     const movedToNick = giftTransferredTo.get(xId);
+    const hadOrderedForTarget = Boolean(
+      x.assigned_recipient_id && byId.get(x.assigned_recipient_id)?.order_marketplace,
+    );
     const issueNote = movedToNick
       ? `${mode === 'auto' ? 'Авто-исключён' : 'Исключён'}: подарок перенесён → ${movedToNick}`
-      : `${mode === 'auto' ? 'Авто-исключён' : 'Исключён'} (не заказал подарок)`;
+      : hadOrderedForTarget
+        ? `${mode === 'auto' ? 'Авто-исключён' : 'Исключён'} (не передал код выдачи)`
+        : `${mode === 'auto' ? 'Авто-исключён' : 'Исключён'} (не заказал подарок)`;
 
     await applyExcludedRecordState({
       id: xId,
@@ -383,6 +415,12 @@ export async function excludeAndSpliceBatch(
       issueNote,
       clearIncomingGift: Boolean(movedToNick) || !hasActiveGiftPayload(x),
     });
+
+    const affectedWaveIds = new Set<string>();
+    for (const xId of targetSet) {
+      const waveId = byId.get(xId)?.wave_group_id;
+      if (waveId) affectedWaveIds.add(waveId);
+    }
 
     pendingNotifications.push(() =>
       notifyParticipant({
@@ -397,9 +435,21 @@ export async function excludeAndSpliceBatch(
           (movedToNick
             ? 'Ваш входящий подарок автоматически перенесён другому участнику, выдача для вас закрыта.'
             : 'Ваш даритель получил уведомление не заказывать подарок, выдача для вас закрыта.') +
-          '\n\nЕсли произошла ошибка — напишите @mondarink.',
+          '\n\n💡 Если вы всё-таки успели оформить товар для соседа на WB/Ozon — просто отмените заказ в приложении маркетплейса или не забирайте посылку, деньги вернутся на карту автоматически.\n\nЕсли произошла ошибка — напишите @mondarink.',
       }),
     );
+
+    void affectedWaveIds;
+  }
+
+  // Re-evaluate surviving waves after exclusion (e.g., dissolve 1-member solo remnant or unlock voting if ready)
+  const survivingWaveIds = new Set<string>();
+  for (const xId of targetSet) {
+    const wId = byId.get(xId)?.wave_group_id;
+    if (wId) survivingWaveIds.add(wId);
+  }
+  for (const wId of survivingWaveIds) {
+    await evaluateWaveReadiness(wId);
   }
 
   // Execute notifications in parallel batches safely
@@ -494,7 +544,7 @@ export async function runAutoExcludeSweep(options: {
 
     for (const d of targetDistricts) {
       const districtRows = rows.filter(
-        (r) => normalizeDistrictId(r.district, Number(r.building)) === d,
+        (r) => !r.is_test && normalizeDistrictId(r.district, Number(r.building)) === d,
       );
       const slackerIds = districtRows
         .filter((p) => {

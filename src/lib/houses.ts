@@ -244,6 +244,68 @@ export function getKrasnoyarskHour(): number {
   return Number(str) || 0;
 }
 
+export function getKrasnoyarskHourMinute(): { hour: number; minute: number } {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Krasnoyarsk',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date());
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') || 0;
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0') || 0;
+  return { hour, minute };
+}
+
+export function addDaysToIso(dateIso: string, days: number): string {
+  const [y, m, d] = dateIso.split('-').map(Number);
+  const target = new Date(Date.UTC(y, m - 1, d, 12, 0, 0) + days * 86400_000);
+  return target.toISOString().slice(0, 10);
+}
+
+export function formatShortRuDate(dateIso: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateIso);
+  if (!match) return dateIso;
+  const target = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0));
+  return new Intl.DateTimeFormat('ru-RU', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  })
+    .format(target)
+    .replace('.', '');
+}
+
+export function formatWaveDayLabel(dateIso: string): string {
+  const todayIso = getKrasnoyarskTodayIso();
+  const tomorrowIso = addDaysToIso(todayIso, 1);
+  const afterTomorrowIso = addDaysToIso(todayIso, 2);
+  const shortDate = formatShortRuDate(dateIso);
+  if (dateIso === todayIso) return `Сегодня (${shortDate})`;
+  if (dateIso === tomorrowIso) return `Завтра (${shortDate})`;
+  if (dateIso === afterTomorrowIso) return `Послезавтра (${shortDate})`;
+  return shortDate;
+}
+
+export function getWaveVoteDayPair(): {
+  day1Date: string;
+  day1Label: string;
+  day2Date: string;
+  day2Label: string;
+} {
+  const todayIso = getKrasnoyarskTodayIso();
+  const hour = getKrasnoyarskHour();
+  // If earlier than 11:00 KRAT, offer Today vs Tomorrow; later offer Tomorrow vs After-tomorrow
+  const startOffset = hour < 11 ? 0 : 1;
+  const day1Date = addDaysToIso(todayIso, startOffset);
+  const day2Date = addDaysToIso(todayIso, startOffset + 1);
+  return {
+    day1Date,
+    day1Label: formatWaveDayLabel(day1Date),
+    day2Date,
+    day2Label: formatWaveDayLabel(day2Date),
+  };
+}
+
 export interface PickupDayOption {
   offsetDays: 0 | 1 | 2;
   dateIso: string;

@@ -14,6 +14,7 @@ import type {
   MessengerChannel,
   NeighborLookupResponse,
   PublicStatsResponse,
+  WaveVoteChoice,
 } from './src/types.ts';
 import {
   ALL_HOUSES,
@@ -21,17 +22,23 @@ import {
   DISTRICT_IDS,
   type DistrictId,
   findHouseById,
+  formatWaveDayLabel,
+  getAllowedPvzAddresses,
   getDistrictMeta,
   getDistrictPvzSummary,
   getHousesByDistrict,
   getHouseName,
+  getKrasnoyarskTodayIso,
   getMaxEntrances,
+  getShortPvzLabel,
   isAllowedPvzForMarketplace,
   isValidBuildingForDistrict,
   normalizeDistrictId,
   ORDER_DEADLINE_LABEL,
 } from './src/lib/houses.ts';
 import {
+  bindParticipantChats,
+  clearWaveEscrowOnly,
   createLinkToken,
   createPinCode,
   DB_ENGINE,
@@ -39,13 +46,16 @@ import {
   deleteParticipantById,
   getActiveAffiliateOffers,
   getAllAffiliateOffers,
+  getAllParticipantRows,
   getAllParticipants,
   getBroadcasts,
   getNotificationsCount,
   getNotificationsForParticipant,
   getParticipantRowById,
   getParticipantRowByNick,
+  getParticipantsByWaveGroupId,
   getSettings,
+  getTestNotifications,
   incrementAffiliateOfferClick,
   initDatabase,
   insertBroadcast,
@@ -54,14 +64,20 @@ import {
   reportIssueById,
   resetToDemoDataset,
   saveSettings,
+  setOrderedAtForTest,
+  setWaveGroupDatesAdmin,
+  unlockWaveMembers,
   updatePairingAssignments,
   updateParticipantGiftStatus,
   updatePreferredMessenger,
   upsertAffiliateOffer,
   wipeAllData,
   wipeDistrictData,
+  wipeTestParticipants,
 } from './server/db.ts';
 import {
+  buildWavePartitions,
+  buildWaveSummaryForParticipant,
   formatGiftStatusRussian,
   formatMarketplaceLabel,
   getEffectiveMaxBotUsername,
@@ -71,14 +87,21 @@ import {
   processConfirmPickedUp,
   processRecipientBadCode,
   processRecipientChooseDay,
+  processRecipientFakeCode,
   processSantaArrivedPvz,
+  processSantaNudgeRecipientDay,
   processSantaOrdered,
   processSantaSendCode,
+  processWaveVote,
+  runWaveSchedulerTick,
+  sendDirectAdminMessageToParticipant,
   sendMaxText,
+  sendParticipantTgCardToAdmin,
   sendTelegramText,
   startMaxPolling,
   startPickupDayReminderLoop,
   startTelegramPolling,
+  syncConnectedTelegramUsernames,
   TELEGRAM_BOT_USERNAME,
 } from './server/messengers.ts';
 import {
@@ -252,12 +275,13 @@ async function buildAdminState(): Promise<AdminStateResponse & { dbEngine: 'post
     takprodamConfigured: isTakprodamConfigured(),
     takprodamSourceId: getConfiguredSourceId(),
     takprodamSubid: getTakprodamSubid(),
+    adminTelegramConfigured: Boolean(process.env.TELEGRAM_ADMIN_CHAT_ID?.trim()),
   };
 }
 
 async function buildPublicStats(): Promise<PublicStatsResponse> {
   const settings = await getSettings();
-  const participants = await getAllParticipants();
+  const participants = (await getAllParticipants()).filter((p) => !p.isTest);
   const main = participants.filter((p) => !p.isReserveSanta && !p.isExcluded);
   const reserve = participants.filter((p) => p.isReserveSanta);
 
@@ -436,11 +460,24 @@ async function startServer() {
     const row = await authenticateResident(req, res);
     if (!row) return;
 
-    const settings = await getSettings();
-    const recRow = await resolveRecipientRowForSanta(row);
-    const notifications = await getNotificationsForParticipant(row.id);
+    const [settings, recRow, notifications, allRows] = await Promise.all([
+      getSettings(),
+      resolveRecipientRowForSanta(row),
+      getNotificationsForParticipant(row.id),
+      getAllParticipantRows(),
+    ]);
     const myDistrict = normalizeDistrictId(row.district, Number(row.building));
     const dSettings = settings.districts?.[myDistrict];
+    const waveSummary = await buildWaveSummaryForParticipant(row, allRows);
+
+    // STRICT ESCROW MASKING: never expose incoming pickup code/QR until wave unlocks simultaneously
+    const waveLocked = Boolean(
+      row.wave_group_id &&
+        !row.wave_unlocked_at &&
+        row.gift_status !== 'code_sent' &&
+        row.gift_status !== 'picked_up',
+    );
+    const todayKrasnoyarskIso = getKrasnoyarskTodayIso();
 
     let recommendedGifts: NeighborLookupResponse['recommendedGifts'] = undefined;
     if (
@@ -458,6 +495,10 @@ async function startServer() {
         recommendedGifts = matched;
       }
     }
+
+    const effectivePairedAt =
+      (dSettings ? dSettings.pairedAt : settings.pairedAt) ||
+      (row.is_test && row.assigned_recipient_id ? row.registered_at : null);
 
     const payload: NeighborLookupResponse = {
       participant: {
@@ -482,10 +523,22 @@ async function startServer() {
         orderPvzAddress: row.order_pvz_address ?? null,
         pickupTargetDate: row.pickup_target_date ?? null,
         pickupDayLabel: row.pickup_day_label ?? null,
-        pickupCodeText: row.pickup_code_text ?? null,
-        pickupQrImage: row.pickup_qr_image ?? null,
+        pickupCodeText: waveLocked ? null : (row.pickup_code_text ?? null),
+        pickupQrImage: waveLocked ? null : (row.pickup_qr_image ?? null),
         issueNote: row.issue_note,
         isExcluded: Boolean(row.is_excluded),
+        waveGroupId: row.wave_group_id ?? null,
+        waveVote:
+          row.wave_vote === 'day1' || row.wave_vote === 'day2' || row.wave_vote === 'any'
+            ? row.wave_vote
+            : null,
+        waveDay1Date: row.wave_day1_date ?? null,
+        waveDay2Date: row.wave_day2_date ?? null,
+        waveAgreedDate: row.wave_agreed_date ?? null,
+        waveCodeSubmittedAt: row.wave_code_submitted_at ?? null,
+        waveUnlockedAt: row.wave_unlocked_at ?? null,
+        freshCodeRequestedAt: row.fresh_code_requested_at ?? null,
+        isTest: Boolean(row.is_test),
       },
       recipient: recRow
         ? {
@@ -506,15 +559,24 @@ async function startServer() {
             pickupDayLabel: recRow.pickup_day_label ?? null,
             pickupCodeText: recRow.pickup_code_text ?? null,
             hasPickupQrImage: Boolean(recRow.pickup_qr_image),
+            waveGroupId: recRow.wave_group_id ?? null,
+            waveCodeSubmittedAt: recRow.wave_code_submitted_at ?? null,
+            waveUnlockedAt: recRow.wave_unlocked_at ?? null,
+            freshCodeRequestedAt: recRow.fresh_code_requested_at ?? null,
           }
         : null,
+      wave: waveSummary,
+      isDayReached:
+        Boolean(recRow?.fresh_code_requested_at) ||
+        !recRow?.pickup_target_date ||
+        recRow.pickup_target_date <= todayKrasnoyarskIso,
       recommendedGifts,
       affiliateDisclosure: settings.affiliate?.disclosureNote,
       notifications,
       settings: {
         pickupLocation: settings.pickupLocation,
         pickupHours: settings.pickupHours,
-        pairedAt: dSettings ? dSettings.pairedAt : settings.pairedAt,
+        pairedAt: effectivePairedAt,
         pvzAnnouncedAt: dSettings ? dSettings.pvzAnnouncedAt : settings.pvzAnnouncedAt,
         telegramBotUsername: TELEGRAM_BOT_USERNAME,
         telegramBotEnabled: isTelegramEnabled(),
@@ -702,6 +764,24 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Step 3b+: Santa nudges recipient to choose pickup day
+  app.post('/api/public/gift/nudge-day', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+
+    if (row.is_excluded) {
+      res.status(403).json({ error: 'Ваше участие аннулировано организатором.' });
+      return;
+    }
+
+    const result = await processSantaNudgeRecipientDay(row.id);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось отправить напоминание.' });
+      return;
+    }
+    res.json({ ok: true, unlinked: Boolean(result.unlinked) });
+  });
+
   // Step 4a: Recipient picks day (Сегодня / Завтра / Послезавтра)
   app.post('/api/public/gift/choose-day', async (req, res) => {
     const row = await authenticateResident(req, res);
@@ -825,6 +905,57 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Step 5 (Wave): Vote for Day 1 / Day 2 / Any day
+  app.post('/api/public/gift/wave-vote', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+
+    if (row.is_excluded) {
+      res.status(403).json({
+        error: 'Ваше участие аннулировано организатором — получение подарка закрыто.',
+      });
+      return;
+    }
+    if (!row.telegram_chat_id && !row.max_chat_id) {
+      res.status(400).json({ error: 'Сначала выполните Шаг 2 — подключите Telegram или MAX.' });
+      return;
+    }
+
+    const voteRaw = req.body?.vote;
+    if (voteRaw !== 'day1' && voteRaw !== 'day2' && voteRaw !== 'any') {
+      res.status(400).json({ error: 'Выберите один из вариантов: День 1, День 2 или Любой день.' });
+      return;
+    }
+
+    const result = await processWaveVote({
+      participantId: row.id,
+      vote: voteRaw as WaveVoteChoice,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось сохранить голос.' });
+      return;
+    }
+    res.json({ ok: true, resolvedDate: result.resolvedDate ?? null });
+  });
+
+  // Step 5: Report fake / broken pickup code to organizer immediately
+  app.post('/api/public/gift/report-fake', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+
+    if (row.is_excluded) {
+      res.status(403).json({ error: 'Ваше участие аннулировано организатором.' });
+      return;
+    }
+
+    const result = await processRecipientFakeCode(row.id);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось отправить жалобу.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
   // ---- ADMIN AUTH ENDPOINTS ----
 
   app.post('/api/admin/login', async (req, res) => {
@@ -930,13 +1061,15 @@ async function startServer() {
     res.json(await buildAdminState());
   });
 
-  // Random district-isolated derangement (Svetly pairs inside Svetly; Preobrazhensky pairs inside Preobrazhensky)
+  // Random district-isolated pairing into 3-4 person release waves (excludes isTest)
   app.post('/api/admin/pair', requireAdmin, async (req, res) => {
     const district = normalizeDistrictId(
       typeof req.body?.district === 'string' ? req.body.district : undefined,
     );
     const meta = getDistrictMeta(district);
-    const participants = (await getAllParticipants()).filter((p) => p.district === district);
+    const participants = (await getAllParticipants()).filter(
+      (p) => p.district === district && !p.isTest,
+    );
     const mainParticipants = participants.filter((p) => !p.isReserveSanta && !p.isExcluded);
 
     if (mainParticipants.length < 3) {
@@ -947,19 +1080,28 @@ async function startServer() {
     }
 
     const allShuffled = shuffle(mainParticipants);
+    const waveChunks = buildWavePartitions(allShuffled);
     const assignment = new Map<string, string>();
-    for (let i = 0; i < allShuffled.length; i += 1) {
-      assignment.set(allShuffled[i].id, allShuffled[(i + 1) % allShuffled.length].id);
-    }
+    const waveIdByMember = new Map<string, string>();
+    const stamp = Date.now().toString(36).slice(-5);
+
+    waveChunks.forEach((chunk, idx) => {
+      const waveId = `w-${district}-${stamp}-${idx + 1}`;
+      for (let i = 0; i < chunk.length; i += 1) {
+        assignment.set(chunk[i].id, chunk[(i + 1) % chunk.length].id);
+        waveIdByMember.set(chunk[i].id, waveId);
+      }
+    });
 
     await updatePairingAssignments(
       participants.map((p) =>
         p.isReserveSanta || p.isExcluded
-          ? { id: p.id, pickupCode: null, assignedRecipientId: null }
+          ? { id: p.id, pickupCode: null, assignedRecipientId: null, waveGroupId: null }
           : {
               id: p.id,
               pickupCode: null,
               assignedRecipientId: assignment.get(p.id) ?? null,
+              waveGroupId: waveIdByMember.get(p.id) ?? null,
             },
       ),
     );
@@ -1003,14 +1145,15 @@ async function startServer() {
           `• Интересы: ${rec.interests}\n` +
           `• Пожелания: ${rec.wishes}\n` +
           (recsBlock ? `${recsBlock}\n` : '\n') +
-          `Как оформить заказ (бюджет 800–1000 ₽, район ${meta.shortName}):\n` +
+          `Как всё пройдёт (бюджет 800–1000 ₽, район ${meta.shortName}):\n` +
           `1. До ${ORDER_DEADLINE_LABEL} закажите подарок с БЫСТРОЙ доставкой по РФ (до 27 декабря, не из-за границы):\n` +
           `   • WB: ${wbSummary}\n` +
           `   • Ozon: ${ozonSummary}\n` +
           `2. Выбирайте ПВЗ, где нет ваших личных заказов — иначе сотрудник выдаст все посылки по одному коду сразу.\n` +
-          `3. Когда заказ приедет в ПВЗ, нажмите «Подарок приехал в ПВЗ» и затем передайте код в выбранный соседом день.\n\n` +
+          `3. Когда все посылки вашей волны выдачи приедут в ПВЗ, вы выберете удобный день (из 2 вариантов, побеждает большинство), а утром до 14:00 коды откроются всем участникам волны одновременно.\n` +
+          `   (Если не сможете забрать в тот же день — просто спокойно дома на следующее утро нажмёте «Нужен свежий код».)\n\n` +
           `━━━━━━━━━━━━━━\n` +
-          `⚠️ Сразу после заказа нажмите «Заказал на WB / Ozon» (кнопки ниже или сайт santa.cuddle.su)! Пока вы не отметите заказ, получение вашего подарка закрыто, а ${AUTO_EXCLUDE_DEADLINE_LABEL} система исключает не заказавших и переносит их подарки подопечным.\n` +
+          `⚠️ Сразу после заказа нажмите «Я заказал на WB / Ozon» (без этого выдача не откроется, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков).\n` +
           `━━━━━━━━━━━━━━`,
         buttons: [
           [
@@ -1040,7 +1183,9 @@ async function startServer() {
     }
 
     const customNote = String(req.body?.note ?? '').trim().slice(0, 300);
-    const participants = (await getAllParticipants()).filter((p) => p.district === district);
+    const participants = (await getAllParticipants()).filter(
+      (p) => p.district === district && !p.isTest,
+    );
     const byId = new Map(participants.map((p) => [p.id, p]));
     const notOrderedSantas = participants.filter((p) => {
       if (p.isReserveSanta || p.isExcluded || !p.assignedRecipientId) return false;
@@ -1083,7 +1228,7 @@ async function startServer() {
         (recsBlock ? `${recsBlock}` : '') +
         (customNote ? `\n${customNote}\n` : '') +
         `\n━━━━━━━━━━━━━━\n` +
-        `⚠️ После заказа обязательно нажмите «Я заказал» в боте или на сайте! Иначе выдача вашего подарка закрыта, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков.\n` +
+        `⚠️ После заказа обязательно нажмите «Я заказал» в боте или на сайте (без этого выбор дня закрыт, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков).\n` +
         `━━━━━━━━━━━━━━`;
 
       return notifyParticipant({
@@ -1131,6 +1276,51 @@ async function startServer() {
     res.json(await buildAdminState());
   });
 
+  app.post('/api/admin/participants/:id/message', requireAdmin, async (req, res) => {
+    const rawText = String(req.body?.text ?? '').trim();
+    if (!rawText) {
+      res.status(400).json({ error: 'Введите текст сообщения.' });
+      return;
+    }
+    if (rawText.length > 1000) {
+      res.status(400).json({ error: 'Сообщение слишком длинное (максимум 1000 символов).' });
+      return;
+    }
+    const rawChannel = req.body?.channel;
+    const channel: 'telegram' | 'max' | 'auto' =
+      rawChannel === 'telegram' || rawChannel === 'max' ? rawChannel : 'auto';
+
+    const result = await sendDirectAdminMessageToParticipant({
+      participantId: req.params.id,
+      channel,
+      text: rawText,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось отправить сообщение.' });
+      return;
+    }
+    res.json({ ok: true, channel: result.channel });
+  });
+
+  app.post('/api/admin/participants/:id/tg-card', requireAdmin, async (req, res) => {
+    const result = await sendParticipantTgCardToAdmin(req.params.id);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось отправить контакт в Telegram.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/sync-messenger-profiles', requireAdmin, async (_req, res) => {
+    const result = await syncConnectedTelegramUsernames(true);
+    res.json({
+      ok: true,
+      checkedCount: result.checkedCount,
+      updatedCount: result.updatedCount,
+      state: await buildAdminState(),
+    });
+  });
+
   app.post('/api/admin/auto-exclude', requireAdmin, async (req, res) => {
     const settings = await getSettings();
     const rawDistrict = req.body?.district;
@@ -1146,6 +1336,411 @@ async function startServer() {
     }
     const result = await runAutoExcludeSweep({ triggeredBy: 'manual', district });
     res.json({ state: await buildAdminState(), result });
+  });
+
+  // ---- ADMIN WAVE INSPECTOR ACTIONS (/admin) ----
+
+  app.post('/api/admin/waves/:waveId/force-today', requireAdmin, async (req, res) => {
+    const waveId = String(req.params.waveId ?? '').trim();
+    if (!waveId) {
+      res.status(400).json({ error: 'Не указан ID волны.' });
+      return;
+    }
+    const members = await getParticipantsByWaveGroupId(waveId);
+    if (members.length === 0) {
+      res.status(404).json({ error: 'Волна не найдена.' });
+      return;
+    }
+    const todayIso = getKrasnoyarskTodayIso();
+    const dayLabel = formatWaveDayLabel(todayIso);
+    await setWaveGroupDatesAdmin({
+      waveGroupId: waveId,
+      targetDate: todayIso,
+      dayLabel,
+    });
+    await runWaveSchedulerTick({ simulatePhase: 'tick_0900', targetWaveId: waveId });
+    res.json(await buildAdminState());
+  });
+
+  app.post('/api/admin/waves/:waveId/force-unlock', requireAdmin, async (req, res) => {
+    const waveId = String(req.params.waveId ?? '').trim();
+    const members = (await getParticipantsByWaveGroupId(waveId)).filter(
+      (m) => !m.is_excluded && !m.is_reserve_santa,
+    );
+    if (members.length === 0) {
+      res.status(404).json({ error: 'Активные участники в волне не найдены.' });
+      return;
+    }
+    const unlockable = members.filter(
+      (m) => Boolean(m.pickup_code_text || m.pickup_qr_image),
+    );
+    if (unlockable.length === 0) {
+      res.status(400).json({ error: 'В этой волне пока не сдан ни один код в сейф.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    await unlockWaveMembers({
+      memberIds: unlockable.map((m) => m.id),
+      unlockedAt: nowIso,
+    });
+    for (const member of unlockable) {
+      if (member.gift_status === 'picked_up') continue;
+      const recDistrict = normalizeDistrictId(member.district, Number(member.building));
+      const mpLabel = formatMarketplaceLabel(member.order_marketplace);
+      const pvz = member.order_pvz_address || 'ПВЗ по заказу';
+      await notifyParticipant({
+        participantId: member.id,
+        title: '🔓 Организатор открыл готовые коды вашей волны!',
+        body:
+          `• ПВЗ: ${mpLabel} · ${getShortPvzLabel(pvz, recDistrict)}\n` +
+          (member.pickup_code_text ? `• Код выдачи: ${member.pickup_code_text}\n` : '') +
+          `\nПокажите код или QR-код сотруднику ПВЗ и нажмите «✅ Я забрал подарок!» после получения.`,
+        qrImageDataUrl: member.pickup_qr_image,
+        buttons: [
+          [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+          [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
+          [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
+        ],
+      });
+    }
+    res.json(await buildAdminState());
+  });
+
+  app.post('/api/admin/waves/:waveId/reset-codes', requireAdmin, async (req, res) => {
+    const waveId = String(req.params.waveId ?? '').trim();
+    if (!waveId) {
+      res.status(400).json({ error: 'Не указан ID волны.' });
+      return;
+    }
+    await clearWaveEscrowOnly(waveId);
+    res.json(await buildAdminState());
+  });
+
+  // ---- ADMIN TEST SANDBOX ENDPOINTS (/admin -> Тест) ----
+
+  app.get('/api/admin/test/notifications', requireAdmin, async (_req, res) => {
+    res.json({ notifications: await getTestNotifications(80) });
+  });
+
+  app.post('/api/admin/test/seed-trio', requireAdmin, async (req, res) => {
+    const district = normalizeDistrictId(
+      typeof req.body?.district === 'string' ? req.body.district : 'svetly',
+    );
+    const addOne = Boolean(req.body?.addOne);
+    const existingAll = await getAllParticipants();
+    const existingTest = existingAll.filter((p) => p.isTest);
+    const districtHouses = getHousesByDistrict(district);
+    const stamp = Date.now().toString(36).slice(-5);
+
+    const names = addOne
+      ? ['Тест-Даша', 'Тест-Игорь', 'Тест-Оля', 'Тест-Макс']
+      : ['Тест-Аня', 'Тест-Артём', 'Тест-Полина'];
+
+    const itemsToCreate = addOne
+      ? [names[existingTest.length % names.length]]
+      : names;
+
+    for (let i = 0; i < itemsToCreate.length; i += 1) {
+      const baseNick = itemsToCreate[i];
+      const existingSame = existingTest.filter((t) => t.nick.startsWith(baseNick)).length;
+      const desiredNick = existingSame > 0 ? `${baseNick} #${existingSame + 1}` : baseNick;
+      const house = districtHouses[(existingTest.length + i) % districtHouses.length];
+      const resolved = await resolveUniqueNick(desiredNick, house.id);
+      const id = `t${stamp}${i}${Math.random().toString(36).slice(2, 4)}`;
+      await insertParticipant({
+        id,
+        nick: resolved.nick,
+        district,
+        building: house.id,
+        entrance: 1,
+        interests: i === 0 ? 'Чай и свечи' : i === 1 ? 'Кофе и книги' : 'Плед и сладкое',
+        wishes: 'Любой приятный новогодний сюрприз (тест)',
+        isReserveSanta: false,
+        preferredMessenger: 'telegram',
+        pinCode: createPinCode(),
+        linkToken: createLinkToken(),
+        registeredAt: new Date().toISOString(),
+        isDemo: false,
+        isTest: true,
+      });
+    }
+
+    res.status(201).json(await buildAdminState());
+  });
+
+  app.post('/api/admin/test/bind', requireAdmin, async (req, res) => {
+    const {
+      participantId,
+      bindAdminTelegram,
+      copyFromParticipantId,
+      telegramChatId,
+      maxChatId,
+      unbind,
+    } = req.body ?? {};
+    const targetId = String(participantId ?? '').trim();
+    const row = await getParticipantRowById(targetId);
+    if (!row || !row.is_test) {
+      res.status(404).json({ error: 'Тестовый участник не найден.' });
+      return;
+    }
+
+    if (unbind) {
+      await bindParticipantChats({
+        id: row.id,
+        telegramChatId: null,
+        telegramUsername: null,
+        maxChatId: null,
+        maxDisplayName: null,
+      });
+      res.json(await buildAdminState());
+      return;
+    }
+
+    if (bindAdminTelegram) {
+      const adminChatId = process.env.TELEGRAM_ADMIN_CHAT_ID?.trim();
+      if (!adminChatId) {
+        res.status(400).json({
+          error: 'TELEGRAM_ADMIN_CHAT_ID не задан в .env — привяжите через «Скопировать чат у живого участника» или Deep Link бота.',
+        });
+        return;
+      }
+      await bindParticipantChats({
+        id: row.id,
+        telegramChatId: adminChatId,
+        telegramUsername: 'admin',
+      });
+      res.json(await buildAdminState());
+      return;
+    }
+
+    if (typeof copyFromParticipantId === 'string' && copyFromParticipantId.trim()) {
+      const src = await getParticipantRowById(copyFromParticipantId.trim());
+      if (!src) {
+        res.status(404).json({ error: 'Исходный участник для копирования чата не найден.' });
+        return;
+      }
+      if (!src.telegram_chat_id && !src.max_chat_id) {
+        res.status(400).json({ error: 'У выбранного участника ещё не привязан Telegram или MAX.' });
+        return;
+      }
+      await bindParticipantChats({
+        id: row.id,
+        telegramChatId: src.telegram_chat_id ?? undefined,
+        telegramUsername: src.telegram_username ?? undefined,
+        maxChatId: src.max_chat_id ?? undefined,
+        maxDisplayName: src.max_display_name ?? undefined,
+      });
+      res.json(await buildAdminState());
+      return;
+    }
+
+    const patch: Parameters<typeof bindParticipantChats>[0] = { id: row.id };
+    if (telegramChatId !== undefined) {
+      const cleanTg = String(telegramChatId ?? '').trim();
+      if (cleanTg && !/^-?\d{4,20}$/.test(cleanTg)) {
+        res.status(400).json({ error: 'Telegram chat_id должен состоять из цифр.' });
+        return;
+      }
+      patch.telegramChatId = cleanTg || null;
+    }
+    if (maxChatId !== undefined) {
+      const cleanMax = String(maxChatId ?? '').trim();
+      if (cleanMax && !/^-?\d{3,24}$/.test(cleanMax)) {
+        res.status(400).json({ error: 'MAX chat_id должен состоять из цифр.' });
+        return;
+      }
+      patch.maxChatId = cleanMax || null;
+    }
+    await bindParticipantChats(patch);
+    res.json(await buildAdminState());
+  });
+
+  app.post('/api/admin/test/pair', requireAdmin, async (_req, res) => {
+    const testParticipants = (await getAllParticipants()).filter((p) => p.isTest);
+    const testMain = testParticipants.filter((p) => !p.isReserveSanta && !p.isExcluded);
+    if (testMain.length < 3) {
+      res.status(400).json({
+        error: 'Для тестовой волны нужно минимум 3 тестовых участника. Нажмите «Создать тройку».',
+      });
+      return;
+    }
+
+    const chunks = buildWavePartitions(testMain);
+    const assignment = new Map<string, string>();
+    const waveIdByMember = new Map<string, string>();
+    const stamp = Date.now().toString(36).slice(-5);
+
+    chunks.forEach((chunk, idx) => {
+      const waveId = `w-test-${stamp}-${idx + 1}`;
+      for (let i = 0; i < chunk.length; i += 1) {
+        assignment.set(chunk[i].id, chunk[(i + 1) % chunk.length].id);
+        waveIdByMember.set(chunk[i].id, waveId);
+      }
+    });
+
+    await updatePairingAssignments(
+      testParticipants.map((p) =>
+        p.isReserveSanta || p.isExcluded
+          ? { id: p.id, pickupCode: null, assignedRecipientId: null, waveGroupId: null }
+          : {
+              id: p.id,
+              pickupCode: null,
+              assignedRecipientId: assignment.get(p.id) ?? null,
+              waveGroupId: waveIdByMember.get(p.id) ?? null,
+            },
+      ),
+    );
+
+    const byId = new Map(testMain.map((p) => [p.id, p]));
+    await runInBatches(testMain, 8, async (santa) => {
+      const recId = assignment.get(santa.id);
+      const rec = recId ? byId.get(recId) : undefined;
+      if (!rec) return;
+      const meta = getDistrictMeta(rec.district);
+      await notifyParticipant({
+        participantId: santa.id,
+        title: `Тестовая жеребьёвка (${meta.shortName}) состоялась!`,
+        body:
+          `🎄 Вы дарите подарок: ${rec.nick} (${getHouseName(rec.building)}, под. ${rec.entrance})\n` +
+          `• Интересы: ${rec.interests}\n` +
+          `• Пожелания: ${rec.wishes}\n\n` +
+          `Нажимайте реальные кнопки ниже или в веб-разделе «Тест» для проверки всей волны!`,
+        buttons: [
+          [
+            { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
+            { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
+          ],
+          [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
+        ],
+      });
+    });
+
+    res.json(await buildAdminState());
+  });
+
+  app.post('/api/admin/test/act', requireAdmin, async (req, res) => {
+    const {
+      participantId,
+      waveId,
+      action,
+      marketplace,
+      pvzAddress,
+      vote,
+      codeText,
+      simulatePhase,
+    } = req.body ?? {};
+    const actionStr = String(action ?? '').trim();
+
+    let row: ParticipantRow | undefined;
+    if (participantId) {
+      row = await getParticipantRowById(String(participantId));
+      if (!row || !row.is_test) {
+        res.status(404).json({ error: 'Тестовый участник не найден.' });
+        return;
+      }
+    }
+
+    let result: unknown = { ok: true };
+
+    if (actionStr === 'tick') {
+      const allowedPhases = new Set([
+        'tick_vote6h',
+        'tick_vote12h',
+        'tick_0900',
+        'tick_1200',
+        'tick_1330',
+        'tick_1405',
+        'tick_1930',
+        'tick_4d',
+        'tick_fresh2h',
+      ]);
+      const phase = String(simulatePhase ?? '').trim();
+      if (!allowedPhases.has(phase)) {
+        res.status(400).json({ error: 'Неизвестная фаза планировщика.' });
+        return;
+      }
+      result = await runWaveSchedulerTick({
+        onlyTest: true,
+        simulatePhase: phase as Parameters<typeof runWaveSchedulerTick>[0] extends infer O
+          ? O extends { simulatePhase?: infer P }
+            ? P
+            : never
+          : never,
+        targetWaveId: typeof waveId === 'string' && waveId.trim() ? waveId.trim() : undefined,
+      });
+    } else {
+      if (!row) {
+        res.status(400).json({ error: 'Не указан participantId.' });
+        return;
+      }
+      if (actionStr === 'ordered') {
+        const rec = await resolveRecipientRowForSanta(row);
+        if (!rec) {
+          res.status(400).json({ error: 'Сначала проведите тестовую жеребьёвку.' });
+          return;
+        }
+        const mp: MarketplaceType = marketplace === 'ozon' ? 'ozon' : 'wb';
+        const targetDistrict = normalizeDistrictId(rec.district, Number(rec.building));
+        const pvz =
+          typeof pvzAddress === 'string' && pvzAddress.trim()
+            ? pvzAddress.trim()
+            : getAllowedPvzAddresses(mp, targetDistrict)[0];
+        result = await processSantaOrdered({ santaId: row.id, marketplace: mp, pvzAddress: pvz });
+      } else if (actionStr === 'arrived_pvz') {
+        result = await processSantaArrivedPvz({ santaId: row.id });
+      } else if (actionStr === 'wave_vote') {
+        if (vote !== 'day1' && vote !== 'day2' && vote !== 'any') {
+          res.status(400).json({ error: 'Укажите vote: day1 | day2 | any.' });
+          return;
+        }
+        result = await processWaveVote({ participantId: row.id, vote });
+      } else if (actionStr === 'send_code') {
+        const clean =
+          typeof codeText === 'string' && codeText.trim()
+            ? codeText.trim().slice(0, 30)
+            : String(Math.floor(10000 + Math.random() * 89999));
+        result = await processSantaSendCode({ santaId: row.id, codeText: clean });
+      } else if (actionStr === 'picked_up') {
+        result = await processConfirmPickedUp({ actorId: row.id, mode: 'recipient' });
+      } else if (actionStr === 'fresh_code') {
+        result = await processRecipientBadCode(row.id);
+      } else if (actionStr === 'fake_code') {
+        result = await processRecipientFakeCode(row.id);
+      } else if (actionStr === 'exclude') {
+        await excludeAndSpliceParticipant(row.id, !row.is_excluded);
+        result = { ok: true, excluded: !row.is_excluded };
+      } else if (actionStr === 'backdate_ordered_5d') {
+        await setOrderedAtForTest(row.id, new Date(Date.now() - 5 * 86400_000).toISOString());
+        result = { ok: true };
+      } else {
+        res.status(400).json({ error: 'Неизвестное тестовое действие.' });
+        return;
+      }
+
+      if (
+        result &&
+        typeof result === 'object' &&
+        'ok' in result &&
+        (result as { ok?: boolean }).ok === false
+      ) {
+        res.status(400).json({
+          error: (result as { error?: string }).error || 'Тестовое действие отклонено.',
+        });
+        return;
+      }
+    }
+
+    res.json({
+      ok: true,
+      result,
+      notifications: await getTestNotifications(80),
+      state: await buildAdminState(),
+    });
+  });
+
+  app.post('/api/admin/test/wipe', requireAdmin, async (_req, res) => {
+    const deletedCount = await wipeTestParticipants();
+    res.json({ ok: true, deletedCount, state: await buildAdminState() });
   });
 
   app.patch('/api/admin/participants/:id/status', requireAdmin, async (req, res) => {
@@ -1371,7 +1966,7 @@ async function startServer() {
       return;
     }
 
-    const participants = await getAllParticipants();
+    const participants = (await getAllParticipants()).filter((p) => !p.isTest);
     const byId = new Map(participants.map((p) => [p.id, p]));
     const filterDistrict = district === 'svetly' || district === 'preobrazhensky' ? district : 'all';
 
@@ -1635,7 +2230,13 @@ async function startServer() {
       getAllAffiliateOffers(),
       getSettings(),
     ]);
-    res.json(analyzeCatalogCoverage(participants, offers, settings.affiliate));
+    res.json(
+      analyzeCatalogCoverage(
+        participants.filter((p) => !p.isTest),
+        offers,
+        settings.affiliate,
+      ),
+    );
   });
 
   app.post('/api/admin/offers/preview', requireAdmin, async (req, res) => {
@@ -1737,7 +2338,7 @@ async function startServer() {
   });
 
   app.get('/api/admin/export/csv', requireAdmin, async (_req, res) => {
-    const participants = await getAllParticipants();
+    const participants = (await getAllParticipants()).filter((p) => !p.isTest);
     const byId = new Map(participants.map((p) => [p.id, p]));
     const header = [
       'Ник',

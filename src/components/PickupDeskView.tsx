@@ -16,10 +16,15 @@ import {
   getDistrictPvzSummary,
   getHouseName,
 } from '../lib/houses';
+import {
+  ParticipantContactButtons,
+  ParticipantContactModal,
+} from './ParticipantContactModal';
 
 interface PickupDeskViewProps {
   settings: EventSettings;
   participants: Participant[];
+  adminToken: string;
   onAnnouncePvz: (district: DistrictId, note?: string) => Promise<void>;
   onUpdateGiftStatus: (
     id: string,
@@ -55,6 +60,7 @@ const STATUS_BADGE_MAP: Record<GiftStatus, { label: string; className: string }>
 export function PickupDeskView({
   settings,
   participants,
+  adminToken,
   onAnnouncePvz,
   onUpdateGiftStatus,
   onToggleExcluded,
@@ -69,6 +75,7 @@ export function PickupDeskView({
   const [issueText, setIssueText] = useState('');
   const [pvzNote, setPvzNote] = useState('');
   const [announcing, setAnnouncing] = useState(false);
+  const [contactTarget, setContactTarget] = useState<Participant | null>(null);
 
   const districtMeta = getDistrictMeta(activeDistrict);
   const districtState = settings.districts?.[activeDistrict];
@@ -525,29 +532,41 @@ export function PickupDeskView({
             return (
               <div key={recipient.id} className="p-4 space-y-2.5 text-xs">
                 <div className="flex items-start justify-between gap-2">
-                  <div>
+                  <div className="space-y-1">
                     <div className="font-bold text-sm text-slate-900">{recipient.nick}</div>
                     <div className="text-slate-500 tabular-nums">
                       {getHouseName(recipient.building)} · Подъезд {recipient.entrance}
                     </div>
+                    <ParticipantContactButtons
+                      participant={recipient}
+                      onOpenContact={setContactTarget}
+                      compact
+                    />
                   </div>
                   <span className={`${badge.className} text-right shrink-0`}>{badge.label}</span>
                 </div>
 
                 <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 space-y-1">
-                  <div>
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-slate-500">Дарит: </span>
                     {reserveCover ? (
                       <span className="font-semibold text-orange-700">
                         Резерв: {reserveCover.nick} (вместо {santa?.nick ?? '—'})
                       </span>
                     ) : santa ? (
-                      <span className="font-medium text-slate-900">
-                        {santa.nick} ({getHouseName(santa.building)})
-                        {santa.isExcluded && (
-                          <span className="text-red-700 font-semibold"> (исключён)</span>
-                        )}
-                      </span>
+                      <>
+                        <span className="font-medium text-slate-900">
+                          {santa.nick} ({getHouseName(santa.building)})
+                          {santa.isExcluded && (
+                            <span className="text-red-700 font-semibold"> (исключён)</span>
+                          )}
+                        </span>
+                        <ParticipantContactButtons
+                          participant={santa}
+                          onOpenContact={setContactTarget}
+                          compact
+                        />
+                      </>
                     ) : (
                       '—'
                     )}
@@ -580,18 +599,18 @@ export function PickupDeskView({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2">
-                  {santa &&
-                    !santa.isExcluded &&
-                    (recipient.giftStatus === 'pending' ||
-                      (recipient.giftStatus === 'issue' && !recipient.orderMarketplace)) && (
-                      <button
-                        type="button"
-                        onClick={() => onToggleExcluded(santa.id, true)}
-                        className="px-2.5 py-1.5 font-semibold text-red-700 bg-red-50 rounded-lg"
-                      >
-                        Исключить Санту
-                      </button>
-                    )}
+                  {santa && !santa.isExcluded && recipient.giftStatus !== 'picked_up' && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleExcluded(santa.id, true)}
+                      className="px-2.5 py-1.5 font-semibold text-red-700 bg-red-50 rounded-lg"
+                    >
+                      {recipient.giftStatus === 'pending' ||
+                      (recipient.giftStatus === 'issue' && !recipient.orderMarketplace)
+                        ? 'Исключить Санту'
+                        : 'Исключить (сорвал код)'}
+                    </button>
+                  )}
 
                   {recipient.giftStatus === 'issue' ? (
                     <button
@@ -691,15 +710,20 @@ export function PickupDeskView({
 
                 return (
                   <tr key={recipient.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="py-3 px-4 align-top">
+                    <td className="py-3 px-4 align-top space-y-1">
                       <div className="font-semibold text-slate-900">{recipient.nick}</div>
                       <div className="text-xs text-slate-500 tabular-nums">
                         {getHouseName(recipient.building)} · Подъезд {recipient.entrance}
                       </div>
+                      <ParticipantContactButtons
+                        participant={recipient}
+                        onOpenContact={setContactTarget}
+                        compact
+                      />
                     </td>
                     <td className="py-3 px-4 align-top text-xs text-slate-700">
                       {reserveCover ? (
-                        <div>
+                        <div className="space-y-1">
                           <span className="font-semibold text-orange-700">
                             Резерв: {reserveCover.nick}
                           </span>
@@ -716,17 +740,25 @@ export function PickupDeskView({
                           <div className="text-slate-500 tabular-nums">
                             {getHouseName(santa.building)}
                           </div>
-                          {!santa.isExcluded &&
-                            (recipient.giftStatus === 'pending' ||
-                              (recipient.giftStatus === 'issue' && !recipient.orderMarketplace)) && (
+                          <ParticipantContactButtons
+                            participant={santa}
+                            onOpenContact={setContactTarget}
+                            compact
+                          />
+                          {!santa.isExcluded && recipient.giftStatus !== 'picked_up' && (
+                            <div>
                               <button
                                 type="button"
                                 onClick={() => onToggleExcluded(santa.id, true)}
                                 className="text-[11px] font-semibold text-red-700 hover:underline"
                               >
-                                Исключить Санту (не заказал)
+                                {recipient.giftStatus === 'pending' ||
+                                (recipient.giftStatus === 'issue' && !recipient.orderMarketplace)
+                                  ? 'Исключить Санту (не заказал)'
+                                  : 'Исключить Санту (нет кода / срыв)'}
                               </button>
-                            )}
+                            </div>
+                          )}
                         </div>
                       ) : (
                         '—'
@@ -855,6 +887,12 @@ export function PickupDeskView({
           </table>
         </div>
       </section>
+
+      <ParticipantContactModal
+        participant={contactTarget}
+        adminToken={adminToken}
+        onClose={() => setContactTarget(null)}
+      />
     </div>
   );
 }

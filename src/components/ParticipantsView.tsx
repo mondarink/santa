@@ -3,13 +3,14 @@ import {
   AlertTriangle,
   Download,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Trash2,
   UserCheck,
   UserX,
 } from 'lucide-react';
-import type { GiftStatus, Participant } from '../types';
+import type { AdminStateResponse, GiftStatus, Participant } from '../types';
 import {
   DISTRICT_IDS,
   type DistrictId,
@@ -19,10 +20,15 @@ import {
   PREOBRAZ_HOUSES,
   YARD_HOUSES,
 } from '../lib/houses';
+import {
+  ParticipantContactButtons,
+  ParticipantContactModal,
+} from './ParticipantContactModal';
 
 interface ParticipantsViewProps {
   participants: Participant[];
   adminToken: string;
+  onStateUpdated?: (next: AdminStateResponse) => void;
   onOpenNewModal: () => void;
   onDeleteParticipant: (id: string) => Promise<void>;
   onToggleExcluded: (id: string, excluded: boolean) => Promise<void>;
@@ -55,6 +61,7 @@ const STATUS_TEXT_CLASS: Record<GiftStatus, string> = {
 export function ParticipantsView({
   participants,
   adminToken,
+  onStateUpdated,
   onOpenNewModal,
   onDeleteParticipant,
   onToggleExcluded,
@@ -69,6 +76,9 @@ export function ParticipantsView({
   >('all');
   const [confirmWipeMode, setConfirmWipeMode] = useState<'open' | 'close' | null>(null);
   const [busy, setBusy] = useState(false);
+  const [syncingProfiles, setSyncingProfiles] = useState(false);
+  const [syncReport, setSyncReport] = useState<string | null>(null);
+  const [contactTarget, setContactTarget] = useState<Participant | null>(null);
 
   const byId = useMemo(
     () => new Map(participants.map((p) => [p.id, p])),
@@ -107,6 +117,8 @@ export function ParticipantsView({
       if (!q) return true;
       return (
         p.nick.toLowerCase().includes(q) ||
+        (p.telegramUsername ?? '').toLowerCase().includes(q) ||
+        (p.maxDisplayName ?? '').toLowerCase().includes(q) ||
         getDistrictMeta(p.district).shortName.toLowerCase().includes(q) ||
         getHouseName(p.building).toLowerCase().includes(q) ||
         p.interests.toLowerCase().includes(q) ||
@@ -116,6 +128,31 @@ export function ParticipantsView({
       );
     });
   }, [participants, search, districtFilter, buildingFilter, roleFilter, byId]);
+
+  const handleSyncProfiles = async () => {
+    setSyncingProfiles(true);
+    setSyncReport(null);
+    try {
+      const res = await fetch('/api/admin/sync-messenger-profiles', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        checkedCount?: number;
+        updatedCount?: number;
+        state?: AdminStateResponse;
+      };
+      if (res.ok && data.state) {
+        onStateUpdated?.(data.state);
+        setSyncReport(
+          `Проверено в ТГ: ${data.checkedCount ?? 0}, обновлено @ников: ${data.updatedCount ?? 0}`,
+        );
+      }
+    } finally {
+      setSyncingProfiles(false);
+    }
+  };
 
   const handleExportCsv = async () => {
     const res = await fetch('/api/admin/export/csv', {
@@ -173,6 +210,16 @@ export function ParticipantsView({
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
+              type="button"
+              onClick={handleSyncProfiles}
+              disabled={syncingProfiles}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-sky-700 bg-sky-50 border border-sky-200 hover:bg-sky-100 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingProfiles ? 'animate-spin' : ''}`} />
+              {syncingProfiles ? 'Проверка ТГ...' : 'Подтянуть @ники ТГ'}
+            </button>
+
+            <button
               onClick={handleExportCsv}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
@@ -189,6 +236,12 @@ export function ParticipantsView({
             </button>
           </div>
         </div>
+
+        {syncReport && (
+          <div className="text-xs text-sky-800 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
+            {syncReport}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
@@ -400,6 +453,16 @@ export function ParticipantsView({
                                   ? 'Ждёт MAX'
                                   : 'Ждёт ТГ'}
                         </div>
+                        {p.telegramUsername && (
+                          <div className="text-[11px] font-mono text-sky-700">
+                            @{p.telegramUsername}
+                          </div>
+                        )}
+                        {p.maxDisplayName && (
+                          <div className="text-[11px] text-indigo-700 truncate max-w-[140px]">
+                            {p.maxDisplayName}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -465,29 +528,36 @@ export function ParticipantsView({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-end gap-2 pt-1">
-                      {!p.isReserveSanta && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <ParticipantContactButtons
+                        participant={p}
+                        onOpenContact={setContactTarget}
+                      />
+
+                      <div className="flex items-center gap-2">
+                        {!p.isReserveSanta && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleExcluded(p.id, !p.isExcluded)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
+                              p.isExcluded
+                                ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                                : 'text-red-700 bg-white border-red-200 hover:bg-red-50'
+                            }`}
+                          >
+                            <UserX className="w-3.5 h-3.5" />
+                            {p.isExcluded ? 'Вернуть' : 'Исключить'}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => onToggleExcluded(p.id, !p.isExcluded)}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
-                            p.isExcluded
-                              ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
-                              : 'text-red-700 bg-white border-red-200 hover:bg-red-50'
-                          }`}
+                          onClick={() => onDeleteParticipant(p.id)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 hover:text-red-600 rounded-lg transition-colors"
                         >
-                          <UserX className="w-3.5 h-3.5" />
-                          {p.isExcluded ? 'Вернуть' : 'Исключить'}
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Удалить
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => onDeleteParticipant(p.id)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 hover:text-red-600 rounded-lg transition-colors"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Удалить
-                      </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -547,7 +617,7 @@ export function ParticipantsView({
                             {p.wishes}
                           </div>
                         </td>
-                        <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
+                        <td className="py-3 px-4 align-top text-xs whitespace-nowrap space-y-1">
                           <div className="font-mono text-slate-800 tabular-nums">PIN {p.pinCode}</div>
                           {linked ? (
                             <div className="text-emerald-700 font-medium">
@@ -563,6 +633,21 @@ export function ParticipantsView({
                               привязан)
                             </div>
                           )}
+                          {p.telegramUsername && (
+                            <div className="text-[11px] font-mono text-sky-700">
+                              ТГ: @{p.telegramUsername}
+                            </div>
+                          )}
+                          {p.maxDisplayName && (
+                            <div className="text-[11px] text-indigo-700">
+                              MAX: {p.maxDisplayName}
+                            </div>
+                          )}
+                          <ParticipantContactButtons
+                            participant={p}
+                            onOpenContact={setContactTarget}
+                            compact
+                          />
                         </td>
                         <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">
                           {p.isReserveSanta ? (
@@ -727,6 +812,12 @@ export function ParticipantsView({
           )}
         </div>
       </div>
+
+      <ParticipantContactModal
+        participant={contactTarget}
+        adminToken={adminToken}
+        onClose={() => setContactTarget(null)}
+      />
     </div>
   );
 }

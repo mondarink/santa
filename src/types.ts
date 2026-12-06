@@ -12,6 +12,7 @@ export type GiftStatus =
 
 export type MarketplaceType = 'wb' | 'ozon';
 export type MessengerChannel = 'telegram' | 'max';
+export type WaveVoteChoice = 'day1' | 'day2' | 'any';
 
 export interface Participant {
   id: string;
@@ -29,6 +30,9 @@ export interface Participant {
   linkToken: string;
   telegramConnected: boolean;
   maxConnected: boolean;
+  telegramUsername?: string | null;
+  telegramChatId?: string | null;
+  maxDisplayName?: string | null;
   pickupCode: string | null;
   assignedRecipientId: string | null;
   giftStatus: GiftStatus;
@@ -41,7 +45,34 @@ export interface Participant {
   issueNote: string | null;
   coveredByReserveId: string | null;
   isExcluded: boolean;
+  waveGroupId: string | null;
+  waveVote: WaveVoteChoice | null;
+  waveDay1Date: string | null;
+  waveDay2Date: string | null;
+  waveAgreedDate: string | null;
+  waveVoteStartedAt: string | null;
+  waveCodeSubmittedAt: string | null;
+  waveUnlockedAt: string | null;
+  orderedAt: string | null;
+  freshCodeRequestedAt: string | null;
+  isTest?: boolean;
   isDemo?: boolean;
+}
+
+export interface WaveStatusSummary {
+  waveGroupId: string;
+  totalMembers: number;
+  arrivedCount: number;
+  votedCount: number;
+  submittedCount: number;
+  day1Date: string | null;
+  day2Date: string | null;
+  agreedDate: string | null;
+  myVote: WaveVoteChoice | null;
+  myCodeSubmitted: boolean;
+  recipientCodeSubmitted: boolean;
+  unlocked: boolean;
+  voteStartedAt: string | null;
 }
 
 export interface HelperMember {
@@ -214,6 +245,15 @@ export interface NeighborLookupResponse {
     pickupQrImage: string | null;
     issueNote: string | null;
     isExcluded: boolean;
+    waveGroupId: string | null;
+    waveVote: WaveVoteChoice | null;
+    waveDay1Date: string | null;
+    waveDay2Date: string | null;
+    waveAgreedDate: string | null;
+    waveCodeSubmittedAt: string | null;
+    waveUnlockedAt: string | null;
+    freshCodeRequestedAt: string | null;
+    isTest?: boolean;
   };
   recipient: {
     id: string;
@@ -230,7 +270,13 @@ export interface NeighborLookupResponse {
     pickupDayLabel: string | null;
     pickupCodeText: string | null;
     hasPickupQrImage: boolean;
+    waveGroupId: string | null;
+    waveCodeSubmittedAt: string | null;
+    waveUnlockedAt: string | null;
+    freshCodeRequestedAt: string | null;
   } | null;
+  wave: WaveStatusSummary | null;
+  isDayReached: boolean;
   recommendedGifts?: RecommendedGiftItem[];
   affiliateDisclosure?: string;
   notifications: NeighborNotificationItem[];
@@ -302,4 +348,5 @@ export interface AdminStateResponse {
   takprodamConfigured?: boolean;
   takprodamSourceId?: string | null;
   takprodamSubid?: string;
+  adminTelegramConfigured?: boolean;
 }

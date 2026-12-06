@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Bot,
+  FlaskConical,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -32,6 +33,7 @@ import { BotAndBroadcastView } from './components/BotAndBroadcastView';
 import { DeployGuideView } from './components/DeployGuideView';
 import { AffiliateCatalogView } from './components/AffiliateCatalogView';
 import { NewParticipantModal } from './components/NewParticipantModal';
+import { TestSandboxView } from './components/TestSandboxView';
 
 type AdminTab =
   | 'overview'
@@ -40,6 +42,7 @@ type AdminTab =
   | 'gifts'
   | 'pickup'
   | 'bot'
+  | 'test'
   | 'deploy';
 
 const ADMIN_NAV_ITEMS: Array<{
@@ -53,16 +56,18 @@ const ADMIN_NAV_ITEMS: Array<{
   { id: 'gifts', label: 'Подборки и реф-ссылки', icon: ShoppingBag },
   { id: 'pickup', label: 'Заказы и коды', icon: PackageCheck },
   { id: 'bot', label: 'ТГ / MAX и Рассылки', icon: Bot },
+  { id: 'test', label: 'Тест', icon: FlaskConical },
   { id: 'deploy', label: 'Деплой на santa.cuddle.su', icon: Server },
 ];
 
 const ADMIN_TITLES: Record<AdminTab, string> = {
   overview: 'Обзор и План запуска',
   participants: 'Участники и анкеты',
-  pairing: 'Жеребьёвка по всему двору',
+  pairing: 'Круги и волны выдачи',
   gifts: 'Партнёрские подборки WB и Ozon',
   pickup: 'Заказы WB / Ozon и коды выдачи',
   bot: 'Уведомления в Telegram и MAX',
+  test: 'Тестовая песочница кругов и ботов',
   deploy: 'Запуск на домене santa.cuddle.su',
 };
 
@@ -473,8 +478,10 @@ export default function App() {
   }
 
   // ---- ADMIN CONSOLE (/admin authenticated) ----
-  const mainCount = adminState.participants.filter((p) => !p.isReserveSanta).length;
-  const issueCount = adminState.participants.filter((p) => p.giftStatus === 'issue').length;
+  const realParticipants = adminState.participants.filter((p) => !p.isTest);
+  const testCount = adminState.participants.filter((p) => p.isTest).length;
+  const mainCount = realParticipants.filter((p) => !p.isReserveSanta).length;
+  const issueCount = realParticipants.filter((p) => p.giftStatus === 'issue').length;
 
   return (
     <div className="min-h-screen bg-[#F2F1EC] text-[#1C1917] flex">
@@ -513,6 +520,11 @@ export default function App() {
                 {item.id === 'pickup' && issueCount > 0 && (
                   <span className="text-xs font-mono tabular-nums text-red-600 font-semibold">
                     {issueCount}
+                  </span>
+                )}
+                {item.id === 'test' && testCount > 0 && (
+                  <span className="text-xs font-mono tabular-nums text-slate-500">
+                    {testCount}
                   </span>
                 )}
               </button>
@@ -680,7 +692,7 @@ export default function App() {
           {adminTab === 'overview' && (
             <OverviewPlaybook
               settings={adminState.settings}
-              participants={adminState.participants}
+              participants={realParticipants}
               onUpdateSettings={handleUpdateSettings}
               onNavigate={(tab) => {
                 if (tab === 'neighbor') {
@@ -694,8 +706,9 @@ export default function App() {
 
           {adminTab === 'participants' && (
             <ParticipantsView
-              participants={adminState.participants}
+              participants={realParticipants}
               adminToken={adminToken}
+              onStateUpdated={(next) => setAdminState(next)}
               onOpenNewModal={() => setNewModalOpen(true)}
               onDeleteParticipant={handleDeleteParticipant}
               onToggleExcluded={handleToggleExcluded}
@@ -707,8 +720,11 @@ export default function App() {
           {adminTab === 'pairing' && (
             <PairingView
               settings={adminState.settings}
-              participants={adminState.participants}
+              participants={realParticipants}
+              adminToken={adminToken}
               onRunPairing={handleRunPairing}
+              onStateUpdated={(next) => setAdminState(next)}
+              onToggleExcluded={handleToggleExcluded}
             />
           )}
 
@@ -716,7 +732,7 @@ export default function App() {
             <AffiliateCatalogView
               settings={adminState.settings}
               offers={adminState.offers || []}
-              participants={adminState.participants}
+              participants={realParticipants}
               adminToken={adminToken}
               takprodamConfigured={Boolean(adminState.takprodamConfigured)}
               onStateUpdated={(next) => setAdminState(next)}
@@ -727,7 +743,8 @@ export default function App() {
           {adminTab === 'pickup' && (
             <PickupDeskView
               settings={adminState.settings}
-              participants={adminState.participants}
+              participants={realParticipants}
+              adminToken={adminToken}
               onAnnouncePvz={handleAnnouncePvz}
               onUpdateGiftStatus={handleUpdateGiftStatus}
               onToggleExcluded={handleToggleExcluded}
@@ -740,7 +757,7 @@ export default function App() {
           {adminTab === 'bot' && (
             <BotAndBroadcastView
               settings={adminState.settings}
-              participants={adminState.participants}
+              participants={realParticipants}
               broadcasts={adminState.broadcasts}
               telegramBotEnabled={adminState.telegramBotEnabled}
               telegramBotUsername={adminState.telegramBotUsername}
@@ -749,6 +766,19 @@ export default function App() {
               notificationsCount={adminState.notificationsCount}
               onSendBroadcast={handleSendBroadcast}
               onRegisterViaSimulator={handleAdminRegister}
+            />
+          )}
+
+          {adminTab === 'test' && (
+            <TestSandboxView
+              participants={adminState.participants}
+              adminToken={adminToken}
+              telegramBotEnabled={adminState.telegramBotEnabled}
+              telegramBotUsername={adminState.telegramBotUsername}
+              maxBotEnabled={adminState.maxBotEnabled}
+              maxBotUsername={adminState.maxBotUsername}
+              adminTelegramConfigured={Boolean(adminState.adminTelegramConfigured)}
+              onStateUpdated={(next) => setAdminState(next)}
             />
           )}
 

@@ -3,27 +3,41 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  appendWaveRemindedToken,
+  clearFreshCodeRequestedAndSave,
+  clearWaveGroupForSolo,
   createNotificationRecord,
   getActiveAffiliateOffers,
   getActiveSantaForRecipient,
+  getAllParticipantRows,
   getAllParticipants,
   getDuePickupReminders,
   getParticipantRowById,
   getParticipantRowByMaxChatId,
   getParticipantRowByTelegramChatId,
+  getParticipantsByMaxChatId,
+  getParticipantsByTelegramChatId,
+  getParticipantsByWaveGroupId,
   getSettings,
   linkMaxByNick,
   linkMaxByToken,
   linkTelegramByNick,
   linkTelegramByToken,
-  markCodeInvalidByRecipient,
+  markFreshCodeRequested,
   markGiftArrivedPvz,
   markGiftOrdered,
   markGiftPickedUp,
-  saveGiftPickupCode,
+  reportIssueById,
+  resetWaveEscrowForTomorrow,
+  resolveWaveAgreedDay,
+  savePendingEscrowCode,
   setAwaitingBotInput,
+  setParticipantWaveVote,
   setRecipientPickupDay,
   setSantaRemindedDay,
+  setWaveVoteWindow,
+  unlockWaveMembers,
+  updateParticipantMessengerProfile,
   type ParticipantRow,
 } from './db.ts';
 import {
@@ -31,21 +45,25 @@ import {
   matchGiftOffersForRecipient,
 } from './gifts.ts';
 import {
+  addDaysToIso,
   AUTO_EXCLUDE_DEADLINE_LABEL,
   type DistrictId,
+  formatWaveDayLabel,
   getAllowedPvzAddresses,
   getDistrictMeta,
   getDistrictPvzSummary,
   getHouseName,
   getKrasnoyarskHour,
+  getKrasnoyarskHourMinute,
   getKrasnoyarskTodayIso,
   getPickupDayOptions,
   getShortPvzLabel,
+  getWaveVoteDayPair,
   isAllowedPvzForMarketplace,
   normalizeDistrictId,
   ORDER_DEADLINE_LABEL,
 } from '../src/lib/houses.ts';
-import type { MarketplaceType } from '../src/types.ts';
+import type { MarketplaceType, WaveStatusSummary, WaveVoteChoice } from '../src/types.ts';
 
 const TG_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
 export const TELEGRAM_BOT_USERNAME = process.env.TELEGRAM_BOT_USERNAME?.trim() || null;
@@ -361,6 +379,7 @@ export async function sendTelegramText(
   chatId: string,
   text: string,
   replyMarkup?: TgInlineKeyboard,
+  parseMode?: 'HTML' | 'MarkdownV2',
 ): Promise<boolean> {
   if (!isTelegramEnabled()) return false;
   try {
@@ -369,6 +388,7 @@ export async function sendTelegramText(
       {
         chat_id: chatId,
         text,
+        ...(parseMode ? { parse_mode: parseMode } : {}),
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
       },
       15,
@@ -653,6 +673,18 @@ async function answerMaxCallback(callbackId: string): Promise<void> {
   }
 }
 
+function prefixButtonsForParticipant(
+  participantId: string,
+  rows: ButtonRows,
+): ButtonRows {
+  return rows.map((row) =>
+    row.map((btn) => ({
+      text: btn.text,
+      action: btn.action.includes('|') ? btn.action : `${participantId}|${btn.action}`,
+    })),
+  );
+}
+
 export async function notifyParticipant(params: {
   participantId: string;
   title: string;
@@ -665,8 +697,21 @@ export async function notifyParticipant(params: {
     return { deliveredTelegram: false, deliveredMax: false };
   }
 
-  const fullText = `${params.title}\n\n${params.body}`;
-  const buttons = params.buttons ?? MAIN_MENU_BUTTONS;
+  let isSharedChat = Boolean(row.is_test);
+  if (!isSharedChat && row.telegram_chat_id) {
+    const sameTg = await getParticipantsByTelegramChatId(row.telegram_chat_id);
+    if (sameTg.length > 1) isSharedChat = true;
+  }
+  if (!isSharedChat && row.max_chat_id) {
+    const sameMax = await getParticipantsByMaxChatId(row.max_chat_id);
+    if (sameMax.length > 1) isSharedChat = true;
+  }
+
+  const effectiveTitle = isSharedChat ? `[${row.is_test ? '🧪 ' : '👤 '}${row.nick}] ${params.title}` : params.title;
+  const fullText = `${effectiveTitle}\n\n${params.body}`;
+  const rawButtons = params.buttons ?? MAIN_MENU_BUTTONS;
+  const buttons = isSharedChat ? prefixButtonsForParticipant(row.id, rawButtons) : rawButtons;
+
   let deliveredTelegram = false;
   let deliveredMax = false;
 
@@ -708,7 +753,7 @@ export async function notifyParticipant(params: {
     await createNotificationRecord({
       participantId: params.participantId,
       channel: 'max',
-      title: params.title,
+      title: effectiveTitle,
       body: params.body,
       deliveryStatus: deliveredMax ? 'sent' : 'failed',
     });
@@ -717,7 +762,7 @@ export async function notifyParticipant(params: {
     await createNotificationRecord({
       participantId: params.participantId,
       channel: 'telegram',
-      title: params.title,
+      title: effectiveTitle,
       body: params.body,
       deliveryStatus: deliveredTelegram ? 'sent' : 'failed',
     });
@@ -726,7 +771,7 @@ export async function notifyParticipant(params: {
     await createNotificationRecord({
       participantId: params.participantId,
       channel: 'max',
-      title: params.title,
+      title: effectiveTitle,
       body: params.body,
       deliveryStatus: deliveredMax ? 'sent' : 'failed',
     });
@@ -734,7 +779,7 @@ export async function notifyParticipant(params: {
     await createNotificationRecord({
       participantId: params.participantId,
       channel: preferMax ? 'max' : 'telegram',
-      title: params.title,
+      title: effectiveTitle,
       body: params.body,
       deliveryStatus: 'unlinked',
     });
@@ -746,6 +791,172 @@ export async function notifyParticipant(params: {
 export async function notifyAdminTelegram(text: string): Promise<boolean> {
   if (!TELEGRAM_ADMIN_CHAT_ID || !isTelegramEnabled()) return false;
   return sendTelegramText(TELEGRAM_ADMIN_CHAT_ID, text);
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function extractMaxDisplayName(user?: {
+  first_name?: string;
+  last_name?: string;
+  name?: string;
+  username?: string;
+}): string | null {
+  if (!user) return null;
+  const fullName = [user.first_name, user.last_name].filter(Boolean).join(' ').trim();
+  const base = fullName || user.name?.trim() || '';
+  const uname = user.username ? `@${user.username.replace(/^@/, '')}` : '';
+  if (base && uname && !base.includes(uname)) {
+    return `${base} (${uname})`;
+  }
+  return base || uname || null;
+}
+
+export async function syncConnectedTelegramUsernames(force = false): Promise<{
+  checkedCount: number;
+  updatedCount: number;
+}> {
+  if (!isTelegramEnabled()) {
+    return { checkedCount: 0, updatedCount: 0 };
+  }
+  const all = await getAllParticipants();
+  const targets = all.filter(
+    (p) =>
+      p.telegramConnected &&
+      p.telegramChatId &&
+      /^-?\d+$/.test(p.telegramChatId) &&
+      (force || !p.telegramUsername),
+  );
+  let checkedCount = 0;
+  let updatedCount = 0;
+  for (const p of targets) {
+    if (!p.telegramChatId) continue;
+    checkedCount += 1;
+    try {
+      const res = await tgApiRequest(
+        `getChat?chat_id=${encodeURIComponent(p.telegramChatId)}`,
+        undefined,
+        10,
+      );
+      if (res.ok) {
+        const parsed = JSON.parse(res.text) as {
+          ok?: boolean;
+          result?: { username?: string };
+        };
+        const uname = parsed.result?.username?.trim().replace(/^@/, '') || null;
+        if (uname && uname !== (p.telegramUsername ?? null)) {
+          await updateParticipantMessengerProfile(p.id, { telegramUsername: uname });
+          updatedCount += 1;
+        }
+      }
+    } catch {
+      // Ignore individual getChat errors
+    }
+    await new Promise((r) => setTimeout(r, 60));
+  }
+  return { checkedCount, updatedCount };
+}
+
+export async function sendDirectAdminMessageToParticipant(params: {
+  participantId: string;
+  channel?: 'telegram' | 'max' | 'auto';
+  text: string;
+}): Promise<{ ok: boolean; channel?: 'telegram' | 'max'; error?: string }> {
+  const row = await getParticipantRowById(params.participantId);
+  if (!row) {
+    return { ok: false, error: 'Участник не найден.' };
+  }
+  const cleanText = params.text.trim();
+  if (!cleanText) {
+    return { ok: false, error: 'Введите текст сообщения.' };
+  }
+
+  const requested = params.channel ?? 'auto';
+  let targetChannel: 'telegram' | 'max' | null = null;
+
+  if (requested === 'telegram') {
+    if (!row.telegram_chat_id) return { ok: false, error: 'У участника не подключён Telegram-бот.' };
+    if (!isTelegramEnabled()) return { ok: false, error: 'Telegram-бот сейчас отключён.' };
+    targetChannel = 'telegram';
+  } else if (requested === 'max') {
+    if (!row.max_chat_id) return { ok: false, error: 'У участника не подключён MAX-бот.' };
+    if (!isMaxEnabled()) return { ok: false, error: 'MAX-бот сейчас отключён.' };
+    targetChannel = 'max';
+  } else {
+    if (row.preferred_messenger === 'max' && row.max_chat_id && isMaxEnabled()) {
+      targetChannel = 'max';
+    } else if (row.telegram_chat_id && isTelegramEnabled()) {
+      targetChannel = 'telegram';
+    } else if (row.max_chat_id && isMaxEnabled()) {
+      targetChannel = 'max';
+    } else {
+      return { ok: false, error: 'Участник ещё не подключил ни Telegram-бота, ни MAX-бота.' };
+    }
+  }
+
+  const title = '✉️ Сообщение от организатора Тайного Санты';
+  const body = `${cleanText}\n\nЕсли нужно ответить организатору, напишите в дворовый чат или в личку @mondarink.`;
+  const fullText = `${title}\n\n${body}`;
+
+  const sent =
+    targetChannel === 'telegram' && row.telegram_chat_id
+      ? await sendTelegramText(row.telegram_chat_id, fullText, toTgKeyboard(MAIN_MENU_BUTTONS))
+      : row.max_chat_id
+        ? await sendMaxText(row.max_chat_id, fullText, MAIN_MENU_BUTTONS)
+        : false;
+
+  await createNotificationRecord({
+    participantId: row.id,
+    channel: targetChannel,
+    title,
+    body,
+    deliveryStatus: sent ? 'sent' : 'failed',
+  });
+
+  if (!sent) {
+    return {
+      ok: false,
+      channel: targetChannel,
+      error: `Не удалось доставить сообщение в ${targetChannel === 'telegram' ? 'Telegram' : 'MAX'} (возможно, бот заблокирован).`,
+    };
+  }
+  return { ok: true, channel: targetChannel };
+}
+
+export async function sendParticipantTgCardToAdmin(
+  participantId: string,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!TELEGRAM_ADMIN_CHAT_ID || !isTelegramEnabled()) {
+    return {
+      ok: false,
+      error: 'Не настроен TELEGRAM_ADMIN_CHAT_ID или Telegram-бот отключён.',
+    };
+  }
+  const row = await getParticipantRowById(participantId);
+  if (!row) {
+    return { ok: false, error: 'Участник не найден.' };
+  }
+  if (!row.telegram_chat_id || !/^-?\d+$/.test(row.telegram_chat_id)) {
+    return { ok: false, error: 'У участника не подключён Telegram-бот.' };
+  }
+
+  const dMeta = getDistrictMeta(normalizeDistrictId(row.district, Number(row.building)));
+  const uname = row.telegram_username?.trim().replace(/^@/, '') || null;
+  const userLink = uname
+    ? `https://t.me/${encodeURIComponent(uname)}`
+    : `tg://user?id=${row.telegram_chat_id}`;
+  const html =
+    `👤 <b>Контакт участника:</b> <a href="${userLink}">${escapeHtml(row.nick)}</a>\n` +
+    (uname ? `• Username в ТГ: @${escapeHtml(uname)}\n` : '• Username в ТГ: скрыт / не задан (ссылка ведёт по ID)\n') +
+    `• Адрес: ${escapeHtml(dMeta.shortName)}, ${escapeHtml(getHouseName(Number(row.building)))}, подъезд ${Number(row.entrance)}\n` +
+    `• Статус подарка: ${escapeHtml(formatGiftStatusRussian(row.gift_status))}`;
+
+  const ok = await sendTelegramText(TELEGRAM_ADMIN_CHAT_ID, html, undefined, 'HTML');
+  if (!ok) {
+    return { ok: false, error: 'Не удалось отправить карточку в ваш Telegram.' };
+  }
+  return { ok: true };
 }
 
 // ============================================================================
@@ -767,6 +978,347 @@ async function getRecipientForSanta(santa: ParticipantRow): Promise<ParticipantR
   return undefined;
 }
 
+export function buildWavePartitions<T>(items: T[]): T[][] {
+  if (items.length <= 5) {
+    return items.length > 0 ? [items] : [];
+  }
+  const rem = items.length % 3;
+  const numFourChunks = rem === 0 ? 0 : rem === 1 ? 1 : 2;
+  const fourStart = items.length - numFourChunks * 4;
+  const chunks: T[][] = [];
+  for (let i = 0; i < fourStart; i += 3) {
+    chunks.push(items.slice(i, i + 3));
+  }
+  for (let i = fourStart; i < items.length; i += 4) {
+    chunks.push(items.slice(i, i + 4));
+  }
+  return chunks;
+}
+
+function isGiftArrivedOrBeyond(status: string): boolean {
+  return (
+    status === 'arrived_pvz' ||
+    status === 'pickup_day_chosen' ||
+    status === 'code_sent' ||
+    status === 'picked_up'
+  );
+}
+
+function parseRemindedMask(mask: string | null | undefined): Set<string> {
+  return new Set(
+    (mask || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+}
+
+export async function buildWaveSummaryForParticipant(
+  me: ParticipantRow,
+  allRows?: ParticipantRow[],
+): Promise<WaveStatusSummary | null> {
+  if (!me.wave_group_id || me.is_reserve_santa || me.is_excluded) {
+    return null;
+  }
+  const waveRows = allRows
+    ? allRows.filter(
+        (r) => r.wave_group_id === me.wave_group_id && !r.is_excluded && !r.is_reserve_santa,
+      )
+    : (await getParticipantsByWaveGroupId(me.wave_group_id)).filter(
+        (r) => !r.is_excluded && !r.is_reserve_santa,
+      );
+  if (waveRows.length < 2) {
+    return null;
+  }
+
+  const byId = new Map((allRows ?? waveRows).map((r) => [r.id, r]));
+  const myTarget = me.assigned_recipient_id ? byId.get(me.assigned_recipient_id) : undefined;
+  const arrivedCount = waveRows.filter((m) => isGiftArrivedOrBeyond(m.gift_status)).length;
+  const votedCount = waveRows.filter((m) => Boolean(m.wave_vote)).length;
+  const submittedCount = waveRows.filter(
+    (m) =>
+      Boolean(m.wave_code_submitted_at) ||
+      m.gift_status === 'code_sent' ||
+      m.gift_status === 'picked_up',
+  ).length;
+
+  const day1Date = waveRows.find((m) => m.wave_day1_date)?.wave_day1_date ?? null;
+  const day2Date = waveRows.find((m) => m.wave_day2_date)?.wave_day2_date ?? null;
+  const agreedDate = waveRows.find((m) => m.wave_agreed_date)?.wave_agreed_date ?? null;
+  const voteStartedAt = waveRows.find((m) => m.wave_vote_started_at)?.wave_vote_started_at ?? null;
+  const unlocked =
+    Boolean(me.wave_unlocked_at) ||
+    waveRows.every(
+      (m) =>
+        Boolean(m.wave_unlocked_at) ||
+        m.gift_status === 'code_sent' ||
+        m.gift_status === 'picked_up',
+    );
+
+  const myVote: WaveVoteChoice | null =
+    me.wave_vote === 'day1' || me.wave_vote === 'day2' || me.wave_vote === 'any'
+      ? me.wave_vote
+      : null;
+
+  return {
+    waveGroupId: me.wave_group_id,
+    totalMembers: waveRows.length,
+    arrivedCount,
+    votedCount,
+    submittedCount,
+    day1Date,
+    day2Date,
+    agreedDate,
+    myVote,
+    myCodeSubmitted: Boolean(
+      myTarget?.wave_code_submitted_at ||
+        myTarget?.gift_status === 'code_sent' ||
+        myTarget?.gift_status === 'picked_up',
+    ),
+    recipientCodeSubmitted: Boolean(me.wave_code_submitted_at),
+    unlocked,
+    voteStartedAt,
+  };
+}
+
+export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<string | null> {
+  const members = (await getParticipantsByWaveGroupId(waveGroupId)).filter(
+    (m) => !m.is_excluded && !m.is_reserve_santa,
+  );
+  if (members.length < 2) return null;
+
+  const existingAgreed = members.find((m) => m.wave_agreed_date)?.wave_agreed_date;
+  if (existingAgreed) return existingAgreed;
+
+  if (members.some((m) => !m.wave_vote)) {
+    return null;
+  }
+
+  const day1 = members.find((m) => m.wave_day1_date)?.wave_day1_date;
+  const day2 = members.find((m) => m.wave_day2_date)?.wave_day2_date;
+  if (!day1 || !day2) return null;
+
+  const day1Count = members.filter((m) => m.wave_vote === 'day1').length;
+  const day2Count = members.filter((m) => m.wave_vote === 'day2').length;
+  const agreedDate = day2Count > day1Count ? day2 : day1;
+  const agreedLabel = formatWaveDayLabel(agreedDate);
+
+  await resolveWaveAgreedDay({
+    memberIds: members.map((m) => m.id),
+    agreedDate,
+    dayLabel: agreedLabel,
+  });
+
+  const todayIso = getKrasnoyarskTodayIso();
+  const hour = getKrasnoyarskHour();
+  const isTodayMorningReady = agreedDate === todayIso && hour >= 9;
+
+  for (const m of members) {
+    const isMinority =
+      (agreedDate === day1 && m.wave_vote === 'day2') ||
+      (agreedDate === day2 && m.wave_vote === 'day1');
+    const losingDate = agreedDate === day1 ? day2 : day1;
+    const losingLabel = formatWaveDayLabel(losingDate);
+
+    if (isTodayMorningReady) {
+      await appendWaveRemindedToken(m.id, `day0900:${agreedDate}`);
+    }
+
+    if (isMinority) {
+      await notifyParticipant({
+        participantId: m.id,
+        title: `📅 День вашей волны: ${agreedLabel} (по большинству)`,
+        body:
+          `Большинство участников вашей волны выбрало день: ${agreedLabel}.\n\n` +
+          `Как это работает для вас без лишних проблем:\n` +
+          `1. ${isTodayMorningReady ? 'Сегодня' : `Утром ${agreedLabel}`} (до 14:00) не нужно идти в ПВЗ — просто откройте приложение WB/Ozon и отправьте код выдачи для вашего получателя с телефона, чтобы коды открылись всем.\n` +
+          `2. Ваш собственный подарок спокойно подождёт в ПВЗ до ${losingLabel}. Утром ${losingLabel}, спокойно дома (не у ПВЗ на морозе!), нажмите «Нужен свежий код» — ваш Санта пришлёт свежий код, и заберёте!`,
+        buttons: isTodayMorningReady
+          ? [
+              [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
+              [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+            ]
+          : MAIN_MENU_BUTTONS,
+      });
+    } else if (isTodayMorningReady) {
+      await notifyParticipant({
+        participantId: m.id,
+        title: `📅 День вашей волны — СЕГОДНЯ (${agreedLabel})!`,
+        body:
+          `Все выбрали день выдачи: ${agreedLabel}!\n\n` +
+          `Пожалуйста, проверьте, что на этом ПВЗ нет ваших личных заказов, и до 14:00 отправьте код выдачи для вашего получателя.\n` +
+          `Как только все участники волны сдадут коды — подарки откроются всем одновременно!`,
+        buttons: [
+          [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
+          [{ text: '⏳ Заберу свои покупки позже', action: 'santa_personal_later' }],
+        ],
+      });
+    } else {
+      await notifyParticipant({
+        participantId: m.id,
+        title: `📅 Общий день выдачи зафиксирован: ${agreedLabel}`,
+        body:
+          `Голосование завершено — ваша волна выбрала ${agreedLabel}!\n\n` +
+          `Сейчас ничего отправлять не нужно (коды в WB/Ozon обновляются каждый день). Утром ${agreedLabel} (в 09:00) мы пришлём напоминание, соберём коды у всей волны до 14:00 и откроем их одновременно.`,
+        buttons: MAIN_MENU_BUTTONS,
+      });
+    }
+  }
+
+  return agreedDate;
+}
+
+export async function evaluateWaveReadiness(waveGroupId: string): Promise<void> {
+  const members = (await getParticipantsByWaveGroupId(waveGroupId)).filter(
+    (m) => !m.is_excluded && !m.is_reserve_santa,
+  );
+  if (members.length < 2) {
+    if (members.length === 1) {
+      await clearWaveGroupForSolo([members[0].id]);
+    }
+    return;
+  }
+
+  const alreadyStarted = members.some((m) => Boolean(m.wave_vote_started_at) || Boolean(m.wave_agreed_date));
+  if (alreadyStarted) {
+    const agreedDate = members.find((m) => m.wave_agreed_date)?.wave_agreed_date;
+    const agreedLabel = members.find((m) => m.pickup_day_label)?.pickup_day_label;
+    if (agreedDate && agreedLabel) {
+      const missingSync = members.filter((m) => m.gift_status === 'arrived_pvz');
+      if (missingSync.length > 0) {
+        await resolveWaveAgreedDay({
+          memberIds: missingSync.map((m) => m.id),
+          agreedDate,
+          dayLabel: agreedLabel,
+        });
+      }
+    }
+    return;
+  }
+
+  const allArrived = members.every((m) => isGiftArrivedOrBeyond(m.gift_status));
+  if (!allArrived) {
+    return;
+  }
+
+  for (const m of members) {
+    const blocker = await getOutgoingMutualBlocker(m);
+    if (blocker.blocked) return;
+  }
+
+  const { day1Date, day2Date } = getWaveVoteDayPair();
+  const voteStartedAt = new Date().toISOString();
+
+  await setWaveVoteWindow({
+    memberIds: members.map((m) => m.id),
+    day1Date,
+    day2Date,
+    voteStartedAt,
+  });
+
+  const day1Label = formatWaveDayLabel(day1Date);
+  const day2Label = formatWaveDayLabel(day2Date);
+
+  for (const m of members) {
+    const myDistrict = normalizeDistrictId(m.district, Number(m.building));
+    const mpLabel = formatMarketplaceLabel(m.order_marketplace);
+    const shortPvz = m.order_pvz_address ? getShortPvzLabel(m.order_pvz_address, myDistrict) : 'ПВЗ';
+
+    await notifyParticipant({
+      participantId: m.id,
+      title: '📦 Все подарки вашей волны прибыли в ПВЗ!',
+      body:
+        `Ваш подарок в ${mpLabel} (${shortPvz}), и посылки остальных соседей в вашей волне выдачи тоже уже на месте.\n\n` +
+        `Выберите удобный день из двух вариантов ниже (победит вариант большинства, при равенстве — первый день).\n` +
+        `Когда все сдадут коды утром выбранного дня, подарки откроются одновременно!\n` +
+        `(Если выбранный день вам не подойдёт — просто сдайте код с телефона, а свой подарок заберёте на следующий день, запросив свежий код дома с утра.)`,
+      buttons: [
+        [{ text: `📅 День 1: ${day1Label}`, action: 'wave_vote:day1' }],
+        [{ text: `📅 День 2: ${day2Label}`, action: 'wave_vote:day2' }],
+        [{ text: '✅ Могу в любой из 2 дней', action: 'wave_vote:any' }],
+      ],
+    });
+  }
+}
+
+export async function processWaveVote(params: {
+  participantId: string;
+  vote: WaveVoteChoice;
+}): Promise<{ ok: boolean; error?: string; resolvedDate?: string }> {
+  const rec = await getParticipantRowById(params.participantId);
+  if (!rec) return { ok: false, error: 'Участник не найден.' };
+  if (rec.is_excluded) {
+    return { ok: false, error: 'Вы исключены организатором из игры. Получение подарка аннулировано.' };
+  }
+  if (!rec.wave_group_id) {
+    return { ok: false, error: 'Для вашей заявки используется стандартный выбор дня.' };
+  }
+
+  const blocker = await getOutgoingMutualBlocker(rec);
+  if (blocker.blocked) {
+    return {
+      ok: false,
+      error: `Сначала закажите подарок для соседа ${blocker.recipientNick || ''} до ${ORDER_DEADLINE_LABEL} и нажмите «Я заказал подарок».`,
+    };
+  }
+
+  if (rec.wave_agreed_date) {
+    return {
+      ok: false,
+      error: `Общий день вашей волны уже зафиксирован: ${rec.pickup_day_label || rec.wave_agreed_date}.`,
+    };
+  }
+
+  if (!rec.wave_day1_date || !rec.wave_day2_date) {
+    return {
+      ok: false,
+      error: 'Голосование волны откроется автоматически, как только в ПВЗ приедет последний подарок вашей волны.',
+    };
+  }
+
+  await setParticipantWaveVote(rec.id, params.vote);
+  const resolvedDate = await resolveWaveVoteIfComplete(rec.wave_group_id);
+  return { ok: true, resolvedDate: resolvedDate ?? undefined };
+}
+
+export async function processDeliveryCheckReply(params: {
+  santaId: string;
+  reply: 'transit' | 'delay';
+}): Promise<{ ok: boolean; error?: string }> {
+  const santa = await getParticipantRowById(params.santaId);
+  if (!santa) return { ok: false, error: 'Участник не найден.' };
+  const rec = await getRecipientForSanta(santa);
+  if (params.reply === 'delay') {
+    await notifyAdminTelegram(
+      `⚠️ Задержка / отмена доставки!\n• Санта: ${santa.nick}\n• Получатель: ${rec?.nick || '—'}\n• Площадка: ${formatMarketplaceLabel(rec?.order_marketplace)}`,
+    );
+  }
+  return { ok: true };
+}
+
+export async function processRecipientFakeCode(
+  recipientId: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const rec = await getParticipantRowById(recipientId);
+  if (!rec) return { ok: false, error: 'Участник не найден.' };
+  if (rec.is_excluded) {
+    return { ok: false, error: 'Вы исключены организатором из игры.' };
+  }
+  const santa = await getActiveSantaForRecipient(rec);
+  const note = `Сигнал: код не работает / фейк (от Санты ${santa?.nick || '?'})`;
+  await reportIssueById(rec.id, note);
+
+  await notifyAdminTelegram(
+    `🚨 СРОЧНО: Получатель ${rec.nick} сообщил, что код выдачи не работает / фейк!\n` +
+      `• Санта: ${santa?.nick || '—'}\n` +
+      `• Площадка: ${formatMarketplaceLabel(rec.order_marketplace)} · ${rec.order_pvz_address || 'ПВЗ'}\n` +
+      `• Введённый код: ${rec.pickup_code_text || (rec.pickup_qr_image ? 'только QR-скриншот' : 'нет')}\n` +
+      `• Откройте карточку участника в админке и свяжитесь в TG/MAX.`,
+  );
+
+  return { ok: true };
+}
+
 export async function getOutgoingMutualBlocker(participant: ParticipantRow): Promise<{
   blocked: boolean;
   recipientNick?: string;
@@ -775,15 +1327,93 @@ export async function getOutgoingMutualBlocker(participant: ParticipantRow): Pro
     return { blocked: false };
   }
   const target = await getParticipantRowById(participant.assigned_recipient_id);
-  if (
-    target &&
-    !target.covered_by_reserve_id &&
-    (target.gift_status === 'pending' ||
-      (target.gift_status === 'issue' && !target.order_marketplace))
-  ) {
-    return { blocked: true, recipientNick: target.nick };
+  if (!target || target.covered_by_reserve_id || target.is_excluded) {
+    return { blocked: false };
   }
-  return { blocked: false };
+  const notOrdered =
+    target.gift_status === 'pending' ||
+    (target.gift_status === 'issue' && !target.order_marketplace);
+  return {
+    blocked: notOrdered,
+    recipientNick: target.nick,
+  };
+}
+
+const nudgeCooldownMap = new Map<string, number>();
+const NUDGE_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+
+export async function processSantaNudgeRecipientDay(
+  santaId: string,
+): Promise<{ ok: boolean; error?: string; unlinked?: boolean }> {
+  const santa = await getParticipantRowById(santaId);
+  if (!santa) return { ok: false, error: 'Участник не найден.' };
+  if (santa.is_excluded) {
+    return { ok: false, error: 'Вы исключены из игры организатором. Напишите @mondarink.' };
+  }
+  const rec = await getRecipientForSanta(santa);
+  if (!rec) return { ok: false, error: 'Получатель пока не назначен.' };
+  if (rec.gift_status !== 'arrived_pvz') {
+    return {
+      ok: false,
+      error:
+        rec.gift_status === 'pickup_day_chosen' || rec.gift_status === 'code_sent'
+          ? 'День получения уже выбран!'
+          : 'Напомнить о выборе дня можно после того, как вы отметите прибытие подарка в ПВЗ.',
+    };
+  }
+
+  const lastNudge = nudgeCooldownMap.get(santa.id) ?? 0;
+  const remainingMs = NUDGE_COOLDOWN_MS - (Date.now() - lastNudge);
+  if (remainingMs > 0) {
+    const mins = Math.max(1, Math.ceil(remainingMs / 60_000));
+    const hours = Math.floor(mins / 60);
+    return {
+      ok: false,
+      error: `Напоминание уже отправлялось недавно. Повторить можно через ${hours > 0 ? `${hours} ч.` : `${mins} мин.`}`,
+    };
+  }
+
+  nudgeCooldownMap.set(santa.id, Date.now());
+  const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
+  const mpLabel = formatMarketplaceLabel(rec.order_marketplace);
+  const pvz = rec.order_pvz_address ? getShortPvzLabel(rec.order_pvz_address, recDistrict) : 'ПВЗ';
+
+  if (rec.wave_group_id && rec.wave_day1_date && rec.wave_day2_date) {
+    const delivery = await notifyParticipant({
+      participantId: rec.id,
+      title: '🔔 Напоминание: проголосуйте за день выдачи!',
+      body: `Все подарки вашей волны уже в ПВЗ (${mpLabel} · ${pvz}). Выберите удобный день из 2 вариантов ниже:`,
+      buttons: [
+        [{ text: `📅 День 1: ${formatWaveDayLabel(rec.wave_day1_date)}`, action: 'wave_vote:day1' }],
+        [{ text: `📅 День 2: ${formatWaveDayLabel(rec.wave_day2_date)}`, action: 'wave_vote:day2' }],
+        [{ text: '✅ Могу в любой из 2 дней', action: 'wave_vote:any' }],
+      ],
+    });
+    return { ok: true, unlinked: !delivery.deliveredTelegram && !delivery.deliveredMax };
+  }
+
+  const dayOptions = getPickupDayOptions();
+  const delivery = await notifyParticipant({
+    participantId: rec.id,
+    title: '🔔 Подарок ждёт вас в ПВЗ — выберите день!',
+    body:
+      `Ваш Тайный Санта напоминает, что подарок уже лежит в ПВЗ (${mpLabel} · ${pvz}).\n\n` +
+      `Нажмите кнопку дня ниже, когда планируете зайти за ним:`,
+    buttons: dayOptions.map((opt) => [
+      {
+        text: `📅 ${opt.label}`,
+        action: `rec_day:${opt.offsetDays}`,
+      },
+    ]),
+  });
+
+  if (!delivery.deliveredTelegram && !delivery.deliveredMax) {
+    return {
+      ok: true,
+      unlinked: true,
+    };
+  }
+  return { ok: true };
 }
 
 export async function processSantaOrdered(params: {
@@ -825,7 +1455,7 @@ export async function processSantaOrdered(params: {
     title: 'Ваш Тайный Санта уже заказал подарок!',
     body:
       `Подарок оформлен на ${mpLabel} и скоро поедет в ПВЗ.\n` +
-      `Как только он прибудет в пункт выдачи, мы напишем вам и спросим, в какой день вам удобно его забрать.`,
+      `Когда посылки в вашей волне выдачи доедут в ПВЗ, мы предложим выбрать удобный день получения.`,
     buttons: MAIN_MENU_BUTTONS,
   });
 
@@ -860,10 +1490,41 @@ export async function processSantaArrivedPvz(params: {
   const mpLabel = formatMarketplaceLabel(freshRec.order_marketplace);
   const pvz = freshRec.order_pvz_address || 'пункт выдачи по адресу из заказа';
   const shortPvz = getShortPvzLabel(pvz, recDistrict);
-  const dayOptions = getPickupDayOptions();
-
   const blocker = await getOutgoingMutualBlocker(freshRec);
 
+  if (freshRec.wave_group_id) {
+    await evaluateWaveReadiness(freshRec.wave_group_id);
+    const afterEval = (await getParticipantRowById(freshRec.id)) ?? freshRec;
+    if (afterEval.wave_vote_started_at) {
+      // evaluateWaveReadiness already notified all wave members with 2-day vote buttons
+      return { ok: true };
+    }
+
+    const waveSummary = await buildWaveSummaryForParticipant(afterEval);
+    if (waveSummary) {
+      await notifyParticipant({
+        participantId: freshRec.id,
+        title: '📦 Ваш подарок приехал в ПВЗ!',
+        body:
+          (blocker.blocked
+            ? `Подарок уже ждёт вас в ${mpLabel} (${shortPvz}).\n\n` +
+              `━━━━━━━━━━━━━━\n` +
+              `🔒 ВЫДАЧА ВРЕМЕННО ЗАКРЫТА\n` +
+              `Вы ещё не заказали подарок соседу ${blocker.recipientNick || ''}.\n` +
+              `Оформите заказ до ${ORDER_DEADLINE_LABEL} и нажмите «Я заказал», иначе выбор дня в вашей волне не откроется.\n` +
+              `━━━━━━━━━━━━━━`
+            : `Пункт выдачи: ${mpLabel} · ${shortPvz}\n\n` +
+              `В вашей волне выдачи прибыли ${waveSummary.arrivedCount} из ${waveSummary.totalMembers} подарков.\n` +
+              `Ждём прибытия последней посылки — сразу после этого откроем голосование на 2 дня и одновременную выдачу кодов!`),
+        buttons: blocker.blocked
+          ? [[{ text: '🛒 Отметить заказ соседу', action: 'santa_target' }]]
+          : MAIN_MENU_BUTTONS,
+      });
+      return { ok: true };
+    }
+  }
+
+  const dayOptions = getPickupDayOptions();
   await notifyParticipant({
     participantId: rec.id,
     title: '📦 Ваш подарок приехал в ПВЗ!',
@@ -901,6 +1562,12 @@ export async function processRecipientChooseDay(params: {
       error:
         'Вы исключены организатором из игры, так как подарок не был заказан вовремя. Получение подарка аннулировано.',
     };
+  }
+
+  if (rec.wave_group_id && rec.wave_day1_date && rec.wave_day2_date) {
+    const mappedVote: WaveVoteChoice = params.offsetDays === 0 ? 'day1' : 'day2';
+    const res = await processWaveVote({ participantId: rec.id, vote: mappedVote });
+    return { ok: res.ok, error: res.error, dayLabel: res.resolvedDate ? formatWaveDayLabel(res.resolvedDate) : undefined };
   }
 
   const blocker = await getOutgoingMutualBlocker(rec);
@@ -956,7 +1623,13 @@ export async function processSantaSendCode(params: {
   santaId: string;
   codeText?: string | null;
   qrImage?: string | null;
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  mode?: 'escrow_pending' | 'wave_unlocked' | 'direct_sent';
+  submittedCount?: number;
+  totalCount?: number;
+}> {
   const santa = await getParticipantRowById(params.santaId);
   if (!santa) return { ok: false, error: 'Участник не найден.' };
   if (santa.is_excluded) {
@@ -978,16 +1651,16 @@ export async function processSantaSendCode(params: {
           : rec.gift_status === 'ordered'
             ? 'Сначала нажмите «Подарок приехал в ПВЗ», когда заказ доедет.'
             : rec.gift_status === 'arrived_pvz'
-              ? 'Ждём, пока получатель выберет день похода в ПВЗ — код понадобится именно в этот день.'
+              ? 'Ждём, пока все подарки волны приедут и будет выбран общий день выдачи.'
               : 'Подарок уже получен.',
     };
   }
 
   const todayIso = getKrasnoyarskTodayIso();
-  if (rec.pickup_target_date && rec.pickup_target_date > todayIso) {
+  if (!rec.fresh_code_requested_at && rec.pickup_target_date && rec.pickup_target_date > todayIso) {
     return {
       ok: false,
-      error: `Получатель планирует забрать подарок в день: ${rec.pickup_day_label || rec.pickup_target_date}. Код WB/Ozon обновляется каждый день, поэтому отправить его можно будет в этот день (мы пришлём вам напоминание утром).`,
+      error: `Выдача запланирована на ${rec.pickup_day_label || rec.pickup_target_date}. Код WB/Ozon обновляется каждый день, поэтому отправить его нужно будет в этот день (напоминание придёт утром в 09:00).`,
     };
   }
 
@@ -996,8 +1669,106 @@ export async function processSantaSendCode(params: {
   if (!cleanCode && !cleanQr) {
     return { ok: false, error: 'Укажите цифры кода выдачи или прикрепите скриншот QR-кода.' };
   }
+  if (!cleanQr && cleanCode && (cleanCode.match(/\d/g) ?? []).length < 4) {
+    return {
+      ok: false,
+      error: 'Введите корректный цифровой код выдачи (минимум 4 цифры из приложения WB/Ozon) или прикрепите скриншот QR-кода.',
+    };
+  }
 
-  await saveGiftPickupCode({
+  const nowIso = new Date().toISOString();
+  const waveMembers = rec.wave_group_id
+    ? (await getParticipantsByWaveGroupId(rec.wave_group_id)).filter(
+        (m) => !m.is_excluded && !m.is_reserve_santa,
+      )
+    : [];
+
+  // Escrow flow if recipient is in an active wave that has not yet unlocked simultaneously
+  if (rec.wave_group_id && waveMembers.length >= 2 && !rec.wave_unlocked_at) {
+    await savePendingEscrowCode({
+      recipientId: rec.id,
+      codeText: cleanCode,
+      qrImage: cleanQr,
+      submittedAt: nowIso,
+    });
+
+    const refreshedMembers = (await getParticipantsByWaveGroupId(rec.wave_group_id)).filter(
+      (m) => !m.is_excluded && !m.is_reserve_santa,
+    );
+    const totalCount = refreshedMembers.length;
+    const submittedCount = refreshedMembers.filter(
+      (m) =>
+        Boolean(m.wave_code_submitted_at) ||
+        m.gift_status === 'code_sent' ||
+        m.gift_status === 'picked_up',
+    ).length;
+
+    if (submittedCount < totalCount) {
+      // Progress notice to other wave members without revealing any escrow code
+      for (const m of refreshedMembers) {
+        if (m.id === santa.id) continue;
+        const mTarget = refreshedMembers.find((t) => t.id === m.assigned_recipient_id);
+        const mHasSubmitted = Boolean(mTarget?.wave_code_submitted_at);
+        if (!mHasSubmitted) {
+          await notifyParticipant({
+            participantId: m.id,
+            title: `🔐 В вашей волне уже сдано кодов: ${submittedCount} из ${totalCount}`,
+            body:
+              `Один из участников уже загрузил код выдачи в сейф!\n` +
+              `Отправьте код для вашего получателя кнопкой ниже — и как только сдадут все ${totalCount} человек, подарки откроются одновременно!`,
+            buttons: [
+              [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
+              [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+            ],
+          });
+        }
+      }
+      return { ok: true, mode: 'escrow_pending', submittedCount, totalCount };
+    }
+
+    // All members submitted -> UNLOCK SIMULTANEOUSLY!
+    await unlockWaveMembers({
+      memberIds: refreshedMembers.map((m) => m.id),
+      unlockedAt: nowIso,
+    });
+
+    const unlockedMembers = (await getParticipantsByWaveGroupId(rec.wave_group_id)).filter(
+      (m) => !m.is_excluded && !m.is_reserve_santa,
+    );
+    for (const member of unlockedMembers) {
+      if (member.gift_status === 'picked_up') continue;
+      const recDistrict = normalizeDistrictId(member.district, Number(member.building));
+      const mpLabel = formatMarketplaceLabel(member.order_marketplace);
+      const pvz = member.order_pvz_address || 'ПВЗ по заказу';
+      const minorityNote =
+        member.wave_vote &&
+        ((member.wave_agreed_date === member.wave_day1_date && member.wave_vote === 'day2') ||
+          (member.wave_agreed_date === member.wave_day2_date && member.wave_vote === 'day1'))
+          ? '\n\n(Если вы голосуете за завтра и пойдёте завтра — завтра утром спокойно дома нажмите «Нужен свежий код», дожидаться на ПВЗ не нужно.)'
+          : '';
+
+      await notifyParticipant({
+        participantId: member.id,
+        title: '🎉 Все участники волны сдали коды — забирайте подарки!',
+        body:
+          `• ПВЗ: ${mpLabel} · ${getShortPvzLabel(pvz, recDistrict)}\n` +
+          (member.pickup_code_text ? `• Код выдачи: ${member.pickup_code_text}\n` : '') +
+          `\nПокажите код или QR-код сотруднику ПВЗ и нажмите «✅ Я забрал подарок!» после получения.` +
+          minorityNote,
+        qrImageDataUrl: member.pickup_qr_image,
+        buttons: [
+          [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+          [{ text: '🔁 Нужен свежий код (на другой день)', action: 'rec_bad_code' }],
+          [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
+        ],
+      });
+    }
+
+    return { ok: true, mode: 'wave_unlocked', submittedCount, totalCount };
+  }
+
+  // Direct / fresh code send (post-unlock or non-wave participant)
+  await clearFreshCodeRequestedAndSave({
     recipientId: rec.id,
     codeText: cleanCode,
     qrImage: cleanQr,
@@ -1009,7 +1780,7 @@ export async function processSantaSendCode(params: {
 
   await notifyParticipant({
     participantId: rec.id,
-    title: '🔑 Код выдачи вашего подарка!',
+    title: '🔑 Свежий код выдачи вашего подарка!',
     body:
       `• ПВЗ: ${mpLabel} · ${getShortPvzLabel(pvz, recDistrict)}\n` +
       (cleanCode ? `• Код выдачи: ${cleanCode}\n` : '') +
@@ -1018,11 +1789,12 @@ export async function processSantaSendCode(params: {
     qrImageDataUrl: cleanQr,
     buttons: [
       [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
-      [{ text: '🔁 Код не подошёл / нужен новый', action: 'rec_bad_code' }],
+      [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
+      [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
     ],
   });
 
-  return { ok: true };
+  return { ok: true, mode: 'direct_sent' };
 }
 
 export async function processConfirmPickedUp(params: {
@@ -1088,7 +1860,8 @@ export async function processRecipientBadCode(recipientId: string): Promise<{ ok
     };
   }
 
-  await markCodeInvalidByRecipient(rec.id);
+  const nowIso = new Date().toISOString();
+  await markFreshCodeRequested(rec.id, nowIso);
   const santa = await getActiveSantaForRecipient(rec);
   const mpLabel = formatMarketplaceLabel(rec.order_marketplace);
   const pvz = rec.order_pvz_address || 'ПВЗ';
@@ -1096,9 +1869,9 @@ export async function processRecipientBadCode(recipientId: string): Promise<{ ok
   if (santa) {
     await notifyParticipant({
       participantId: santa.id,
-      title: `⚠️ Получатель ${rec.nick} просит свежий код`,
+      title: `🔄 Сосед ${rec.nick} сегодня идёт в ПВЗ — нужен свежий код`,
       body:
-        `Код в ${mpLabel} (${pvz}) не подошёл или обновился на новый день.\n` +
+        `Получатель ${rec.nick} запросил свежий код из дома перед походом в ПВЗ (${mpLabel}, ${pvz}).\n` +
         `Откройте приложение ${mpLabel} и пришлите актуальный код выдачи (или скриншот QR) кнопкой ниже:`,
       buttons: [
         [{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }],
@@ -1110,7 +1883,329 @@ export async function processRecipientBadCode(recipientId: string): Promise<{ ok
   return { ok: true };
 }
 
-// Background morning alarm for Santas when recipient's chosen pickup day arrives
+export async function runWaveSchedulerTick(options?: {
+  simulatePhase?:
+    | 'tick_vote6h'
+    | 'tick_vote12h'
+    | 'tick_0900'
+    | 'tick_1200'
+    | 'tick_1330'
+    | 'tick_1405'
+    | 'tick_1930'
+    | 'tick_4d'
+    | 'tick_fresh2h';
+  onlyTest?: boolean;
+  targetWaveId?: string;
+}): Promise<{ actionsTriggered: number; summary: string[] }> {
+  const allRows = await getAllParticipantRows();
+  const activeRows = allRows.filter((r) => {
+    if (r.is_excluded || r.is_reserve_santa) return false;
+    if (options?.onlyTest !== undefined && Boolean(r.is_test) !== options.onlyTest) return false;
+    if (options?.targetWaveId && r.wave_group_id !== options.targetWaveId) return false;
+    return true;
+  });
+
+  const byId = new Map(allRows.map((r) => [r.id, r]));
+  const todayIso = getKrasnoyarskTodayIso();
+  const { hour, minute } = getKrasnoyarskHourMinute();
+  const nowMs = Date.now();
+  const sim = options?.simulatePhase;
+  let actionsTriggered = 0;
+  const summary: string[] = [];
+
+  // Group active wave members by wave_group_id
+  const waveGroups = new Map<string, ParticipantRow[]>();
+  for (const r of activeRows) {
+    if (!r.wave_group_id) continue;
+    const list = waveGroups.get(r.wave_group_id) ?? [];
+    list.push(r);
+    waveGroups.set(r.wave_group_id, list);
+  }
+
+  // 1. Vote timeouts (6h nudge & 12h auto-any)
+  for (const [waveId, members] of waveGroups.entries()) {
+    if (members.length < 2) continue;
+    const voteStartedAt = members.find((m) => m.wave_vote_started_at)?.wave_vote_started_at;
+    const agreed = members.find((m) => m.wave_agreed_date)?.wave_agreed_date;
+    const day1 = members.find((m) => m.wave_day1_date)?.wave_day1_date;
+    const day2 = members.find((m) => m.wave_day2_date)?.wave_day2_date;
+    if (!voteStartedAt || agreed || !day1 || !day2) continue;
+
+    const elapsedMs = nowMs - Date.parse(voteStartedAt);
+    const should12h = sim === 'tick_vote12h' || (!sim && Number.isFinite(elapsedMs) && elapsedMs >= 12 * 3600_000);
+    const should6h =
+      sim === 'tick_vote6h' || (!sim && Number.isFinite(elapsedMs) && elapsedMs >= 6 * 3600_000 && !should12h);
+
+    if (should12h) {
+      let autoSetCount = 0;
+      for (const m of members) {
+        if (!m.wave_vote) {
+          await setParticipantWaveVote(m.id, 'any');
+          await appendWaveRemindedToken(m.id, 'vote12h');
+          autoSetCount += 1;
+          actionsTriggered += 1;
+        }
+      }
+      if (autoSetCount > 0) {
+        await resolveWaveVoteIfComplete(waveId);
+        summary.push(`Волна ${waveId}: авто-голос «любой день» для ${autoSetCount} молчунов`);
+      }
+    } else if (should6h) {
+      for (const m of members) {
+        const mask = parseRemindedMask(m.wave_reminded_mask);
+        if (!m.wave_vote && !mask.has('vote6h')) {
+          await appendWaveRemindedToken(m.id, 'vote6h');
+          await notifyParticipant({
+            participantId: m.id,
+            title: '⏰ Напоминание: выберите день получения подарка',
+            body: `Все подарки вашей волны в ПВЗ. Нажмите один из вариантов ниже (через 6 ч. выбор автоматически засчитается как «Любой день»):`,
+            buttons: [
+              [{ text: `📅 День 1: ${formatWaveDayLabel(day1)}`, action: 'wave_vote:day1' }],
+              [{ text: `📅 День 2: ${formatWaveDayLabel(day2)}`, action: 'wave_vote:day2' }],
+              [{ text: '✅ Могу в любой из 2 дней', action: 'wave_vote:any' }],
+            ],
+          });
+          actionsTriggered += 1;
+          summary.push(`Напомнили проголосовать ${m.nick} (6ч)`);
+        }
+      }
+    }
+  }
+
+  // 2. Wave Pickup Day schedule (09:00, 12:00, 13:30, 14:05 cutoff)
+  const freshWaveRows = options?.simulatePhase ? await getAllParticipantRows() : allRows;
+  const freshActive = freshWaveRows.filter((r) => {
+    if (r.is_excluded || r.is_reserve_santa) return false;
+    if (options?.onlyTest !== undefined && Boolean(r.is_test) !== options.onlyTest) return false;
+    if (options?.targetWaveId && r.wave_group_id !== options.targetWaveId) return false;
+    return true;
+  });
+  const freshWaves = new Map<string, ParticipantRow[]>();
+  for (const r of freshActive) {
+    if (!r.wave_group_id) continue;
+    const list = freshWaves.get(r.wave_group_id) ?? [];
+    list.push(r);
+    freshWaves.set(r.wave_group_id, list);
+  }
+
+  for (const [waveId, members] of freshWaves.entries()) {
+    if (members.length < 2) continue;
+    const agreedDate = members.find((m) => m.wave_agreed_date)?.wave_agreed_date;
+    if (!agreedDate) continue;
+    const isUnlocked = members.every(
+      (m) => Boolean(m.wave_unlocked_at) || m.gift_status === 'code_sent' || m.gift_status === 'picked_up',
+    );
+    if (isUnlocked) continue;
+
+    const dayDue = sim
+      ? ['tick_0900', 'tick_1200', 'tick_1330', 'tick_1405'].includes(sim)
+      : agreedDate <= todayIso;
+    if (!dayDue) continue;
+
+    const do1405 = sim === 'tick_1405' || (!sim && (hour > 14 || (hour === 14 && minute >= 5)));
+    const do1330 = sim === 'tick_1330' || (!sim && !do1405 && (hour > 13 || (hour === 13 && minute >= 30)));
+    const do1200 = sim === 'tick_1200' || (!sim && !do1405 && !do1330 && hour >= 12);
+    const do0900 = sim === 'tick_0900' || (!sim && !do1405 && !do1330 && !do1200 && hour >= 9);
+
+    if (do1405) {
+      const alreadyCutoff = members.every((m) => parseRemindedMask(m.wave_reminded_mask).has(`cutoff1405:${todayIso}`));
+      if (!alreadyCutoff) {
+        const laggardSantas: string[] = [];
+        const honestSantas: ParticipantRow[] = [];
+        const lazySantas: ParticipantRow[] = [];
+
+        for (const m of members) {
+          await appendWaveRemindedToken(m.id, `cutoff1405:${todayIso}`);
+          const target = m.assigned_recipient_id ? byId.get(m.assigned_recipient_id) : undefined;
+          const targetSubmitted = Boolean(target?.wave_code_submitted_at);
+          if (targetSubmitted) {
+            honestSantas.push(m);
+          } else {
+            lazySantas.push(m);
+            laggardSantas.push(m.nick);
+          }
+        }
+
+        const tomorrowIso = addDaysToIso(todayIso, 1);
+        const tomorrowLabel = formatWaveDayLabel(tomorrowIso);
+        await resetWaveEscrowForTomorrow({
+          memberIds: members.map((m) => m.id),
+          newTargetDate: tomorrowIso,
+          newDayLabel: tomorrowLabel,
+        });
+
+        for (const h of honestSantas) {
+          await notifyParticipant({
+            participantId: h.id,
+            title: '🔒 Отсечка 14:05 — поход перенесён на завтра',
+            body:
+              `Не все участники волны успели сдать код до 14:00, поэтому ваш утренний код НЕ был показан получателю и обнулён.\n\n` +
+              `Выдача волны автоматически перенесена на завтра (${tomorrowLabel}). Ничего страшного — завтра утром отправите свежий код!`,
+            buttons: MAIN_MENU_BUTTONS,
+          });
+          actionsTriggered += 1;
+        }
+        for (const l of lazySantas) {
+          await notifyParticipant({
+            participantId: l.id,
+            title: '⚠️ Вы пропустили отсечку 14:00!',
+            body:
+              `Из-за того, что ваш код выдачи не был отправлен до 14:00, выдача всей волны перенесена на завтра (${tomorrowLabel}).\n\n` +
+              `Пожалуйста, обязательно отправьте код завтра утром до 14:00, иначе организатор исключит вас из игры!`,
+            buttons: [
+              [{ text: '🔑 Отправить код (завтра утром)', action: 'santa_target' }],
+            ],
+          });
+          actionsTriggered += 1;
+        }
+        await notifyAdminTelegram(
+          `⏰ Отсечка 14:05 по волне ${waveId}:\n• Код не сдали: ${laggardSantas.join(', ') || '—'}\n• Введённые коды честных сброшены без утечки, волна перенесена на ${tomorrowLabel}.`,
+        );
+        summary.push(`Отсечка 14:05 по ${waveId}: перенос на ${tomorrowLabel}, не сдали: ${laggardSantas.join(', ')}`);
+      }
+      continue;
+    }
+
+    for (const m of members) {
+      const target = m.assigned_recipient_id ? byId.get(m.assigned_recipient_id) : undefined;
+      if (!target || target.wave_code_submitted_at) continue;
+      const mask = parseRemindedMask(m.wave_reminded_mask);
+      const mpLabel = formatMarketplaceLabel(target.order_marketplace);
+      const pvz = target.order_pvz_address || 'ПВЗ';
+
+      if (do1330 && !mask.has(`cutoff1330:${todayIso}`)) {
+        await appendWaveRemindedToken(m.id, `cutoff1330:${todayIso}`);
+        await notifyParticipant({
+          participantId: m.id,
+          title: '⏳ Осталось 30 минут (до 14:00) — вся волна ждёт только вас!',
+          body:
+            `Пожалуйста, откройте ${mpLabel} и отправьте код выдачи для ${target.nick} (ПВЗ: ${pvz}).\n` +
+            `Если до 14:05 не сдать код, отсечка автоматически сбросит сейф и перенесёт выдачу всей волны на завтра.`,
+          buttons: [
+            [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
+          ],
+        });
+        actionsTriggered += 1;
+        summary.push(`Пинок 13:30 для ${m.nick}`);
+      } else if (do1200 && !mask.has(`cutoff1200:${todayIso}`)) {
+        await appendWaveRemindedToken(m.id, `cutoff1200:${todayIso}`);
+        await notifyParticipant({
+          participantId: m.id,
+          title: '🔔 Ждём ваш код выдачи к 14:00',
+          body:
+            `Другие участники волны уже сдают коды в сейф. Откройте ${mpLabel} и отправьте код для ${target.nick} (${pvz}), чтобы открыть подарки всей волне!`,
+          buttons: [
+            [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
+          ],
+        });
+        actionsTriggered += 1;
+        summary.push(`Напоминание 12:00 для ${m.nick}`);
+      } else if (do0900 && !mask.has(`day0900:${todayIso}`)) {
+        await appendWaveRemindedToken(m.id, `day0900:${todayIso}`);
+        await notifyParticipant({
+          participantId: m.id,
+          title: `☀️ Доброе утро! Сегодня день выдачи вашей волны (${m.pickup_day_label || todayIso})`,
+          body:
+            `⚠️ Важно: на ПВЗ ${mpLabel} (${pvz}) не должно быть ваших личных заказов!\n\n` +
+            `Откройте ${mpLabel} и отправьте код выдачи для вашего получателя до 14:00.\n` +
+            `Когда все в волне сдадут коды, ваш собственный код откроется одновременно со всеми!`,
+          buttons: [
+            [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
+            [{ text: '⏳ Заберу своё позже', action: 'santa_personal_later' }],
+          ],
+        });
+        actionsTriggered += 1;
+        summary.push(`Утро 09:00 для ${m.nick}`);
+      }
+    }
+  }
+
+  // 3. Evening 19:30 unpicked reminder (Ситуация 3 — просить свежий код утром ДОМА, не у ПВЗ!)
+  const do1930 = sim === 'tick_1930' || (!sim && (hour > 19 || (hour === 19 && minute >= 30)));
+  if (do1930) {
+    for (const r of freshActive) {
+      if (r.gift_status !== 'code_sent') continue;
+      const mask = parseRemindedMask(r.wave_reminded_mask);
+      const token = `evening1930:${todayIso}`;
+      if (mask.has(token)) continue;
+      await appendWaveRemindedToken(r.id, token);
+      await notifyParticipant({
+        participantId: r.id,
+        title: '⏰ До закрытия ПВЗ осталось ~1,5 часа (до 21:00)',
+        body:
+          `Подарок ждёт вас в ПВЗ. Если сегодня уже не успеваете — ничего страшного!\n\n` +
+          `❄️ Не ходите завтра к ПВЗ на мороз без кода: **завтра утром спокойно дома** откройте бот, нажмите «Нужен свежий код», дождитесь нового кода от вашего Санты — и спокойно идите забирать!`,
+        buttons: [
+          [{ text: '✅ Я уже забрал подарок!', action: 'rec_picked_up' }],
+          [{ text: '🔁 Запросить свежий код', action: 'rec_bad_code' }],
+        ],
+      });
+      actionsTriggered += 1;
+      summary.push(`Вечернее 19:30 для ${r.nick}`);
+    }
+  }
+
+  // 4. Delivery 4-day check (ordered > 4d & hour >= 18)
+  const do4d = sim === 'tick_4d' || (!sim && hour >= 18);
+  if (do4d) {
+    for (const r of freshActive) {
+      if (r.gift_status !== 'ordered') continue;
+      const orderedMs = r.ordered_at ? Date.parse(r.ordered_at) : NaN;
+      const past4Days = sim === 'tick_4d' || (Number.isFinite(orderedMs) && nowMs - orderedMs >= 4 * 24 * 3600_000);
+      if (!past4Days) continue;
+      const santa = await getActiveSantaForRecipient(r);
+      if (!santa) continue;
+      const santaMask = parseRemindedMask(santa.wave_reminded_mask);
+      if (santaMask.has('delivery4d')) continue;
+      await appendWaveRemindedToken(santa.id, 'delivery4d');
+      await notifyParticipant({
+        participantId: santa.id,
+        title: `📦 Как едет подарок для ${r.nick}?`,
+        body: `Прошло уже 4 дня с оформления заказа. Выберите статус доставки, чтобы волна знала обстановку:`,
+        buttons: [
+          [{ text: '🚚 Ещё едет, всё ок', action: 'santa_dcheck:transit' }],
+          [{ text: '📦 Уже приехал в ПВЗ!', action: 'santa_arrived' }],
+          [{ text: '⚠️ Задержка / отмена заказа', action: 'santa_dcheck:delay' }],
+        ],
+      });
+      actionsTriggered += 1;
+      summary.push(`Проверка доставки 4д для Санты ${santa.nick}`);
+    }
+  }
+
+  // 5. 2-hour fresh code SLA escalation
+  const doFresh2h = sim === 'tick_fresh2h' || !sim;
+  if (doFresh2h) {
+    for (const r of freshActive) {
+      if (!r.fresh_code_requested_at || r.gift_status === 'picked_up' || r.gift_status === 'code_sent') continue;
+      const reqMs = Date.parse(r.fresh_code_requested_at);
+      const past2h = sim === 'tick_fresh2h' || (Number.isFinite(reqMs) && nowMs - reqMs >= 2 * 3600_000);
+      if (!past2h) continue;
+      const token = `fresh2h:${r.fresh_code_requested_at}`;
+      const mask = parseRemindedMask(r.wave_reminded_mask);
+      if (mask.has(token)) continue;
+      await appendWaveRemindedToken(r.id, token);
+      const santa = await getActiveSantaForRecipient(r);
+      if (santa) {
+        await notifyParticipant({
+          participantId: santa.id,
+          title: `⏰ ${r.nick} уже 2 часа ждёт свежий код!`,
+          body: `Сосед запросил свежий код из дома перед выходом в ПВЗ. Пожалуйста, отправьте код как можно скорее кнопкой ниже:`,
+          buttons: [[{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }]],
+        });
+      }
+      await notifyAdminTelegram(
+        `⏰ Санта ${santa?.nick || '—'} уже >2 часов не отправляет свежий код для ${r.nick} (запрос из дома).`,
+      );
+      actionsTriggered += 1;
+      summary.push(`Эскалация свежего кода (2ч) для ${r.nick}`);
+    }
+  }
+
+  return { actionsTriggered, summary };
+}
+
+// Background scheduler for wave voting timeouts, 09:00/12:00/13:30/14:05 cutoff, 19:30 evening, 4d delivery & 2h SLA
 let reminderLoopStarted = false;
 export function startPickupDayReminderLoop(): void {
   if (reminderLoopStarted) return;
@@ -1118,13 +2213,17 @@ export function startPickupDayReminderLoop(): void {
 
   const checkDue = async () => {
     try {
+      await runWaveSchedulerTick({ onlyTest: false });
+
+      // Legacy fallback for non-wave / Reserve Santa recipients
       const hour = getKrasnoyarskHour();
-      if (hour < 9) return; // Wait until 09:00 Krasnoyarsk time
+      if (hour < 9) return;
 
       const todayIso = getKrasnoyarskTodayIso();
       const dueRecipients = await getDuePickupReminders(todayIso);
 
       for (const rec of dueRecipients) {
+        if (rec.wave_group_id) continue;
         const santa = await getActiveSantaForRecipient(rec);
         await setSantaRemindedDay(rec.id, todayIso);
         if (!santa) continue;
@@ -1211,9 +2310,9 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         `   • Wildberries: ${wbSummary}\n` +
         `   • Ozon: ${ozonSummary}\n\n` +
         `━━━━━━━━━━━━━━\n` +
-        `⚠️ ВАЖНО ПРО ПВЗ И ПОДТВЕРЖДЕНИЕ\n` +
+        `⚠️ ВАЖНО ПРО ПВЗ И СРОКИ\n` +
         `• Выбирайте ПВЗ, где нет ваших личных заказов — иначе сотрудник выдаст всё сразу по одному коду, и получатель может забрать ваши покупки.\n` +
-        `• После оформления обязательно нажмите кнопку ниже! Без отметки получение вашего подарка закрыто, а ${AUTO_EXCLUDE_DEADLINE_LABEL} система удалит вас из игры и перенесёт ваш подарок другому соседу.\n` +
+        `• После оформления обязательно нажмите кнопку ниже! Без отметки «Я заказал» получение вашего собственного подарка закрыто, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков.\n` +
         `━━━━━━━━━━━━━━`,
       buttons: [
         [
@@ -1243,20 +2342,37 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
       text:
         baseCard +
         `📍 Статус: Подарок в ПВЗ (${mpLabel}, ${pvz}).\n\n` +
-        `Мы уже спросили у получателя, когда он пойдёт в ПВЗ. Напишем, как только он выберет день!`,
-      buttons: MAIN_MENU_BUTTONS,
+        `Мы уже спросили у получателя, когда он пойдёт в ПВЗ. Напишем, как только он выберет день! Если сосед долго не отвечает, можно напомнить ему кнопкой ниже:`,
+      buttons: [
+        [{ text: '🔔 Напомнить выбрать день', action: 'santa_nudge_day' }],
+        ...MAIN_MENU_BUTTONS,
+      ],
     };
   }
 
   if (rec.gift_status === 'pickup_day_chosen') {
     const todayIso = getKrasnoyarskTodayIso();
-    const isDayReached = !rec.pickup_target_date || rec.pickup_target_date <= todayIso;
+    const isDayReached =
+      Boolean(rec.fresh_code_requested_at) ||
+      !rec.pickup_target_date ||
+      rec.pickup_target_date <= todayIso;
     if (!isDayReached) {
       return {
         text:
           baseCard +
-          `📅 Получатель выбрал день: ${rec.pickup_day_label || rec.pickup_target_date} (${mpLabel}, ${pvz}).\n\n` +
-          `Сейчас ничего делать не нужно — утром нужного дня мы пришлём напоминание и откроем отправку кода.`,
+          `📅 День выдачи волны: ${rec.pickup_day_label || rec.pickup_target_date} (${mpLabel}, ${pvz}).\n\n` +
+          `Сейчас ничего делать не нужно — утром нужного дня (в 09:00) мы пришлём напоминание и откроем отправку кода.`,
+        buttons: MAIN_MENU_BUTTONS,
+      };
+    }
+
+    if (rec.wave_code_submitted_at && !rec.wave_unlocked_at && !rec.fresh_code_requested_at) {
+      const waveSummary = await buildWaveSummaryForParticipant(me);
+      return {
+        text:
+          baseCard +
+          `🔐 Вы уже сдали код выдачи в сейф волны (${waveSummary ? `${waveSummary.submittedCount}/${waveSummary.totalMembers}` : '1'})!\n\n` +
+          `Как только последний участник волны сдаст свой код, подарки откроются всем одновременно.`,
         buttons: MAIN_MENU_BUTTONS,
       };
     }
@@ -1264,7 +2380,7 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
     return {
       text:
         baseCard +
-        `🔑 День получения наступил (${rec.pickup_day_label || 'сегодня'} · ${mpLabel}, ${pvz})!\n\n` +
+        `🔑 Пора отправить код выдачи (${rec.pickup_day_label || 'сегодня'} · ${mpLabel}, ${pvz})!\n\n` +
         `Откройте приложение ${mpLabel} и отправьте свежий код выдачи (цифры или скриншот QR-кода):`,
       buttons: [
         [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
@@ -1309,7 +2425,7 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
   const settings = await getSettings();
   const myDistrict = normalizeDistrictId(me.district, Number(me.building));
   const districtPairedAt = settings.districts?.[myDistrict]?.pairedAt ?? settings.pairedAt;
-  if (!districtPairedAt) {
+  if (!districtPairedAt && !me.is_test && !me.assigned_recipient_id) {
     return {
       text:
         `🎲 Жеребьёвка (${getDistrictMeta(myDistrict).shortName}) пройдёт 11 декабря — после неё здесь появится статус вашего подарка.\n\n` +
@@ -1335,7 +2451,7 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
         `━━━━━━━━━━━━━━\n` +
         `🔒 ПОЛУЧЕНИЕ ПОКА ЗАКРЫТО\n` +
         `Вы ещё не отметили заказ для соседа ${blocker.recipientNick || ''}.\n\n` +
-        `Оформите подарок до ${ORDER_DEADLINE_LABEL} и нажмите «Заказал на WB / Ozon» в разделе «🎁 Кому я дарю» — сразу после этого выдача откроется.\n` +
+        `Оформите подарок до ${ORDER_DEADLINE_LABEL} и нажмите «Заказал на WB / Ozon» в разделе «🎁 Кому я дарю» — сразу откроется выбор дня и получение вашего подарка.\n` +
         `━━━━━━━━━━━━━━`,
       buttons: [[{ text: '🛒 Отметить заказ соседу', action: 'santa_target' }]],
     };
@@ -1343,6 +2459,7 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
 
   const mpLabel = formatMarketplaceLabel(me.order_marketplace);
   const pvz = me.order_pvz_address ? getShortPvzLabel(me.order_pvz_address, myDistrict) : 'ПВЗ';
+  const wave = await buildWaveSummaryForParticipant(me);
 
   if (me.gift_status === 'pending') {
     return {
@@ -1362,9 +2479,40 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
   }
 
   if (me.gift_status === 'arrived_pvz') {
+    if (wave) {
+      if (!wave.day1Date || !wave.day2Date) {
+        return {
+          text:
+            `📦 Ваш подарок приехал в ПВЗ (${mpLabel} · ${pvz})!\n\n` +
+            `В вашей волне выдачи прибыли ${wave.arrivedCount} из ${wave.totalMembers} подарков.\n` +
+            `Как только приедет последний, сразу откроем выбор общего дня и выдадим коды всем одновременно!`,
+          buttons: MAIN_MENU_BUTTONS,
+        };
+      }
+      if (!wave.myVote) {
+        return {
+          text:
+            `📦 Все подарки вашей волны в ПВЗ (${mpLabel} · ${pvz})!\n\n` +
+            `Выберите один из 2 дней (победит большинство):`,
+          buttons: [
+            [{ text: `📅 День 1: ${formatWaveDayLabel(wave.day1Date)}`, action: 'wave_vote:day1' }],
+            [{ text: `📅 День 2: ${formatWaveDayLabel(wave.day2Date)}`, action: 'wave_vote:day2' }],
+            [{ text: '✅ Могу в любой из 2 дней', action: 'wave_vote:any' }],
+          ],
+        };
+      }
+      return {
+        text:
+          `✅ Ваш голос учтён! Ждём голоса остальных участников волны (${wave.votedCount}/${wave.totalMembers}).`,
+        buttons: MAIN_MENU_BUTTONS,
+      };
+    }
+
     const dayOptions = getPickupDayOptions();
     return {
-      text: `📦 Подарок приехал в ПВЗ (${mpLabel} · ${pvz})!\n\nВыберите удобный день получения:`,
+      text:
+        `📦 Подарок приехал в ПВЗ (${mpLabel} · ${pvz})!\n\n` +
+        `Выберите удобный день получения — утром этого дня ваш Санта пришлёт свежий код выдачи:`,
       buttons: dayOptions.map((opt) => [
         {
           text: `📅 ${opt.label}`,
@@ -1375,24 +2523,56 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
   }
 
   if (me.gift_status === 'pickup_day_chosen') {
+    if (me.fresh_code_requested_at) {
+      return {
+        text:
+          `🔄 Запрос на свежий код уже отправлен вашему Санте (${mpLabel} · ${pvz})!\n\n` +
+          `Дождитесь сообщения с кодом дома перед выходом в ПВЗ.`,
+        buttons: MAIN_MENU_BUTTONS,
+      };
+    }
+    if (wave && !wave.unlocked) {
+      return {
+        text:
+          `📅 Общий день волны: ${me.pickup_day_label || 'скоро'} (${mpLabel} · ${pvz}).\n` +
+          `🔐 Кодов в сейфе волны: ${wave.submittedCount} из ${wave.totalMembers}.\n\n` +
+          (wave.recipientCodeSubmitted
+            ? 'Код для вас уже в сейфе! Подарки откроются всем одновременно, как только сдадут все.'
+            : 'Утром выбранного дня до 14:00 собираем коды со всех участников волны и открываем их одновременно!'),
+        buttons: [
+          ...(!wave.myCodeSubmitted
+            ? [[{ text: '🔑 Отправить код получателю', action: 'santa_send_code' }]]
+            : []),
+          ...MAIN_MENU_BUTTONS,
+        ],
+      };
+    }
     return {
       text:
         `📅 Выбранный день: ${me.pickup_day_label || 'скоро'} (${mpLabel} · ${pvz}).\n\n` +
-        `Утром этого дня ваш Санта пришлёт сюда и на сайт свежий код выдачи!`,
+        `Утром этого дня ваш Санта пришлёт свежий код выдачи!`,
       buttons: MAIN_MENU_BUTTONS,
     };
   }
 
   if (me.gift_status === 'code_sent') {
+    if (wave && !wave.unlocked) {
+      return {
+        text:
+          `🔐 Идёт сбор кодов волны (${wave.submittedCount}/${wave.totalMembers}). Подарок откроется сразу после сдачи всех кодов!`,
+        buttons: MAIN_MENU_BUTTONS,
+      };
+    }
     return {
       text:
         `🔑 Пора за подарком!\n` +
         `• ПВЗ: ${mpLabel} · ${pvz}\n` +
         (me.pickup_code_text ? `• Код выдачи: ${me.pickup_code_text}\n` : '') +
-        `\nПосле получения нажмите «✅ Я забрал подарок!»:`,
+        `\nПосле получения нажмите «✅ Я забрал подарок!» (если забираете в другой день — утром дома нажмите «Нужен свежий код»):`,
       buttons: [
         [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
-        [{ text: '🔁 Код не подошёл / нужен новый', action: 'rec_bad_code' }],
+        [{ text: '🔁 Нужен свежий код (на другой день)', action: 'rec_bad_code' }],
+        [{ text: '⚠️ Код не подошёл / фейк', action: 'rec_fake_code' }],
       ],
       qrImage: me.pickup_qr_image,
     };
@@ -1414,19 +2594,19 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
 async function handleBotAction(
   channel: 'telegram' | 'max',
   chatId: string,
-  action: string,
+  rawAction: string,
 ): Promise<void> {
   const send = (text: string, buttons?: ButtonRows) =>
     channel === 'telegram'
       ? sendTelegramText(chatId, text, toTgKeyboard(buttons ?? MAIN_MENU_BUTTONS))
       : sendMaxText(chatId, text, buttons ?? MAIN_MENU_BUTTONS);
 
-  const me =
+  const candidates =
     channel === 'telegram'
-      ? await getParticipantRowByTelegramChatId(chatId)
-      : await getParticipantRowByMaxChatId(chatId);
+      ? await getParticipantsByTelegramChatId(chatId)
+      : await getParticipantsByMaxChatId(chatId);
 
-  if (!me) {
+  if (candidates.length === 0) {
     await send(
       `Ваш ${channel === 'telegram' ? 'Telegram' : 'MAX'} пока не привязан к заявке.\n\n` +
         `Откройте сайт santa.cuddle.su, заполните анкету (или войдите по имени и PIN) и нажмите кнопку подключения бота.`,
@@ -1434,8 +2614,44 @@ async function handleBotAction(
     return;
   }
 
-  if (me.is_excluded) {
+  let targetId: string | null = null;
+  let action = rawAction;
+  if (rawAction.includes('|')) {
+    const idx = rawAction.indexOf('|');
+    targetId = rawAction.slice(0, idx).trim();
+    action = rawAction.slice(idx + 1).trim();
+  }
+
+  if (!targetId && candidates.length > 1) {
+    const pickerAction = action === 'santa_my_gift' || action === 'santa_code' ? 'santa_my_gift' : 'santa_target';
+    const pickerButtons = candidates.map((c) => [
+      {
+        text: `${c.is_test ? '🧪 ' : '👤 '}${c.nick}`,
+        action: `${c.id}|${pickerAction}`,
+      },
+    ]);
     await send(
+      `👥 К вашему чату подключено ${candidates.length} анкет. Выберите, от чьего лица выполнить действие:`,
+      pickerButtons,
+    );
+    return;
+  }
+
+  const me = targetId
+    ? candidates.find((c) => c.id === targetId)
+    : candidates[0];
+
+  if (!me) {
+    await send('Эта кнопка относится к другой или удалённой анкете.', MAIN_MENU_BUTTONS);
+    return;
+  }
+
+  const isMultiAccount = candidates.length > 1 || Boolean(me.is_test);
+  const sendForMe = (text: string, buttons?: ButtonRows) =>
+    send(text, isMultiAccount ? prefixButtonsForParticipant(me.id, buttons ?? MAIN_MENU_BUTTONS) : buttons);
+
+  if (me.is_excluded) {
+    await sendForMe(
       '⛔ Ваше участие в игре аннулировано, так как подарок соседу не был заказан вовремя.\n\nПо вопросам напишите @mondarink.',
       MAIN_MENU_BUTTONS,
     );
@@ -1444,12 +2660,13 @@ async function handleBotAction(
 
   if (action === 'santa_target') {
     const view = await renderSantaTargetView(me);
-    await send(view.text, view.buttons);
+    await sendForMe(view.text, view.buttons);
     return;
   }
 
   if (action === 'santa_my_gift' || action === 'santa_code') {
     const view = await renderMyGiftView(me);
+    const outButtons = isMultiAccount ? prefixButtonsForParticipant(me.id, view.buttons) : view.buttons;
     if (view.qrImage) {
       const ok =
         channel === 'telegram'
@@ -1457,23 +2674,74 @@ async function handleBotAction(
               chatId,
               view.qrImage,
               view.text,
-              toTgKeyboard(view.buttons),
+              toTgKeyboard(outButtons),
             )
-          : await sendMaxPhotoDataUrl(chatId, view.qrImage, view.text, view.buttons);
+          : await sendMaxPhotoDataUrl(chatId, view.qrImage, view.text, outButtons);
       if (ok) return;
     }
-    await send(view.text, view.buttons);
+    await send(view.text, outButtons);
+    return;
+  }
+
+  if (action.startsWith('wave_vote:')) {
+    const choice = action.split(':')[1];
+    if (choice !== 'day1' && choice !== 'day2' && choice !== 'any') {
+      await sendForMe('Некорректный выбор дня.');
+      return;
+    }
+    const res = await processWaveVote({ participantId: me.id, vote: choice });
+    if (!res.ok) {
+      await sendForMe(res.error || 'Не удалось сохранить голос.');
+      return;
+    }
+    if (res.resolvedDate) {
+      // resolveWaveVoteIfComplete already sent detailed decision notifications to all members
+      return;
+    }
+    const wave = await buildWaveSummaryForParticipant(me);
+    await sendForMe(
+      `✅ Голос записан! Сейчас проголосовали ${wave?.votedCount ?? 1} из ${wave?.totalMembers ?? 3} участников волны — как только ответят остальные, сразу зафиксируем день.`,
+    );
+    return;
+  }
+
+  if (action === 'santa_personal_later') {
+    await sendForMe(
+      '✅ Отлично! Напомним: как будете готовы сдать код выдачи (до 14:00) — нажмите кнопку ниже.',
+      [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
+    );
+    return;
+  }
+
+  if (action === 'santa_dcheck:transit' || action === 'santa_dcheck:delay') {
+    const reply = action === 'santa_dcheck:delay' ? 'delay' : 'transit';
+    await processDeliveryCheckReply({ santaId: me.id, reply });
+    await sendForMe(
+      reply === 'delay'
+        ? '⚠️ Поняли, сообщили организатору про задержку доставки. Он свяжется с вами или скорректирует волну.'
+        : '📦 Отлично, спасибо! Когда посылка приедет на ПВЗ — нажмите «Подарок приехал в ПВЗ» в меню.',
+      MAIN_MENU_BUTTONS,
+    );
+    return;
+  }
+
+  if (action === 'rec_fake_code') {
+    await processRecipientFakeCode(me.id);
+    await sendForMe(
+      '🚨 Сигнал отправлен организатору @mondarink! Он проверит код и поможет решить проблему.',
+      MAIN_MENU_BUTTONS,
+    );
     return;
   }
 
   if (action === 'santa_mp:wb' || action === 'santa_mp:ozon') {
     const rec = await getRecipientForSanta(me);
     if (!rec) {
-      await send('🎲 Жеребьёвка пройдёт 11 декабря — сначала дождитесь распределения пар.');
+      await sendForMe('🎲 Жеребьёвка пройдёт 11 декабря — сначала дождитесь распределения пар.');
       return;
     }
     if (rec.gift_status !== 'pending' && rec.gift_status !== 'ordered' && rec.gift_status !== 'issue') {
-      await send('Заказ уже отмечен как приехавший в ПВЗ или выданный! Нажмите «🎁 Кому я дарю».');
+      await sendForMe('Заказ уже отмечен как приехавший в ПВЗ или выданный! Нажмите «🎁 Кому я дарю».');
       return;
     }
     const mp: MarketplaceType = action === 'santa_mp:ozon' ? 'ozon' : 'wb';
@@ -1481,7 +2749,7 @@ async function handleBotAction(
     const mpLabel = formatMarketplaceLabel(mp);
     const pvzRows = buildPvzKeyboard(mp, recDistrict);
 
-    await send(
+    await sendForMe(
       `📍 Выберите дом с ПВЗ ${mpLabel} (${getDistrictMeta(recDistrict).shortName}), куда заказали подарок:\n\n` +
         `━━━━━━━━━━━━━━\n` +
         `⚠️ На выбранном ПВЗ не должно быть ваших личных заказов — иначе сотрудник отдаст все посылки по одному коду сразу.\n` +
@@ -1494,11 +2762,11 @@ async function handleBotAction(
   if (action.startsWith('santa_pvz:')) {
     const rec = await getRecipientForSanta(me);
     if (!rec) {
-      await send('🎲 Жеребьёвка пройдёт 11 декабря — сначала дождитесь распределения пар.');
+      await sendForMe('🎲 Жеребьёвка пройдёт 11 декабря — сначала дождитесь распределения пар.');
       return;
     }
     if (rec.gift_status !== 'pending' && rec.gift_status !== 'ordered' && rec.gift_status !== 'issue') {
-      await send('Этот этап уже пройден. Нажмите «🎁 Кому я дарю», чтобы увидеть текущий шаг.');
+      await sendForMe('Этот этап уже пройден. Нажмите «🎁 Кому я дарю», чтобы увидеть текущий шаг.');
       return;
     }
     const [, mpRaw, idxRaw] = action.split(':');
@@ -1507,15 +2775,15 @@ async function handleBotAction(
     const allowedPvzs = getAllowedPvzAddresses(mp, recDistrict);
     const pvz = allowedPvzs[Number(idxRaw)];
     if (!pvz) {
-      await send('Некорректный адрес ПВЗ. Нажмите «🎁 Кому я дарю» и выберите ПВЗ заново.', MAIN_MENU_BUTTONS);
+      await sendForMe('Некорректный адрес ПВЗ. Нажмите «🎁 Кому я дарю» и выберите ПВЗ заново.', MAIN_MENU_BUTTONS);
       return;
     }
     const res = await processSantaOrdered({ santaId: me.id, marketplace: mp, pvzAddress: pvz });
     if (!res.ok) {
-      await send(res.error || 'Не удалось сохранить заказ.');
+      await sendForMe(res.error || 'Не удалось сохранить заказ.');
       return;
     }
-    await send(
+    await sendForMe(
       `✅ Отлично! Заказ отмечен:\n` +
         `• ПВЗ: ${formatMarketplaceLabel(mp)} · ${getShortPvzLabel(pvz, recDistrict)}\n\n` +
         `Мы сообщили получателю, что подарок в пути. Когда заказ прибудет в ПВЗ, нажмите кнопку ниже:`,
@@ -1530,11 +2798,11 @@ async function handleBotAction(
   if (action === 'santa_arrived') {
     const rec = await getRecipientForSanta(me);
     if (!rec) {
-      await send('Получатель пока не назначен.');
+      await sendForMe('Получатель пока не назначен.');
       return;
     }
     if (rec.gift_status === 'pending' || rec.gift_status === 'issue') {
-      await send('Сначала отметьте, где и в какой ПВЗ вы заказали подарок (WB или Ozon).', [
+      await sendForMe('Сначала отметьте, где и в какой ПВЗ вы заказали подарок (WB или Ozon).', [
         [
           { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
           { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
@@ -1543,36 +2811,36 @@ async function handleBotAction(
       return;
     }
     if (rec.gift_status === 'arrived_pvz') {
-      await send('Мы уже сообщили вашему получателю, что подарок в ПВЗ — ждём, пока он выберет день.');
+      await sendForMe('Мы уже отметили, что подарок в ПВЗ — ждём остальные подарки волны или голосование.');
       return;
     }
     if (rec.gift_status === 'pickup_day_chosen' || rec.gift_status === 'code_sent') {
       const view = await renderSantaTargetView(me);
-      await send(view.text, view.buttons);
+      await sendForMe(view.text, view.buttons);
       return;
     }
     if (rec.gift_status === 'picked_up') {
-      await send('Этот подарок уже получен!');
+      await sendForMe('Этот подарок уже получен!');
       return;
     }
     const res = await processSantaArrivedPvz({ santaId: me.id });
     if (!res.ok) {
-      await send(res.error || 'Не удалось обновить статус.');
+      await sendForMe(res.error || 'Не удалось обновить статус.');
       return;
     }
-    await send(
-      'Супер! Мы написали вашему получателю, что подарок приехал, и попросили выбрать день получения. Как только он выберет — сразу сообщим вам!',
+    await sendForMe(
+      'Супер! Отметили прибытие в ПВЗ. Как только все подарки волны будут в ПВЗ и выберется день, пришлём уведомление!',
     );
     return;
   }
 
   if (action.startsWith('rec_day:')) {
     if (me.gift_status !== 'arrived_pvz' && me.gift_status !== 'pickup_day_chosen') {
-      await send(
+      await sendForMe(
         me.gift_status === 'picked_up'
           ? 'Вы уже отметили получение подарка!'
           : me.gift_status === 'code_sent'
-            ? 'Код выдачи уже отправлен — если он устарел, нажмите «Код не подошёл».'
+            ? 'Код выдачи уже отправлен — если он устарел, нажмите «Нужен свежий код».'
             : 'Выбрать день можно после того, как Санта отметит прибытие подарка в ПВЗ.',
       );
       return;
@@ -1581,47 +2849,47 @@ async function handleBotAction(
     const offset: 0 | 1 | 2 = offsetNum === 1 ? 1 : offsetNum === 2 ? 2 : 0;
     const res = await processRecipientChooseDay({ recipientId: me.id, offsetDays: offset });
     if (!res.ok) {
-      await send(res.error || 'Не удалось выбрать день.');
+      await sendForMe(res.error || 'Не удалось выбрать день.');
       return;
     }
-    await send(
-      `Записали! Вы выбрали: ${res.dayLabel}.\n${
-        offset === 0
-          ? 'Мы уже попросили вашего Санту прислать вам свежий код выдачи — ожидайте сообщение!'
-          : 'Утром выбранного дня мы напомним вашему Санте, и код выдачи придёт прямо сюда и на сайт.'
-      }`,
-    );
+    await sendForMe(`Записали ваш выбор дня${res.dayLabel ? `: ${res.dayLabel}` : ''}!`);
     return;
   }
 
   if (action === 'santa_send_code') {
     const rec = await getRecipientForSanta(me);
     if (!rec) {
-      await send('Получатель пока не назначен.');
+      await sendForMe('Получатель пока не назначен.');
       return;
     }
     if (rec.gift_status !== 'pickup_day_chosen' && rec.gift_status !== 'code_sent') {
-      await send(
+      await sendForMe(
         rec.gift_status === 'pending'
           ? 'Сначала выберите WB/Ozon и ПВЗ после оформления заказа.'
           : rec.gift_status === 'ordered'
             ? 'Сначала нажмите «Подарок приехал в ПВЗ», когда заказ прибудет.'
             : rec.gift_status === 'arrived_pvz'
-              ? 'Подождите, пока получатель выберет день похода в ПВЗ.'
+              ? 'Ждём, пока все подарки волны приедут и будет выбран общий день выдачи.'
               : 'Подарок уже получен.',
       );
       return;
     }
     const todayIso = getKrasnoyarskTodayIso();
-    if (rec.pickup_target_date && rec.pickup_target_date > todayIso) {
-      await send(
-        `Получатель планирует пойти в ПВЗ ${rec.pickup_day_label || rec.pickup_target_date}. Код WB/Ozon действует только один день, поэтому отправить его можно будет утром выбранного дня (мы пришлём напоминание!).`,
+    if (!rec.fresh_code_requested_at && rec.pickup_target_date && rec.pickup_target_date > todayIso) {
+      await sendForMe(
+        `День выдачи вашей волны: ${rec.pickup_day_label || rec.pickup_target_date}. Код WB/Ozon действует один день, поэтому отправить его нужно будет утром выбранного дня (в 09:00 пришлём напоминание!).`,
       );
       return;
     }
+    // Clear awaiting state on sibling accounts sharing this chat so the right account captures the next message
+    for (const c of candidates) {
+      if (c.id !== me.id && c.awaiting_bot_input) {
+        await setAwaitingBotInput(c.id, null);
+      }
+    }
     await setAwaitingBotInput(me.id, 'awaiting_wb_code');
-    await send(
-      'Напишите следующим сообщением цифровой код выдачи из приложения WB/Ozon (или пришлите скриншот QR-кода).\nМы сразу перешлём его получателю!',
+    await sendForMe(
+      `Напишите следующим сообщением цифровой код выдачи из приложения WB/Ozon для ${rec.nick} (или пришлите скриншот QR-кода).`,
       [[{ text: '❌ Отмена', action: 'santa_cancel_input' }]],
     );
     return;
@@ -1629,40 +2897,59 @@ async function handleBotAction(
 
   if (action === 'santa_cancel_input') {
     await setAwaitingBotInput(me.id, null);
-    await send('Хорошо, отменили ввод кода.', MAIN_MENU_BUTTONS);
+    await sendForMe('Хорошо, отменили ввод кода.', MAIN_MENU_BUTTONS);
+    return;
+  }
+
+  if (action === 'santa_nudge_day') {
+    const res = await processSantaNudgeRecipientDay(me.id);
+    if (!res.ok) {
+      await sendForMe(res.error || 'Не удалось отправить напоминание.', MAIN_MENU_BUTTONS);
+    } else if (res.unlinked) {
+      await sendForMe(
+        'Напоминание сохранили в личном кабинете соседа на santa.cuddle.su (у него ещё не привязан бот).',
+        MAIN_MENU_BUTTONS,
+      );
+    } else {
+      await sendForMe('Напомнили соседу выбрать день выдачи!', MAIN_MENU_BUTTONS);
+    }
     return;
   }
 
   if (action === 'rec_picked_up') {
     if (me.gift_status === 'picked_up') {
-      await send('Вы уже отметили, что подарок получен! 🎄');
+      await sendForMe('Вы уже отметили, что подарок получен! 🎄');
       return;
     }
     if (me.gift_status !== 'code_sent' && me.gift_status !== 'pickup_day_chosen' && me.gift_status !== 'arrived_pvz') {
-      await send('Подтвердить получение можно после того, как подарок приедет в ПВЗ и вы получите код выдачи.');
+      await sendForMe('Подтвердить получение можно после того, как подарок приедет в ПВЗ и вы получите код выдачи.');
       return;
     }
-    await processConfirmPickedUp({ actorId: me.id, mode: 'recipient' });
-    await send('Ура! Отметили, что подарок получен. С наступающим Новым годом! 🎄');
+    const res = await processConfirmPickedUp({ actorId: me.id, mode: 'recipient' });
+    if (!res.ok) {
+      await sendForMe(res.error || 'Не удалось подтвердить получение.');
+      return;
+    }
+    await sendForMe('Ура! Отметили, что подарок получен. С наступающим Новым годом! 🎄');
     return;
   }
 
   if (action === 'santa_confirm_picked') {
     const rec = await getRecipientForSanta(me);
     if (!rec) {
-      await send('Получатель не найден.');
+      await sendForMe('Получатель не найден.');
       return;
     }
     if (rec.gift_status === 'picked_up') {
-      await send('Подарок уже отмечен как полученный! 🎄');
+      await sendForMe('Подарок уже отмечен как полученный! 🎄');
       return;
     }
     if (rec.gift_status !== 'code_sent') {
-      await send('Отметить заказ забранным можно после отправки кода выдачи получателю.');
+      await sendForMe('Отметить заказ забранным можно после открытия кода выдачи получателю.');
       return;
     }
     const res = await processConfirmPickedUp({ actorId: me.id, mode: 'santa' });
-    await send(
+    await sendForMe(
       res.ok
         ? 'Спасибо! Отметили подарок как вручённый. С наступающим Новым годом! 🎄'
         : res.error || 'Не удалось подтвердить.',
@@ -1672,15 +2959,21 @@ async function handleBotAction(
 
   if (action === 'rec_bad_code') {
     if (me.gift_status === 'picked_up') {
-      await send('Подарок уже отмечен как полученный!');
+      await sendForMe('Подарок уже отмечен как полученный!');
       return;
     }
-    if (me.gift_status !== 'code_sent') {
-      await send('Код выдачи ещё не отправлялся — сначала дождитесь кода от вашего Санты.');
+    if (me.gift_status !== 'code_sent' && !me.wave_unlocked_at) {
+      await sendForMe('Код выдачи ещё не открывался — сначала дождитесь открытия кодов вашей волны.');
       return;
     }
-    await processRecipientBadCode(me.id);
-    await send('Передали вашему Санте, что код не подошёл / устарел. Ожидайте свежий код сюда!');
+    const res = await processRecipientBadCode(me.id);
+    if (!res.ok) {
+      await sendForMe(res.error || 'Не удалось запросить свежий код.');
+      return;
+    }
+    await sendForMe(
+      '✅ Запрос отправлен вашему Санте! Подождите дома, пока придёт свежий код (и только потом идите в ПВЗ).',
+    );
     return;
   }
 }
@@ -1694,10 +2987,19 @@ async function handlePendingBotCodeInput(
 ): Promise<boolean> {
   if (me.awaiting_bot_input !== 'awaiting_wb_code') return false;
 
-  const send = (text: string, buttons?: ButtonRows) =>
+  const candidates =
     channel === 'telegram'
-      ? sendTelegramText(chatId, text, toTgKeyboard(buttons ?? MAIN_MENU_BUTTONS))
-      : sendMaxText(chatId, text, buttons ?? MAIN_MENU_BUTTONS);
+      ? await getParticipantsByTelegramChatId(chatId)
+      : await getParticipantsByMaxChatId(chatId);
+  const isMulti = candidates.length > 1 || Boolean(me.is_test);
+
+  const send = (text: string, buttons?: ButtonRows) => {
+    const outBtns = buttons ?? MAIN_MENU_BUTTONS;
+    const finalBtns = isMulti ? prefixButtonsForParticipant(me.id, outBtns) : outBtns;
+    return channel === 'telegram'
+      ? sendTelegramText(chatId, text, toTgKeyboard(finalBtns))
+      : sendMaxText(chatId, text, finalBtns);
+  };
 
   await setAwaitingBotInput(me.id, null);
   const res = await processSantaSendCode({
@@ -1708,9 +3010,23 @@ async function handlePendingBotCodeInput(
 
   if (!res.ok) {
     await send(res.error || 'Не удалось отправить код. Попробуйте ещё раз через меню.');
+  } else if (res.mode === 'escrow_pending') {
+    await send(
+      `🔐 Готово! Ваш код сохранён в сейфе волны (${res.submittedCount}/${res.totalCount}).\n` +
+        `Как только остальные участники волны сдадут свои коды, подарки откроются всем одновременно!`,
+      MAIN_MENU_BUTTONS,
+    );
+  } else if (res.mode === 'wave_unlocked') {
+    await send(
+      `🎉 Вы сдали финальный код (${res.submittedCount}/${res.totalCount}) — вся волна открылась одновременно! Можете забирать и свой подарок.`,
+      [
+        [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
+        [{ text: '✅ Заказ уже забрали', action: 'santa_confirm_picked' }],
+      ],
+    );
   } else {
     await send(
-      'Готово! Код выдачи отправлен вашему получателю!\nКогда увидите в WB/Ozon, что заказ забрали (или если сосед забудет отметить), можно нажать кнопку «✅ Заказ уже забрали».',
+      'Готово! Свежий код выдачи отправлен вашему получателю!\nКогда заказ заберут, можно нажать кнопку «✅ Заказ уже забрали».',
       [
         [{ text: '✅ Заказ уже забрали', action: 'santa_confirm_picked' }],
         [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
@@ -1752,6 +3068,7 @@ export function startTelegramPolling(): void {
       console.log(
         `[Telegram Bot] Polling started (@${TELEGRAM_BOT_USERNAME || 'bot'}, iface=${TELEGRAM_INTERFACE || 'default'})`,
       );
+      void syncConnectedTelegramUsernames(false);
     } catch (err) {
       console.error('[Telegram Bot] Init error:', err);
     }
@@ -1780,7 +3097,7 @@ export function startTelegramPolling(): void {
             callback_query?: {
               id: string;
               data?: string;
-              from?: { id: number };
+              from?: { id: number; username?: string };
               message?: { chat: { id: number } };
             };
           }>;
@@ -1797,6 +3114,15 @@ export function startTelegramPolling(): void {
                 : cb.from?.id
                   ? String(cb.from.id)
                   : '';
+              if (chatId && cb.from?.username) {
+                const linkedRow = await getParticipantRowByTelegramChatId(chatId);
+                const cleanUname = cb.from.username.trim().replace(/^@/, '');
+                if (linkedRow && cleanUname && linkedRow.telegram_username !== cleanUname) {
+                  await updateParticipantMessengerProfile(linkedRow.id, {
+                    telegramUsername: cleanUname,
+                  });
+                }
+              }
               if (chatId && cb.data) {
                 await handleBotAction('telegram', chatId, cb.data);
               }
@@ -1807,6 +3133,7 @@ export function startTelegramPolling(): void {
             if (!msg) continue;
 
             const chatId = String(msg.chat.id);
+            const tgFromUsername = msg.from?.username?.trim().replace(/^@/, '') || null;
             const text = (msg.text || msg.caption || '').trim();
             const lower = text.toLowerCase();
 
@@ -1816,12 +3143,12 @@ export function startTelegramPolling(): void {
               chatId === TELEGRAM_ADMIN_CHAT_ID
             ) {
               const all = await getAllParticipants();
-              const main = all.filter((p) => !p.isReserveSanta && !p.isExcluded);
+              const main = all.filter((p) => !p.isTest && !p.isReserveSanta && !p.isExcluded);
               const svetlyCount = main.filter((p) => p.district === 'svetly').length;
               const preobrazCount = main.filter((p) => p.district === 'preobrazhensky').length;
               const ordered = main.filter((p) => p.giftStatus !== 'pending').length;
               const picked = main.filter((p) => p.giftStatus === 'picked_up').length;
-              const excludedCount = all.filter((p) => p.isExcluded).length;
+              const excludedCount = all.filter((p) => !p.isTest && p.isExcluded).length;
               await sendTelegramText(
                 chatId,
                 `📊 Статистика Тайного Санты:\n• Активных: ${main.length} (Светлый: ${svetlyCount}, Преображенский: ${preobrazCount})\n• Исключено: ${excludedCount}\n• Оформлены заказы: ${ordered}\n• Получены: ${picked}`,
@@ -1829,7 +3156,17 @@ export function startTelegramPolling(): void {
               continue;
             }
 
-            const me = await getParticipantRowByTelegramChatId(chatId);
+            const tgCandidates = await getParticipantsByTelegramChatId(chatId);
+            const me = tgCandidates[0];
+            if (me && tgFromUsername && me.telegram_username !== tgFromUsername) {
+              for (const row of tgCandidates) {
+                if (row.telegram_username !== tgFromUsername) {
+                  await updateParticipantMessengerProfile(row.id, {
+                    telegramUsername: tgFromUsername,
+                  });
+                }
+              }
+            }
 
             const isCommand =
               lower.startsWith('/start') ||
@@ -1839,7 +3176,10 @@ export function startTelegramPolling(): void {
               lower === '/code' ||
               lower === '/pin';
 
-            if (!isCommand && me && me.awaiting_bot_input === 'awaiting_wb_code') {
+            const awaitingMe = tgCandidates.find(
+              (c) => c.awaiting_bot_input === 'awaiting_wb_code',
+            );
+            if (!isCommand && awaitingMe) {
               const largestPhoto =
                 msg.photo && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1] : null;
               const docImageId =
@@ -1851,7 +3191,7 @@ export function startTelegramPolling(): void {
                 ? await downloadTelegramFileAsDataUrl(fileIdToFetch)
                 : null;
               if (text || qrImage) {
-                await handlePendingBotCodeInput('telegram', chatId, me, text || null, qrImage);
+                await handlePendingBotCodeInput('telegram', chatId, awaitingMe, text || null, qrImage);
                 continue;
               }
             }
@@ -1877,7 +3217,7 @@ export function startTelegramPolling(): void {
 
             if (text.startsWith('/start ') || text.startsWith('snt_') || text.startsWith('tg_')) {
               const token = text.startsWith('/start ') ? text.slice(7).trim() : text;
-              const row = await linkTelegramByToken(token, chatId);
+              const row = await linkTelegramByToken(token, chatId, tgFromUsername);
 
               if (row) {
                 const dMeta = getDistrictMeta(row.district);
@@ -1892,7 +3232,7 @@ export function startTelegramPolling(): void {
                     `• WB: ${wbList}\n` +
                     `• Ozon: ${ozonList}\n\n` +
                     `━━━━━━━━━━━━━━\n` +
-                    `⚠️ После заказа обязательно нажмите «Я заказал»! Без этой отметки выдача вашего подарка закрыта, а ${AUTO_EXCLUDE_DEADLINE_LABEL} система удалит не заказавших и перенесёт их подарки.\n` +
+                    `⚠️ После заказа обязательно нажмите «Я заказал» (без этого получение вашего подарка закрыто, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков).\n` +
                     `━━━━━━━━━━━━━━`,
                   toTgKeyboard(MAIN_MENU_BUTTONS),
                 );
@@ -1903,17 +3243,32 @@ export function startTelegramPolling(): void {
                 );
               }
             } else if (lower === '/start') {
-              if (me) {
+              if (tgCandidates.length > 1) {
                 await sendTelegramText(
                   chatId,
-                  `С возвращением, ${me.nick}! Уведомления подключены. Выберите действие кнопками ниже:`,
-                  toTgKeyboard(MAIN_MENU_BUTTONS),
+                  `👥 К вашему Telegram подключено ${tgCandidates.length} анкет (включая тестовые). Выберите анкету:`,
+                  toTgKeyboard(
+                    tgCandidates.map((c) => [
+                      { text: `${c.is_test ? '🧪 ' : '👤 '}${c.nick}`, action: `${c.id}|santa_target` },
+                    ]),
+                  ),
                 );
                 continue;
               }
-              const username = msg.from?.username ? `@${msg.from.username}` : null;
+              if (me) {
+                const startBtns = Boolean(me.is_test)
+                  ? prefixButtonsForParticipant(me.id, MAIN_MENU_BUTTONS)
+                  : MAIN_MENU_BUTTONS;
+                await sendTelegramText(
+                  chatId,
+                  `С возвращением, ${me.nick}! Уведомления подключены. Выберите действие кнопками ниже:`,
+                  toTgKeyboard(startBtns),
+                );
+                continue;
+              }
+              const username = tgFromUsername ? `@${tgFromUsername}` : null;
               if (username) {
-                const row = await linkTelegramByNick(username, chatId);
+                const row = await linkTelegramByNick(username, chatId, tgFromUsername);
                 if (row) {
                   await sendTelegramText(
                     chatId,
@@ -1999,15 +3354,36 @@ export function startMaxPolling(): void {
             update_type: string;
             payload?: string | null;
             chat_id?: number;
-            user?: { user_id?: number; id?: number; username?: string };
+            user?: {
+              user_id?: number;
+              id?: number;
+              username?: string;
+              first_name?: string;
+              last_name?: string;
+              name?: string;
+            };
             callback?: {
               callback_id?: string;
               payload?: string;
-              user?: { user_id?: number; id?: number };
+              user?: {
+                user_id?: number;
+                id?: number;
+                username?: string;
+                first_name?: string;
+                last_name?: string;
+                name?: string;
+              };
             };
             message?: {
               recipient?: { chat_id?: number };
-              sender?: { user_id?: number; id?: number; username?: string };
+              sender?: {
+                user_id?: number;
+                id?: number;
+                username?: string;
+                first_name?: string;
+                last_name?: string;
+                name?: string;
+              };
               body?: {
                 text?: string;
                 attachments?: Array<{ type?: string; payload?: { url?: string } }>;
@@ -2031,6 +3407,13 @@ export function startMaxPolling(): void {
                 : upd.callback.user?.user_id || upd.callback.user?.id
                   ? `u:${upd.callback.user.user_id ?? upd.callback.user.id}`
                   : '';
+              const maxName = extractMaxDisplayName(upd.callback.user ?? upd.user);
+              if (rawChatId && maxName) {
+                const existing = await getParticipantRowByMaxChatId(rawChatId);
+                if (existing && existing.max_display_name !== maxName) {
+                  await updateParticipantMessengerProfile(existing.id, { maxDisplayName: maxName });
+                }
+              }
               if (rawChatId && upd.callback.payload) {
                 await handleBotAction('max', rawChatId, upd.callback.payload);
               }
@@ -2045,9 +3428,10 @@ export function startMaxPolling(): void {
                   : '';
               if (!rawChatId) continue;
 
+              const maxName = extractMaxDisplayName(upd.user);
               const payload = upd.payload?.trim() || '';
               if (payload) {
-                const row = await linkMaxByToken(payload, rawChatId);
+                const row = await linkMaxByToken(payload, rawChatId, maxName);
                 if (row) {
                   const dMeta = getDistrictMeta(row.district);
                   const wbList = getDistrictPvzSummary('wb', row.district);
@@ -2061,25 +3445,39 @@ export function startMaxPolling(): void {
                       `• WB: ${wbList}\n` +
                       `• Ozon: ${ozonList}\n\n` +
                       `━━━━━━━━━━━━━━\n` +
-                      `⚠️ После заказа обязательно нажмите «Я заказал»! Без отметки выдача вашего подарка закрыта, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие удаляются с переносом подарка подопечному.\n` +
+                      `⚠️ После заказа обязательно нажмите «Я заказал» (без этого получение вашего подарка закрыто, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие удаляются с переносом подарков).\n` +
                       `━━━━━━━━━━━━━━`,
                   );
                   continue;
                 }
               }
 
-              const existing = await getParticipantRowByMaxChatId(rawChatId);
+              const maxStartedCandidates = await getParticipantsByMaxChatId(rawChatId);
+              const existing = maxStartedCandidates[0];
               if (existing) {
-                await sendMaxText(
-                  rawChatId,
-                  `С возвращением, ${existing.nick}! Уведомления в MAX подключены. Выберите действие кнопками ниже:`,
-                );
+                if (maxName && existing.max_display_name !== maxName) {
+                  await updateParticipantMessengerProfile(existing.id, { maxDisplayName: maxName });
+                }
+                if (maxStartedCandidates.length > 1) {
+                  await sendMaxText(
+                    rawChatId,
+                    `👥 К вашему MAX подключено ${maxStartedCandidates.length} анкет. Выберите анкету:`,
+                    maxStartedCandidates.map((c) => [
+                      { text: `${c.is_test ? '🧪 ' : '👤 '}${c.nick}`, action: `${c.id}|santa_target` },
+                    ]),
+                  );
+                } else {
+                  await sendMaxText(
+                    rawChatId,
+                    `С возвращением, ${existing.nick}! Уведомления в MAX подключены. Выберите действие кнопками ниже:`,
+                  );
+                }
                 continue;
               }
 
               const username = upd.user?.username ? `@${upd.user.username}` : null;
               if (username) {
-                const row = await linkMaxByNick(username, rawChatId);
+                const row = await linkMaxByNick(username, rawChatId, maxName);
                 if (row) {
                   await sendMaxText(
                     rawChatId,
@@ -2103,8 +3501,17 @@ export function startMaxPolling(): void {
                   : '';
               if (!rawChatId) continue;
 
+              const maxName = extractMaxDisplayName(upd.message?.sender ?? upd.user);
               const lower = text.toLowerCase();
-              const me = await getParticipantRowByMaxChatId(rawChatId);
+              const maxCandidates = await getParticipantsByMaxChatId(rawChatId);
+              const me = maxCandidates[0];
+              if (me && maxName) {
+                for (const row of maxCandidates) {
+                  if (row.max_display_name !== maxName) {
+                    await updateParticipantMessengerProfile(row.id, { maxDisplayName: maxName });
+                  }
+                }
+              }
 
               const isCommand =
                 lower === '/target' ||
@@ -2116,7 +3523,10 @@ export function startMaxPolling(): void {
                 text.startsWith('snt_') ||
                 text.startsWith('tg_');
 
-              if (!isCommand && me && me.awaiting_bot_input === 'awaiting_wb_code') {
+              const awaitingMaxMe = maxCandidates.find(
+                (c) => c.awaiting_bot_input === 'awaiting_wb_code',
+              );
+              if (!isCommand && awaitingMaxMe) {
                 const imgUrl = upd.message?.body?.attachments?.find(
                   (att) => att?.type === 'image' && typeof att?.payload?.url === 'string',
                 )?.payload?.url;
@@ -2152,7 +3562,7 @@ export function startMaxPolling(): void {
                 }
 
                 if (text || maxQrImage) {
-                  await handlePendingBotCodeInput('max', rawChatId, me, text || null, maxQrImage);
+                  await handlePendingBotCodeInput('max', rawChatId, awaitingMaxMe, text || null, maxQrImage);
                   continue;
                 }
               }
@@ -2176,7 +3586,15 @@ export function startMaxPolling(): void {
               }
 
               if (lower === '/start') {
-                if (me) {
+                if (maxCandidates.length > 1) {
+                  await sendMaxText(
+                    rawChatId,
+                    `👥 К вашему MAX подключено ${maxCandidates.length} анкет. Выберите анкету:`,
+                    maxCandidates.map((c) => [
+                      { text: `${c.is_test ? '🧪 ' : '👤 '}${c.nick}`, action: `${c.id}|santa_target` },
+                    ]),
+                  );
+                } else if (me) {
                   await sendMaxText(
                     rawChatId,
                     `С возвращением, ${me.nick}! Уведомления в MAX подключены. Выберите действие кнопками ниже:`,
@@ -2193,7 +3611,7 @@ export function startMaxPolling(): void {
 
               const cleanToken = text.startsWith('/start ') ? text.slice(7).trim() : text;
               if (cleanToken.startsWith('snt_') || cleanToken.startsWith('tg_')) {
-                const row = await linkMaxByToken(cleanToken, rawChatId);
+                const row = await linkMaxByToken(cleanToken, rawChatId, maxName);
                 if (row) {
                   await sendMaxText(
                     rawChatId,

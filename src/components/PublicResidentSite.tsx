@@ -7,6 +7,7 @@ import {
   useSpring,
 } from 'motion/react';
 import {
+  AlertTriangle,
   ArrowRight,
   Bell,
   CalendarClock,
@@ -43,12 +44,13 @@ import type {
 import {
   AUTO_EXCLUDE_DEADLINE_LABEL,
   type DistrictId,
+  formatWaveDayLabel,
   getAllowedPvzAddresses,
   getDistrictMeta,
   getDistrictPvzSummary,
   getHouseName,
-  getHousesByDistrict,
   getKrasnoyarskTodayIso,
+  getHousesByDistrict,
   getMaxEntrances,
   getPickupDayOptions,
   ORDER_DEADLINE_LABEL,
@@ -130,21 +132,21 @@ function buildOverviewSteps(district: DistrictId) {
     {
       num: '04',
       when: 'Сразу после заказа',
-      title: 'Нажмите «Я заказал подарок»',
-      short: 'Обязательно подтвердите заказ в боте или на сайте, чтобы остаться в круге.',
+      title: 'Нажмите «Я заказал»',
+      short: 'Обязательно подтвердите заказ до 21 декабря, иначе получение вашего подарка заблокируется.',
       detail:
-        'Сразу после оформления заказа на WB или Ozon нажмите кнопку «Я заказал подарок» и укажите ПВЗ — иначе система будет считать, что подарок не заказан. Пока заказ не отмечен, получение вашего подарка закрыто, а 24 декабря в 20:00 система автоматически удалит всех, кто не заказал, и перенесёт их входящие подарки напрямую тем, кто остался без дарителя — так никто не останется без подарка.',
+        'Сразу после оформления заказа на WB или Ozon нажмите кнопку «Я заказал подарок» — без этого выбор дня и получение своего подарка заблокированы, а 24 декабря в 20:00 система автоматически удалит не заказавших и перенесёт их подарки.',
       ctaLabel: 'Отметить заказ',
       targetMode: 'cabinet' as const,
       icon: CheckCircle2,
     },
     {
       num: '05',
-      when: 'В выбранный день',
-      title: 'Передача кода и получение',
-      short: 'Сосед выбирает день визита, а утром вы присылаете код или скриншот QR.',
+      when: 'Волна выдачи',
+      title: 'Выбор дня и общий сейф кодов',
+      short: 'Когда подарки вашей волны приедут в ПВЗ, вы голосуете за 1 из 2 дней и получаете коды одновременно.',
       detail:
-        'Когда заказ приедет, отметьте «Подарок приехал в ПВЗ». Получатель выберет удобный день визита, а утром этого дня бот напомнит вам прислать свежие цифры кода или скриншот QR — сосед заберёт подарок сам.',
+        'Как только подарки вашей волны прибывают в ПВЗ, открывается голосование на 2 дня (побеждает большинство). Утром общего дня каждый отправляет код выдачи в сейф — и когда все в волне сдали коды (до 14:00), они открываются одновременно! Если не успеете забрать в общий день — просто с утра дома нажмите «Нужен свежий код».',
       ctaLabel: 'Открыть кабинет',
       targetMode: 'cabinet' as const,
       icon: Gift,
@@ -166,19 +168,23 @@ function buildFaqItems(district: DistrictId) {
     },
     {
       q: 'Почему нужно обязательно подключить Telegram или MAX на Шаге 2?',
-      a: 'Весь обмен кодом выдачи WB/Ozon проходит через бота: туда придёт анкета соседа, отметки о заказе и свежий код или скриншот QR в день получения.',
+      a: 'Весь обмен кодом выдачи WB/Ozon проходит через бота: туда придёт анкета соседа, голосование за день похода в ПВЗ и свежий код или скриншот QR в день выдачи.',
+    },
+    {
+      q: 'Как работает голосование за день и «сейф» кодов выдачи?',
+      a: 'Чтобы никто не остался без кода после получения своего подарка, участники выдаются волнами: когда подарки волны приезжают в ПВЗ, открывается голосование на 2 дня (побеждает большинство). В день выдачи до 14:00 все сдают коды в общий сейф, и коды открываются всем участникам волны одновременно.',
+    },
+    {
+      q: 'Что делать, если я не могу пойти в ПВЗ в день большинства?',
+      a: 'Ничего страшного: просто отправьте код своему получателю с телефона в день волны (до 14:00), чтобы волна открылась, а на следующее утро спокойно из дома нажмите в боте или кабинете «Нужен свежий код» — вам сразу передадут актуальный код для ПВЗ.',
     },
     {
       q: 'Зачем выбирать ПВЗ, где нет моих личных заказов?',
       a: `Сотрудники WB и Ozon по одному штрих-коду выдают сразу все заказы, которые лежат на вашем аккаунте в этом пункте. Чтобы сосед случайно не забрал ваши личные покупки вместе с подарком, просто выберите любой другой доступный ПВЗ в нашем районе (${meta.shortName}: для WB — ${wbSummary}; для Ozon — ${ozonSummary}).`,
     },
     {
-      q: 'Что будет, если кто-то не купит подарок или забудет нажать «Я заказал»?',
-      a: `После заказа нужно обязательно нажать «Я заказал подарок» — без этого система считает, что подарок ещё не куплен, и держит выдачу вашего подарка закрытой. Если до ${AUTO_EXCLUDE_DEADLINE_LABEL} участник так и не отметил заказ, система автоматически исключит его из игры и перенесёт его входящий подарок напрямую тому соседу, которому он должен был дарить.`,
-    },
-    {
-      q: 'Нужно ли нести подарок куда-то лично или подписывать пакет?',
-      a: 'Нет! Ничего никуда заносить и подписывать не нужно. Вы заказываете подарок от 800 до 1000 ₽ на WB или Ozon, а в день, когда сосед пойдёт в ПВЗ, присылаете ему код или скриншот QR прямо через бота или этот сайт.',
+      q: 'Что будет, если кто-то не купит подарок или пришлёт неработающий код?',
+      a: `Действует взаимная защита: пока сосед не закажет подарок и не нажмёт «Я заказал подарок», получение его собственного подарка закрыто. Всех не заказавших до ${AUTO_EXCLUDE_DEADLINE_LABEL} система исключает (им рекомендуется отменить зависшие заказы) и переносит уже купленные подарки оставшимся соседям. При фейковом коде нажмите «Код не работает / фейк» — организатор заблокирует нарушителя.`,
     },
   ];
 }
@@ -313,6 +319,7 @@ export function PublicResidentSite({
   const [codeInput, setCodeInput] = useState('');
   const [qrPreview, setQrPreview] = useState<string | null>(null);
   const [showResendForm, setShowResendForm] = useState(false);
+  const [confirmFakeReport, setConfirmFakeReport] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -511,7 +518,7 @@ export function PublicResidentSite({
         setActionMsg({ ok: false, text: data.error || 'Не удалось выполнить действие.' });
         return;
       }
-      setActionMsg({ ok: true, text: successText });
+      setActionMsg({ ok: true, text: typeof data.message === 'string' && data.message ? data.message : successText });
       await performLookup(cabinet.participant.nick, cabinet.participant.pinCode);
     } catch {
       setActionMsg({ ok: false, text: 'Ошибка соединения с сервером.' });
@@ -583,7 +590,8 @@ export function PublicResidentSite({
       (rec.giftStatus === 'pending' || (rec.giftStatus === 'issue' && !rec.orderMarketplace)),
   );
   const isSendCodeDayReached =
-    !rec?.pickupTargetDate || rec.pickupTargetDate <= todayKrasnoyarskIso;
+    cabinet?.isDayReached ??
+    (!rec?.pickupTargetDate || rec.pickupTargetDate <= todayKrasnoyarskIso);
 
   const activeDistrict: DistrictId = cabinet?.participant.district ?? regDistrict;
   const activeDistrictMeta = getDistrictMeta(activeDistrict);
@@ -922,8 +930,8 @@ export function PublicResidentSite({
                     : 'Дарим соседям подарки от '}
                   <strong className="text-white font-bold">800 до 1000 ₽</strong>. Заказываем на{' '}
                   <strong className="text-[#F9A8D4] font-bold">Wildberries</strong> или{' '}
-                  <strong className="text-[#93C5FD] font-bold">Ozon</strong> в ближайший ПВЗ, а код
-                  выдачи передаём через бота в день получения.
+                  <strong className="text-[#93C5FD] font-bold">Ozon</strong> в ближайший ПВЗ,
+                  выбираем удобный день волной, а коды открываются всем одновременно через бота.
                 </p>
 
                 {/* Live Countdown (Clean UI-Kit Card with Dashed Boxes, No Snow Overlays) */}
@@ -1539,8 +1547,9 @@ export function PublicResidentSite({
                                         <span>
                                           Подтверждаю, что до {ORDER_DEADLINE_LABEL} закажу подарок
                                           (800–1000 ₽) на WB/Ozon и нажму «Я заказал» (иначе участие
-                                          аннулируется {AUTO_EXCLUDE_DEADLINE_LABEL}). После Нового
-                                          года анкеты удаляются.
+                                          аннулируется {AUTO_EXCLUDE_DEADLINE_LABEL}), проголосую за
+                                          удобный день и в день выдачи волны (до 14:00) отправлю код
+                                          соседу в сейф. После Нового года анкеты удаляются.
                                         </span>
                                       </label>
                                     </div>
@@ -2094,13 +2103,13 @@ export function PublicResidentSite({
 
                                           <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1 leading-relaxed">
                                             <div className="font-bold">
-                                              Важно: закажите до {ORDER_DEADLINE_LABEL} и нажмите «Я заказал подарок!»
+                                              Важно: закажите до {ORDER_DEADLINE_LABEL} и нажмите кнопку ниже!
                                             </div>
                                             <div>
-                                              • Пока вы не отметите заказ кнопкой ниже, получение вашего собственного подарка на Шаге 5 заблокировано.
-                                            </div>
-                                            <div>
-                                              • Крайний авто-срез — {AUTO_EXCLUDE_DEADLINE_LABEL}: не заказавших система автоматически удаляет из круга, а их входящий подарок переносит тому, кому они должны были дарить.
+                                              Пока вы не отметите заказ, получение вашего собственного
+                                              подарка на Шаге 5 заблокировано. {AUTO_EXCLUDE_DEADLINE_LABEL}{' '}
+                                              не заказавшие удаляются автоматически, а их подарки
+                                              передаются другим соседям.
                                             </div>
                                           </div>
 
@@ -2209,33 +2218,51 @@ export function PublicResidentSite({
                                             type="button"
                                             whileTap={{ scale: 0.985 }}
                                             disabled={actionBusy}
-                                            onClick={() =>
-                                              callGiftApi(
-                                                '/api/public/gift/arrived',
-                                                {},
-                                                'Сообщили получателю! Ждём, когда он выберет день.',
-                                              )
-                                            }
-                                            className="w-full py-3.5 px-4 text-xs sm:text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] disabled:opacity-50 rounded-full transition-colors inline-flex items-center justify-center gap-2"
-                                          >
-                                            <Package className="w-4 h-4" />
-                                            Подарок приехал в ПВЗ
-                                          </motion.button>
-                                        </div>
-                                      ) : rec.giftStatus === 'arrived_pvz' ? (
-                                        <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
-                                          <Clock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
-                                          <div>
-                                            <div className="font-semibold text-[#181412]">
-                                              Форма отправки кода откроется, когда сосед выберет день
-                                            </div>
-                                            <p className="mt-0.5">
-                                              Подарок уже в ПВЗ (
-                                              {formatMarketplace(rec.orderMarketplace)} ·{' '}
-                                              {rec.orderPvzAddress}). Мы уже спросили у соседа,
-                                              когда он пойдёт забирать.
-                                            </p>
+                                              onClick={() =>
+                                                callGiftApi(
+                                                  '/api/public/gift/arrived',
+                                                  {},
+                                                  'Подарок отмечен в ПВЗ! Как только все подарки волны приедут — откроется голосование за день.',
+                                                )
+                                              }
+                                              className="w-full py-3.5 px-4 text-xs sm:text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] disabled:opacity-50 rounded-full transition-colors inline-flex items-center justify-center gap-2"
+                                            >
+                                              <Package className="w-4 h-4" />
+                                              Подарок приехал в ПВЗ
+                                            </motion.button>
                                           </div>
+                                        ) : rec.giftStatus === 'arrived_pvz' ? (
+                                          <div className="space-y-3">
+                                            <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
+                                              <Clock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
+                                              <div>
+                                                <div className="font-semibold text-[#181412]">
+                                                  Форма отправки кода откроется в день выдачи вашей волны
+                                                </div>
+                                                <p className="mt-0.5">
+                                                  Подарок уже в ПВЗ (
+                                                  {formatMarketplace(rec.orderMarketplace)} ·{' '}
+                                                  {rec.orderPvzAddress}). Как только в вашей волне
+                                                  прибудут все подарки и определится общий день — мы
+                                                  пришлём уведомление.
+                                                </p>
+                                              </div>
+                                            </div>
+                                            <button
+                                              type="button"
+                                              disabled={actionBusy}
+                                              onClick={() =>
+                                                callGiftApi(
+                                                  '/api/public/gift/nudge-day',
+                                                  {},
+                                                  'Отправили вашему получателю напоминание проголосовать за день волны!',
+                                                )
+                                              }
+                                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#181412] bg-[#F8F6F1] hover:bg-stone-100 border border-stone-200 rounded-xl disabled:opacity-50"
+                                          >
+                                            <Bell className="w-3.5 h-3.5 text-[#D63348]" />
+                                            Напомнить соседу выбрать день
+                                          </button>
                                         </div>
                                       ) : rec.giftStatus === 'pickup_day_chosen' ? (
                                         !isSendCodeDayReached ? (
@@ -2243,21 +2270,44 @@ export function PublicResidentSite({
                                             <CalendarClock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
                                             <div>
                                               <div className="font-bold text-[#181412]">
-                                                Откроется в выбранный день: {rec.pickupDayLabel}
+                                                Откроется в день вашей волны: {rec.pickupDayLabel}
                                               </div>
                                               <p className="mt-0.5">
-                                                Код WB/Ozon действует один день, поэтому утром
-                                                выбранного дня мы пришлём вам напоминание и откроем
-                                                поле отправки кода.
+                                                Утром выбранного дня до 14:00 все участники волны
+                                                сдают коды в сейф, и они открываются получателям
+                                                одновременно.
                                               </p>
                                             </div>
                                           </div>
                                         ) : (
                                           <div className="space-y-3">
                                             <div className="text-xs font-bold text-[#181412]">
-                                              Выбранный день ({rec.pickupDayLabel}) наступил!
+                                              День вашей волны ({rec.pickupDayLabel}) наступил!
                                               Отправьте код выдачи (цифры и/или скриншот QR):
                                             </div>
+
+                                            {rec.freshCodeRequestedAt && (
+                                              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 font-medium">
+                                                Ваш получатель запросил свежий код из дома —
+                                                пожалуйста, отправьте актуальные цифры или новый
+                                                скриншот QR!
+                                              </div>
+                                            )}
+
+                                            {rec.waveCodeSubmittedAt && cabinet.wave && !cabinet.wave.unlocked && (
+                                              <div className="p-3 rounded-xl bg-[#F2FBF6] border border-[#CBEBD9] text-xs text-[#145339] space-y-1">
+                                                <div className="font-bold">
+                                                  Код уже сохранён в сейф волны (сдано{' '}
+                                                  {cabinet.wave.submittedCount} из{' '}
+                                                  {cabinet.wave.totalMembers})
+                                                </div>
+                                                <p>
+                                                  Как только остальные участники волны тоже отправят
+                                                  коды (до 14:00), все коды откроются одновременно!
+                                                  При необходимости код можно заменить ниже.
+                                                </p>
+                                              </div>
+                                            )}
 
                                             <input
                                               type="text"
@@ -2311,7 +2361,7 @@ export function PublicResidentSite({
                                                 await callGiftApi(
                                                   '/api/public/gift/send-code',
                                                   { codeText: codeInput, qrImage: qrPreview },
-                                                  'Код выдачи отправлен получателю!',
+                                                  'Код отправлен в сейф волны!',
                                                 );
                                                 setCodeInput('');
                                                 setQrPreview(null);
@@ -2320,7 +2370,9 @@ export function PublicResidentSite({
                                             >
                                               {actionBusy
                                                 ? 'Отправляем...'
-                                                : 'Отправить код получателю'}
+                                                : rec.waveCodeSubmittedAt
+                                                  ? 'Обновить код в сейфе'
+                                                  : 'Отправить код в сейф'}
                                             </motion.button>
                                           </div>
                                         )
@@ -2586,51 +2638,160 @@ export function PublicResidentSite({
                                       </div>
                                     </div>
                                   ) : myStatus === 'arrived_pvz' ? (
-                                    <div className="space-y-3">
-                                      <p className="text-xs text-[#181412] font-medium">
-                                        Подарок приехал в ПВЗ{' '}
-                                        <strong>
-                                          {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
-                                          · {cabinet.participant.orderPvzAddress}
-                                        </strong>
-                                        ! Выберите день, когда зайдёте за ним:
-                                      </p>
-                                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                        {pickupDayOptions.map((opt) => (
-                                          <motion.button
-                                            key={opt.offsetDays}
-                                            type="button"
-                                            whileTap={{ scale: 0.98 }}
-                                            disabled={actionBusy}
-                                            onClick={() =>
-                                              callGiftApi(
-                                                '/api/public/gift/choose-day',
-                                                { offsetDays: opt.offsetDays },
-                                                `Записали выбранный день: ${opt.label}!`,
-                                              )
-                                            }
-                                            className="py-2.5 px-3 text-xs font-semibold text-[#1C1917] bg-[#F7F6F2] hover:bg-[#D92638] hover:text-white border border-stone-200 rounded-full transition-colors"
-                                          >
-                                            {opt.label}
-                                          </motion.button>
-                                        ))}
-                                      </div>
-                                    </div>
-                                  ) : myStatus === 'pickup_day_chosen' ? (
-                                    <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
-                                      <CalendarClock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
-                                      <div>
-                                        <div className="font-bold text-[#181412]">
-                                          Код выдачи откроется утром:{' '}
-                                          {cabinet.participant.pickupDayLabel}
+                                    cabinet.wave ? (
+                                      !cabinet.wave.day1Date || !cabinet.wave.day2Date ? (
+                                        <div className="space-y-2.5 text-xs text-[#5E554F]">
+                                          <div className="p-3.5 rounded-xl bg-[#F8F6F1] border border-stone-200/80 space-y-1.5">
+                                            <div className="font-bold text-[#181412]">
+                                              Ваш подарок уже в ПВЗ{' '}
+                                              {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
+                                              · {cabinet.participant.orderPvzAddress}!
+                                            </div>
+                                            <p className="leading-relaxed">
+                                              Ждём прибытия оставшихся подарков вашей волны выдачи (уже в ПВЗ{' '}
+                                              <strong className="tabular-nums text-[#181412]">
+                                                {cabinet.wave.arrivedCount} из {cabinet.wave.totalMembers}
+                                              </strong>
+                                              ). Как только все доедут, здесь и в боте сразу откроется голосование на 2 дня.
+                                            </p>
+                                          </div>
                                         </div>
-                                        <p className="mt-0.5">
-                                          ПВЗ:{' '}
-                                          {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
-                                          · {cabinet.participant.orderPvzAddress}. Утром этого дня
-                                          Санта пришлёт свежий код сюда и в бот.
+                                      ) : (
+                                        <div className="space-y-3">
+                                          <div className="text-xs text-[#181412] space-y-1">
+                                            <div className="font-bold">
+                                              Все подарки вашей волны приехали в ПВЗ! Выберите удобный день:
+                                            </div>
+                                            <p className="text-[#5E554F] leading-relaxed">
+                                              ПВЗ:{' '}
+                                              <strong>
+                                                {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
+                                                · {cabinet.participant.orderPvzAddress}
+                                              </strong>
+                                              . Побеждает большинство (проголосовало{' '}
+                                              <strong className="tabular-nums">
+                                                {cabinet.wave.votedCount} из {cabinet.wave.totalMembers}
+                                              </strong>
+                                              ). Если большинство выберет другой день — просто отправьте код с телефона, а утром на следующий день запросите свежий код дома.
+                                            </p>
+                                          </div>
+                                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                            {(
+                                              [
+                                                {
+                                                  choice: 'day1' as const,
+                                                  label: formatWaveDayLabel(cabinet.wave.day1Date),
+                                                },
+                                                {
+                                                  choice: 'day2' as const,
+                                                  label: formatWaveDayLabel(cabinet.wave.day2Date),
+                                                },
+                                                {
+                                                  choice: 'any' as const,
+                                                  label: 'Любой из 2 дней',
+                                                },
+                                              ] as const
+                                            ).map((opt) => {
+                                              const selected = cabinet.wave?.myVote === opt.choice;
+                                              return (
+                                                <motion.button
+                                                  key={opt.choice}
+                                                  type="button"
+                                                  whileTap={{ scale: 0.98 }}
+                                                  disabled={actionBusy}
+                                                  onClick={() =>
+                                                    callGiftApi(
+                                                      '/api/public/gift/wave-vote',
+                                                      { vote: opt.choice },
+                                                      `Ваш выбор записан: ${opt.label}`,
+                                                    )
+                                                  }
+                                                  className={`py-2.5 px-3 text-xs font-semibold rounded-full border transition-colors ${
+                                                    selected
+                                                      ? 'bg-[#D92638] text-white border-[#D92638]'
+                                                      : 'bg-[#F7F6F2] text-[#1C1917] hover:bg-[#D92638] hover:text-white border-stone-200'
+                                                  }`}
+                                                >
+                                                  {selected ? `✓ ${opt.label}` : opt.label}
+                                                </motion.button>
+                                              );
+                                            })}
+                                          </div>
+                                        </div>
+                                      )
+                                    ) : (
+                                      <div className="space-y-3">
+                                        <p className="text-xs text-[#181412] font-medium">
+                                          Подарок приехал в ПВЗ{' '}
+                                          <strong>
+                                            {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
+                                            · {cabinet.participant.orderPvzAddress}
+                                          </strong>
+                                          ! Выберите день, когда зайдёте за ним:
                                         </p>
+                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                          {pickupDayOptions.map((opt) => (
+                                            <motion.button
+                                              key={opt.offsetDays}
+                                              type="button"
+                                              whileTap={{ scale: 0.98 }}
+                                              disabled={actionBusy}
+                                              onClick={() =>
+                                                callGiftApi(
+                                                  '/api/public/gift/choose-day',
+                                                  { offsetDays: opt.offsetDays },
+                                                  `Записали выбранный день: ${opt.label}!`,
+                                                )
+                                              }
+                                              className="py-2.5 px-3 text-xs font-semibold text-[#1C1917] bg-[#F7F6F2] hover:bg-[#D92638] hover:text-white border border-stone-200 rounded-full transition-colors"
+                                            >
+                                              {opt.label}
+                                            </motion.button>
+                                          ))}
+                                        </div>
                                       </div>
+                                    )
+                                  ) : myStatus === 'pickup_day_chosen' ? (
+                                    <div className="space-y-2.5 text-xs text-[#5E554F]">
+                                      <div className="flex items-start gap-2.5">
+                                        <CalendarClock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
+                                        <div className="space-y-1">
+                                          <div className="font-bold text-[#181412]">
+                                            {cabinet.participant.freshCodeRequestedAt
+                                              ? 'Запрос на свежий код отправлен Санте'
+                                              : `День вашей волны: ${cabinet.participant.pickupDayLabel}`}
+                                          </div>
+                                          <p className="leading-relaxed">
+                                            ПВЗ:{' '}
+                                            {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
+                                            · {cabinet.participant.orderPvzAddress}.{' '}
+                                            {cabinet.participant.freshCodeRequestedAt
+                                              ? 'Как только ваш Санта обновит цифры или QR — код сразу появится здесь и в боте.'
+                                              : cabinet.wave
+                                                ? `Сдано кодов в сейф волны: ${cabinet.wave.submittedCount} из ${cabinet.wave.totalMembers}. Как только все участники волны сдадут коды (до 14:00), они откроются всем одновременно!`
+                                                : 'Утром этого дня Санта пришлёт свежий код сюда и в бот.'}
+                                          </p>
+                                        </div>
+                                      </div>
+
+                                      {!cabinet.participant.freshCodeRequestedAt &&
+                                        cabinet.wave &&
+                                        cabinet.wave.myVote &&
+                                        cabinet.wave.agreedDate &&
+                                        ((cabinet.wave.myVote === 'day1' &&
+                                          cabinet.wave.agreedDate !== cabinet.wave.day1Date) ||
+                                          (cabinet.wave.myVote === 'day2' &&
+                                            cabinet.wave.agreedDate !== cabinet.wave.day2Date)) && (
+                                          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 leading-relaxed">
+                                            Большинство выбрало{' '}
+                                            <strong>{cabinet.participant.pickupDayLabel}</strong>. Если
+                                            не получается зайти в ПВЗ в этот день — ничего
+                                            страшного: просто отправьте код своему получателю с
+                                            телефона до 14:00, а завтра с утра спокойно{' '}
+                                            <strong>из дома</strong> нажмите кнопку «Нужен свежий
+                                            код»!
+                                          </div>
+                                        )}
                                     </div>
                                   ) : myStatus === 'code_sent' ? (
                                     <div className="space-y-3">
@@ -2705,13 +2866,50 @@ export function PublicResidentSite({
                                             callGiftApi(
                                               '/api/public/gift/bad-code',
                                               {},
-                                              'Попросили вашего Санту прислать свежий код!',
+                                              'Запрос на свежий код отправлен вашему Санте — ждите ответ перед выходом в ПВЗ!',
                                             )
                                           }
                                           className="px-4 py-2.5 text-xs font-semibold text-[#181412] bg-[#F8F6F1] border border-stone-200 hover:bg-stone-100 rounded-xl"
                                         >
-                                          Код не подошёл / нужен новый
+                                          Нужен свежий код (запросить дома)
                                         </button>
+
+                                        {!confirmFakeReport ? (
+                                          <button
+                                            type="button"
+                                            disabled={actionBusy}
+                                            onClick={() => setConfirmFakeReport(true)}
+                                            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-xl"
+                                          >
+                                            <AlertTriangle className="w-3.5 h-3.5" />
+                                            Код не работает / фейк
+                                          </button>
+                                        ) : (
+                                          <div className="flex items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              disabled={actionBusy}
+                                              onClick={async () => {
+                                                await callGiftApi(
+                                                  '/api/public/gift/report-fake',
+                                                  {},
+                                                  'Жалоба отправлена организатору — мы уже разбираемся.',
+                                                );
+                                                setConfirmFakeReport(false);
+                                              }}
+                                              className="px-3.5 py-2.5 text-xs font-bold text-white bg-red-600 hover:bg-red-700 rounded-xl"
+                                            >
+                                              Подтвердить жалобу
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setConfirmFakeReport(false)}
+                                              className="px-2.5 py-2.5 text-xs text-[#5E554F] hover:text-[#181412]"
+                                            >
+                                              Отмена
+                                            </button>
+                                          </div>
+                                        )}
                                       </div>
                                     </div>
                                   ) : myStatus === 'picked_up' ? (

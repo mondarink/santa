@@ -1,32 +1,61 @@
 import { useMemo, useState } from 'react';
-import { Check, Copy, Eye, Shuffle, X } from 'lucide-react';
-import type { EventSettings, Participant } from '../types';
+import { Check, Copy, Eye, RefreshCw, Shuffle, Unlock, UserX, X } from 'lucide-react';
+import type { AdminStateResponse, EventSettings, GiftStatus, Participant } from '../types';
 import {
   DISTRICT_IDS,
   type DistrictId,
+  formatWaveDayLabel,
   getDistrictMeta,
   getDistrictPvzSummary,
   getHouseName,
 } from '../lib/houses';
+import {
+  ParticipantContactButtons,
+  ParticipantContactModal,
+} from './ParticipantContactModal';
 
 interface PairingViewProps {
   settings: EventSettings;
   participants: Participant[];
+  adminToken: string;
   onRunPairing: (district: DistrictId) => Promise<void>;
+  onStateUpdated: (next: AdminStateResponse) => void;
+  onToggleExcluded: (id: string, excluded: boolean) => Promise<void>;
 }
 
-export function PairingView({ settings, participants, onRunPairing }: PairingViewProps) {
+const WAVE_MEMBER_STATUS_RU: Record<GiftStatus, string> = {
+  pending: 'Не заказан',
+  ordered: 'Едет в ПВЗ',
+  arrived_pvz: 'В ПВЗ',
+  pickup_day_chosen: 'Ждёт код',
+  code_sent: 'Код открыт',
+  picked_up: 'Получен',
+  issue: 'Проблема',
+  ready_for_pickup: 'К выдаче',
+};
+
+export function PairingView({
+  settings,
+  participants,
+  adminToken,
+  onRunPairing,
+  onStateUpdated,
+  onToggleExcluded,
+}: PairingViewProps) {
   const [activeDistrict, setActiveDistrict] = useState<DistrictId>('svetly');
   const [running, setRunning] = useState(false);
+  const [waveActionBusy, setWaveActionBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [waveNotice, setWaveNotice] = useState<string | null>(null);
   const [selectedSantaId, setSelectedSantaId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [contactTarget, setContactTarget] = useState<Participant | null>(null);
 
   const districtMeta = getDistrictMeta(activeDistrict);
   const districtPairedAt = settings.districts?.[activeDistrict]?.pairedAt ?? null;
 
   const districtParticipants = useMemo(
-    () => participants.filter((p) => p.district === activeDistrict),
+    () => participants.filter((p) => p.district === activeDistrict && !p.isTest),
     [participants, activeDistrict],
   );
 
@@ -48,6 +77,85 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
     [mainParticipants, byId],
   );
 
+  const waves = useMemo(() => {
+    const groups = new Map<string, Participant[]>();
+    for (const p of mainParticipants) {
+      if (!p.waveGroupId) continue;
+      const list = groups.get(p.waveGroupId) ?? [];
+      list.push(p);
+      groups.set(p.waveGroupId, list);
+    }
+    return Array.from(groups.entries()).map(([waveId, rawMembers], index) => {
+      const mById = new Map(rawMembers.map((m) => [m.id, m]));
+      const ordered: Participant[] = [];
+      const seen = new Set<string>();
+      let cur: Participant | undefined = rawMembers[0];
+      while (cur && !seen.has(cur.id)) {
+        ordered.push(cur);
+        seen.add(cur.id);
+        cur = cur.assignedRecipientId ? mById.get(cur.assignedRecipientId) : undefined;
+      }
+      for (const m of rawMembers) {
+        if (!seen.has(m.id)) ordered.push(m);
+      }
+      const arrivedCount = ordered.filter((m) =>
+        ['arrived_pvz', 'pickup_day_chosen', 'code_sent', 'picked_up'].includes(m.giftStatus),
+      ).length;
+      const orderedWaveCount = ordered.filter((m) => m.giftStatus !== 'pending').length;
+      const votedCount = ordered.filter((m) => Boolean(m.waveVote)).length;
+      const submittedCount = ordered.filter(
+        (m) =>
+          Boolean(m.waveCodeSubmittedAt) ||
+          m.giftStatus === 'code_sent' ||
+          m.giftStatus === 'picked_up',
+      ).length;
+      const pickedUpCount = ordered.filter((m) => m.giftStatus === 'picked_up').length;
+      const allUnlocked =
+        ordered.length > 0 &&
+        ordered.every(
+          (m) => Boolean(m.waveUnlockedAt) || m.giftStatus === 'code_sent' || m.giftStatus === 'picked_up',
+        );
+      const day1Date = ordered.find((m) => m.waveDay1Date)?.waveDay1Date ?? null;
+      const day2Date = ordered.find((m) => m.waveDay2Date)?.waveDay2Date ?? null;
+      const agreedDate = ordered.find((m) => m.waveAgreedDate)?.waveAgreedDate ?? null;
+      const voteStartedAt = ordered.find((m) => m.waveVoteStartedAt)?.waveVoteStartedAt ?? null;
+
+      let stageLabel = 'Ожидаем заказы';
+      if (pickedUpCount === ordered.length) {
+        stageLabel = 'Все подарки получены';
+      } else if (allUnlocked) {
+        stageLabel = `Коды открыты (${pickedUpCount}/${ordered.length} забрали)`;
+      } else if (submittedCount > 0) {
+        stageLabel = `Сбор кодов в сейф (${submittedCount}/${ordered.length})`;
+      } else if (agreedDate) {
+        stageLabel = `День: ${formatWaveDayLabel(agreedDate)}`;
+      } else if (voteStartedAt) {
+        stageLabel = `Голосование (${votedCount}/${ordered.length})`;
+      } else if (arrivedCount > 0) {
+        stageLabel = `В ПВЗ: ${arrivedCount}/${ordered.length}`;
+      } else if (orderedWaveCount > 0) {
+        stageLabel = `Заказано: ${orderedWaveCount}/${ordered.length}`;
+      }
+
+      return {
+        index: index + 1,
+        waveId,
+        members: ordered,
+        arrivedCount,
+        orderedWaveCount,
+        votedCount,
+        submittedCount,
+        pickedUpCount,
+        allUnlocked,
+        day1Date,
+        day2Date,
+        agreedDate,
+        voteStartedAt,
+        stageLabel,
+      };
+    });
+  }, [mainParticipants]);
+
   const linkedMainCount = useMemo(
     () => mainParticipants.filter((p) => p.telegramConnected || p.maxConnected).length,
     [mainParticipants],
@@ -59,6 +167,7 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
 
   const handlePair = async () => {
     setError(null);
+    setWaveNotice(null);
     setRunning(true);
     try {
       await onRunPairing(activeDistrict);
@@ -66,6 +175,33 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
       setError(err instanceof Error ? err.message : 'Ошибка жеребьёвки');
     } finally {
       setRunning(false);
+    }
+  };
+
+  const runWaveAction = async (
+    waveId: string,
+    action: 'force-today' | 'force-unlock' | 'reset-codes',
+    doneText: string,
+  ) => {
+    setWaveActionBusy(`${waveId}:${action}`);
+    setError(null);
+    setWaveNotice(null);
+    try {
+      const res = await fetch(`/api/admin/waves/${encodeURIComponent(waveId)}/${action}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Не удалось обновить волну.');
+        return;
+      }
+      onStateUpdated(data as AdminStateResponse);
+      setWaveNotice(doneText);
+    } catch {
+      setError('Ошибка соединения при обновлении волны.');
+    } finally {
+      setWaveActionBusy(null);
     }
   };
 
@@ -86,7 +222,7 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
         {DISTRICT_IDS.map((d) => {
           const meta = getDistrictMeta(d);
           const count = participants.filter(
-            (p) => p.district === d && !p.isReserveSanta && !p.isExcluded,
+            (p) => !p.isTest && p.district === d && !p.isReserveSanta && !p.isExcluded,
           ).length;
           const isPaired = Boolean(settings.districts?.[d]?.pairedAt);
           return (
@@ -97,6 +233,7 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                 setActiveDistrict(d);
                 setSelectedSantaId(null);
                 setError(null);
+                setWaveNotice(null);
               }}
               className={`flex-1 min-w-[200px] flex items-center justify-between gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold transition-colors ${
                 activeDistrict === d
@@ -121,12 +258,12 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
       <section className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-900">
-            Жеребьёвка: {districtMeta.name} (/pair)
+            Жеребьёвка и круги: {districtMeta.name} (/pair)
           </h2>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-            Круг строится строго внутри района «{districtMeta.shortName}» ({districtMeta.subtitle}),
-            не затрагивая другой район. Алгоритм исключает выпадение себе и сразу отправляет анкеты
-            в Telegram и MAX.
+            Участники района «{districtMeta.shortName}» автоматически делятся на мини-круги (по 3–4
+            человека) для безопасной одновременной выдачи кодов. Алгоритм исключает выпадение себе и
+            рассылает анкеты в Telegram и MAX.
           </p>
         </div>
 
@@ -152,13 +289,23 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
         </div>
       )}
 
+      {waveNotice && (
+        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-medium text-emerald-900">
+          {waveNotice}
+        </div>
+      )}
+
       {/* Summary metrics */}
-      <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <section className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Готово к кругу</div>
+          <div className="text-xs text-slate-500">Готово к кругам</div>
           <div className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
             {mainParticipants.length} чел.
           </div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="text-xs text-slate-500">Волн (кругов выдачи)</div>
+          <div className="mt-1 text-xl font-bold text-slate-900 tabular-nums">{waves.length}</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">Получат в Telegram / MAX</div>
@@ -174,15 +321,232 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
         </div>
       </section>
 
-      {/* Pairings Table */}
+      {/* Waves / Circles Inspector */}
+      {waves.length > 0 && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                Круги и волны выдачи ({waves.length})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Состояние каждого 3–4-местного круга: кто кому дарит, голоса за день, сейф кодов и
+                связь в ТГ / MAX
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            {waves.map((wave) => (
+              <div
+                key={wave.waveId}
+                className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+              >
+                {/* Wave header */}
+                <div className="p-4 sm:px-5 bg-slate-50/70 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="text-sm font-bold text-slate-900 tabular-nums">
+                        Волна #{wave.index} ({wave.members.length} чел.)
+                      </span>
+                      <span className="text-xs font-semibold text-orange-700">
+                        · {wave.stageLabel}
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-400">{wave.waveId}</span>
+                    </div>
+                    <div className="text-xs text-slate-700 font-medium">
+                      Круг: {wave.members.map((m) => m.nick).join(' → ')} → {wave.members[0]?.nick}
+                    </div>
+                    {wave.day1Date && wave.day2Date && (
+                      <div className="text-[11px] text-slate-500 tabular-nums">
+                        Варианты голосования: День 1 ({formatWaveDayLabel(wave.day1Date)}) · День 2 (
+                        {formatWaveDayLabel(wave.day2Date)})
+                        {wave.agreedDate && (
+                          <span className="ml-2 font-semibold text-emerald-700">
+                            · Итог: {formatWaveDayLabel(wave.agreedDate)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={waveActionBusy !== null}
+                      onClick={() =>
+                        runWaveAction(
+                          wave.waveId,
+                          'force-today',
+                          `Для волны #${wave.index} назначен день выдачи: сегодня (разослано утреннее уведомление).`,
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Назначить сегодня
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        waveActionBusy !== null || wave.submittedCount === 0 || wave.allUnlocked
+                      }
+                      onClick={() =>
+                        runWaveAction(
+                          wave.waveId,
+                          'force-unlock',
+                          `Сданные коды в волне #${wave.index} открыты получателям.`,
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
+                    >
+                      <Unlock className="w-3.5 h-3.5" />
+                      Открыть коды
+                    </button>
+                    <button
+                      type="button"
+                      disabled={waveActionBusy !== null || wave.submittedCount === 0}
+                      onClick={() =>
+                        runWaveAction(
+                          wave.waveId,
+                          'reset-codes',
+                          `Сейф кодов волны #${wave.index} очищен.`,
+                        )
+                      }
+                      className="px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
+                    >
+                      Сбросить сейф
+                    </button>
+                  </div>
+                </div>
+
+                {/* Members table inside wave */}
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-white text-[11px] font-semibold text-slate-500">
+                        <th className="py-2.5 px-4">Участник и связь</th>
+                        <th className="py-2.5 px-4">Дарит соседу</th>
+                        <th className="py-2.5 px-4">Входящий подарок</th>
+                        <th className="py-2.5 px-4">Голос за день</th>
+                        <th className="py-2.5 px-4">Сейф / код</th>
+                        <th className="py-2.5 px-4 text-right">Действие</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {wave.members.map((member) => {
+                        const target = member.assignedRecipientId
+                          ? byId.get(member.assignedRecipientId)
+                          : undefined;
+                        const myCodeReady = Boolean(
+                          member.waveCodeSubmittedAt ||
+                            member.giftStatus === 'code_sent' ||
+                            member.giftStatus === 'picked_up',
+                        );
+                        return (
+                          <tr key={member.id} className="hover:bg-slate-50/70">
+                            <td className="py-2.5 px-4 align-top space-y-1">
+                              <div className="font-semibold text-slate-900">{member.nick}</div>
+                              <div className="text-[11px] text-slate-500 tabular-nums">
+                                {getHouseName(member.building)} · Под. {member.entrance}
+                              </div>
+                              <ParticipantContactButtons
+                                participant={member}
+                                onOpenContact={setContactTarget}
+                                compact
+                              />
+                            </td>
+
+                            <td className="py-2.5 px-4 align-top">
+                              {target ? (
+                                <div>
+                                  <div className="font-medium text-slate-900">→ {target.nick}</div>
+                                  <div className="text-[11px] text-slate-500">
+                                    {WAVE_MEMBER_STATUS_RU[target.giftStatus] || target.giftStatus}
+                                    {target.waveCodeSubmittedAt ? ' (код сдан)' : ''}
+                                  </div>
+                                </div>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+
+                            <td className="py-2.5 px-4 align-top">
+                              <div className="font-medium text-slate-800">
+                                {WAVE_MEMBER_STATUS_RU[member.giftStatus] || member.giftStatus}
+                              </div>
+                              {member.orderMarketplace && (
+                                <div className="text-[11px] text-slate-500">
+                                  {member.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'} ·{' '}
+                                  {member.orderPvzAddress}
+                                </div>
+                              )}
+                            </td>
+
+                            <td className="py-2.5 px-4 align-top whitespace-nowrap">
+                              {member.waveVote === 'day1' ? (
+                                <span className="font-semibold text-slate-900">День 1</span>
+                              ) : member.waveVote === 'day2' ? (
+                                <span className="font-semibold text-slate-900">День 2</span>
+                              ) : member.waveVote === 'any' ? (
+                                <span className="text-emerald-700 font-medium">Любой день</span>
+                              ) : (
+                                <span className="text-slate-400">Нет ответа</span>
+                              )}
+                            </td>
+
+                            <td className="py-2.5 px-4 align-top whitespace-nowrap">
+                              {member.giftStatus === 'picked_up' ? (
+                                <span className="font-semibold text-emerald-700">Получен</span>
+                              ) : member.freshCodeRequestedAt ? (
+                                <span className="font-semibold text-amber-700">
+                                  Запрошен свежий код
+                                </span>
+                              ) : member.waveUnlockedAt || member.giftStatus === 'code_sent' ? (
+                                <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                                  Открыт: {member.pickupCodeText ?? 'QR'}
+                                </span>
+                              ) : myCodeReady ? (
+                                <span className="font-mono text-orange-700 font-medium tabular-nums">
+                                  В сейфе ({member.pickupCodeText ?? 'QR'})
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">Ожидается</span>
+                              )}
+                            </td>
+
+                            <td className="py-2.5 px-4 align-top text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => onToggleExcluded(member.id, true)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50 rounded transition-colors"
+                              >
+                                <UserX className="w-3.5 h-3.5" />
+                                Исключить
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Full Pairings Table */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         {pairedList.length === 0 ? (
           <div className="p-12 text-center">
             <Shuffle className="w-8 h-8 text-slate-300 mx-auto mb-3" />
             <h3 className="text-sm font-bold text-slate-900">Жеребьёвка ещё не проведена</h3>
             <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-              Нажмите «Запустить жеребьёвку (/pair)» выше, чтобы распределить{' '}
-              {mainParticipants.length} участников и отправить анкеты получателей в Telegram и MAX.
+              Нажмите «Запустить для «{districtMeta.shortName}»» выше, чтобы распределить{' '}
+              {mainParticipants.length} участников на круги выдачи и отправить анкеты получателей
+              в Telegram и MAX.
             </p>
           </div>
         ) : (
@@ -232,19 +596,11 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span
-                        className={
-                          santa.telegramConnected || santa.maxConnected
-                            ? 'text-emerald-700 font-medium'
-                            : 'text-amber-700'
-                        }
-                      >
-                        {santa.telegramConnected
-                          ? 'Telegram подключён'
-                          : santa.maxConnected
-                            ? 'MAX подключён'
-                            : 'Бот не привязан'}
-                      </span>
+                      <ParticipantContactButtons
+                        participant={santa}
+                        onOpenContact={setContactTarget}
+                        compact
+                      />
                       <span className="text-slate-600">
                         {rec.orderMarketplace
                           ? `${rec.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'} · ${rec.orderPvzAddress}`
@@ -263,7 +619,7 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
                     <th className="py-3 px-4">Санта (даритель)</th>
                     <th className="py-3 px-4">Получатель</th>
-                    <th className="py-3 px-4">Канал Санты</th>
+                    <th className="py-3 px-4">Связь с Сантой</th>
                     <th className="py-3 px-4">Заказ и ПВЗ</th>
                     <th className="py-3 px-4">Пожелания получателя</th>
                     <th className="py-3 px-4 text-right">Карточка</th>
@@ -290,14 +646,21 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                             {getHouseName(rec.building)} · Под. {rec.entrance}
                           </div>
                         </td>
-                        <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
-                          {santa.telegramConnected ? (
-                            <span className="text-emerald-700 font-medium">Telegram подключён</span>
-                          ) : santa.maxConnected ? (
-                            <span className="text-emerald-700 font-medium">MAX подключён</span>
-                          ) : (
-                            <span className="text-amber-700">Не привязан</span>
-                          )}
+                        <td className="py-3 px-4 align-top text-xs whitespace-nowrap space-y-1">
+                          <div>
+                            {santa.telegramConnected ? (
+                              <span className="text-emerald-700 font-medium">Telegram подключён</span>
+                            ) : santa.maxConnected ? (
+                              <span className="text-emerald-700 font-medium">MAX подключён</span>
+                            ) : (
+                              <span className="text-amber-700">Не привязан</span>
+                            )}
+                          </div>
+                          <ParticipantContactButtons
+                            participant={santa}
+                            onOpenContact={setContactTarget}
+                            compact
+                          />
                         </td>
                         <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
                           {rec.orderMarketplace ? (
@@ -363,7 +726,7 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                 <button
                   onClick={() =>
                     copyText(
-                      `Тайный Санта! Вы дарите подарок соседу ${selectedRecipient.nick} (${getHouseName(selectedRecipient.building)}, подъезд ${selectedRecipient.entrance}).\nИнтересы: ${selectedRecipient.interests}\nПожелания: ${selectedRecipient.wishes}\nЗакажите подарок (800–1000 ₽) до 21 декабря (доставка до 27 дек) на WB (${getDistrictPvzSummary('wb', selectedRecipient.district)}) или Ozon (${getDistrictPvzSummary('ozon', selectedRecipient.district)}) — выбирайте ПВЗ без ваших личных покупок, чтобы сотрудник не выдал всё сразу, и отметьте «Я заказал подарок» в боте или на santa.cuddle.su (без этого ваш подарок не откроется, а 24 дек в 20:00 не заказавшие исключаются с переносом подарков).`,
+                      `Тайный Санта! Вы дарите подарок соседу ${selectedRecipient.nick} (${getHouseName(selectedRecipient.building)}, подъезд ${selectedRecipient.entrance}).\nИнтересы: ${selectedRecipient.interests}\nПожелания: ${selectedRecipient.wishes}\nЗакажите подарок (800–1000 ₽) до 21 декабря (доставка до 27 дек) на WB (${getDistrictPvzSummary('wb', selectedRecipient.district)}) или Ozon (${getDistrictPvzSummary('ozon', selectedRecipient.district)}) — выбирайте ПВЗ без ваших личных покупок и отметьте «Я заказал подарок».`,
                       'santa-msg',
                     )
                   }
@@ -392,8 +755,10 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
                   <strong>Пожелания:</strong> {selectedRecipient.wishes}
                 </p>
                 <p>
-                  <strong>Способ вручения ({getDistrictMeta(selectedRecipient.district).shortName}):</strong> заказ до 21 дек на WB ({getDistrictPvzSummary('wb', selectedRecipient.district)})
-                  или Ozon ({getDistrictPvzSummary('ozon', selectedRecipient.district)}) + отметка «Я заказал» и код выдачи в выбранный день.
+                  <strong>Способ вручения ({getDistrictMeta(selectedRecipient.district).shortName}):</strong>{' '}
+                  заказ до 21 дек на WB ({getDistrictPvzSummary('wb', selectedRecipient.district)})
+                  или Ozon ({getDistrictPvzSummary('ozon', selectedRecipient.district)}) + отметка «Я
+                  заказал» и одновременная выдача кодов в выбранный волной день.
                 </p>
               </div>
             </div>
@@ -420,6 +785,12 @@ export function PairingView({ settings, participants, onRunPairing }: PairingVie
           </div>
         </div>
       )}
+
+      <ParticipantContactModal
+        participant={contactTarget}
+        adminToken={adminToken}
+        onClose={() => setContactTarget(null)}
+      />
     </div>
   );
 }

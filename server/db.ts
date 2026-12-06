@@ -15,6 +15,7 @@ import type {
   MarketplaceType,
   MessengerChannel,
   Participant,
+  WaveVoteChoice,
 } from '../src/types.ts';
 import {
   ALL_HOUSES,
@@ -27,7 +28,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DATA_DIR = path.join(ROOT_DIR, 'data');
-const DB_FILE = path.join(DATA_DIR, 'santa.db');
+const DB_FILE = process.env.SANTA_DB_FILE?.trim() || path.join(DATA_DIR, 'santa.db');
 
 export interface ParticipantRow {
   id: string;
@@ -43,7 +44,9 @@ export interface ParticipantRow {
   preferred_messenger: string | null;
   telegram_link_token: string;
   telegram_chat_id: string | null;
+  telegram_username: string | null;
   max_chat_id: string | null;
+  max_display_name: string | null;
   pickup_code: string | null;
   assigned_recipient_id: string | null;
   gift_status: string;
@@ -58,6 +61,18 @@ export interface ParticipantRow {
   issue_note: string | null;
   covered_by_reserve_id: string | null;
   is_excluded: number | boolean;
+  wave_group_id: string | null;
+  wave_vote: string | null;
+  wave_day1_date: string | null;
+  wave_day2_date: string | null;
+  wave_agreed_date: string | null;
+  wave_vote_started_at: string | null;
+  wave_code_submitted_at: string | null;
+  wave_unlocked_at: string | null;
+  ordered_at: string | null;
+  fresh_code_requested_at: string | null;
+  wave_reminded_mask: string | null;
+  is_test: number | boolean;
   registered_at: string;
   is_demo: number | boolean;
 }
@@ -136,6 +151,9 @@ function mapParticipant(row: ParticipantRow): Participant {
     linkToken: row.telegram_link_token,
     telegramConnected: Boolean(row.telegram_chat_id),
     maxConnected: Boolean(row.max_chat_id),
+    telegramUsername: row.telegram_username ?? null,
+    telegramChatId: row.telegram_chat_id ?? null,
+    maxDisplayName: row.max_display_name ?? null,
     pickupCode: row.pickup_code,
     assignedRecipientId: row.assigned_recipient_id,
     giftStatus: row.gift_status as GiftStatus,
@@ -148,6 +166,20 @@ function mapParticipant(row: ParticipantRow): Participant {
     issueNote: row.issue_note,
     coveredByReserveId: row.covered_by_reserve_id,
     isExcluded: Boolean(row.is_excluded),
+    waveGroupId: row.wave_group_id ?? null,
+    waveVote:
+      row.wave_vote === 'day1' || row.wave_vote === 'day2' || row.wave_vote === 'any'
+        ? row.wave_vote
+        : null,
+    waveDay1Date: row.wave_day1_date ?? null,
+    waveDay2Date: row.wave_day2_date ?? null,
+    waveAgreedDate: row.wave_agreed_date ?? null,
+    waveVoteStartedAt: row.wave_vote_started_at ?? null,
+    waveCodeSubmittedAt: row.wave_code_submitted_at ?? null,
+    waveUnlockedAt: row.wave_unlocked_at ?? null,
+    orderedAt: row.ordered_at ?? null,
+    freshCodeRequestedAt: row.fresh_code_requested_at ?? null,
+    isTest: Boolean(row.is_test),
     registeredAt: row.registered_at,
     isDemo: Boolean(row.is_demo),
   };
@@ -196,8 +228,9 @@ let sqliteDb: DatabaseSync | null = null;
 
 function getSqlite(): DatabaseSync {
   if (!sqliteDb) {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    const dbDir = path.dirname(DB_FILE);
+    if (!fs.existsSync(dbDir)) {
+      fs.mkdirSync(dbDir, { recursive: true });
     }
     sqliteDb = new DatabaseSync(DB_FILE);
   }
@@ -247,6 +280,8 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS district TEXT NOT NULL DEFAULT 'svetly';
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS preferred_messenger TEXT NOT NULL DEFAULT 'telegram';
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS max_chat_id TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS telegram_username TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS max_display_name TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS order_marketplace TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS order_pvz_address TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS pickup_target_date TEXT;
@@ -256,6 +291,18 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS santa_reminded_day TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS awaiting_bot_input TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS is_excluded INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_group_id TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_vote TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_day1_date TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_day2_date TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_agreed_date TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_vote_started_at TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_code_submitted_at TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_unlocked_at TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS ordered_at TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS fresh_code_requested_at TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_reminded_mask TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS is_test INTEGER NOT NULL DEFAULT 0;
       UPDATE participants SET building = 8, district = 'svetly' WHERE building = 108;
       UPDATE participants SET district = 'svetly' WHERE building BETWEEN 1 AND 12 AND district <> 'svetly';
       UPDATE participants SET district = 'preobrazhensky' WHERE building >= 100 AND district <> 'preobrazhensky';
@@ -337,7 +384,9 @@ export async function initDatabase(): Promise<void> {
         preferred_messenger TEXT NOT NULL DEFAULT 'telegram',
         telegram_link_token TEXT NOT NULL UNIQUE,
         telegram_chat_id TEXT,
+        telegram_username TEXT,
         max_chat_id TEXT,
+        max_display_name TEXT,
         pickup_code TEXT,
         assigned_recipient_id TEXT,
         gift_status TEXT NOT NULL DEFAULT 'pending',
@@ -352,6 +401,18 @@ export async function initDatabase(): Promise<void> {
         issue_note TEXT,
         covered_by_reserve_id TEXT,
         is_excluded INTEGER NOT NULL DEFAULT 0,
+        wave_group_id TEXT,
+        wave_vote TEXT,
+        wave_day1_date TEXT,
+        wave_day2_date TEXT,
+        wave_agreed_date TEXT,
+        wave_vote_started_at TEXT,
+        wave_code_submitted_at TEXT,
+        wave_unlocked_at TEXT,
+        ordered_at TEXT,
+        fresh_code_requested_at TEXT,
+        wave_reminded_mask TEXT,
+        is_test INTEGER NOT NULL DEFAULT 0,
         registered_at TEXT NOT NULL,
         is_demo INTEGER NOT NULL DEFAULT 0
       );
@@ -410,6 +471,8 @@ export async function initDatabase(): Promise<void> {
       "district TEXT NOT NULL DEFAULT 'svetly'",
       "preferred_messenger TEXT NOT NULL DEFAULT 'telegram'",
       'max_chat_id TEXT',
+      'telegram_username TEXT',
+      'max_display_name TEXT',
       'order_marketplace TEXT',
       'order_pvz_address TEXT',
       'pickup_target_date TEXT',
@@ -419,6 +482,18 @@ export async function initDatabase(): Promise<void> {
       'santa_reminded_day TEXT',
       'awaiting_bot_input TEXT',
       'is_excluded INTEGER NOT NULL DEFAULT 0',
+      'wave_group_id TEXT',
+      'wave_vote TEXT',
+      'wave_day1_date TEXT',
+      'wave_day2_date TEXT',
+      'wave_agreed_date TEXT',
+      'wave_vote_started_at TEXT',
+      'wave_code_submitted_at TEXT',
+      'wave_unlocked_at TEXT',
+      'ordered_at TEXT',
+      'fresh_code_requested_at TEXT',
+      'wave_reminded_mask TEXT',
+      'is_test INTEGER NOT NULL DEFAULT 0',
     ];
     for (const colDef of extraCols) {
       const colName = colDef.split(' ')[0];
@@ -652,18 +727,28 @@ export async function getParticipantRowByNick(nick: string): Promise<Participant
     .get(clean, bare, withAt) as unknown as ParticipantRow | undefined;
 }
 
+export async function getParticipantsByTelegramChatId(
+  chatId: string,
+): Promise<ParticipantRow[]> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      'SELECT * FROM participants WHERE telegram_chat_id = $1 ORDER BY is_test ASC, registered_at ASC',
+      [chatId],
+    );
+    return res.rows as ParticipantRow[];
+  }
+  return getSqlite()
+    .prepare(
+      'SELECT * FROM participants WHERE telegram_chat_id = ? ORDER BY is_test ASC, registered_at ASC',
+    )
+    .all(chatId) as unknown as ParticipantRow[];
+}
+
 export async function getParticipantRowByTelegramChatId(
   chatId: string,
 ): Promise<ParticipantRow | undefined> {
-  if (DB_ENGINE === 'postgres') {
-    const res = await getPg().query('SELECT * FROM participants WHERE telegram_chat_id = $1 LIMIT 1', [
-      chatId,
-    ]);
-    return res.rows[0] as ParticipantRow | undefined;
-  }
-  return getSqlite()
-    .prepare('SELECT * FROM participants WHERE telegram_chat_id = ? LIMIT 1')
-    .get(chatId) as unknown as ParticipantRow | undefined;
+  const rows = await getParticipantsByTelegramChatId(chatId);
+  return rows[0];
 }
 
 export async function insertParticipant(params: {
@@ -679,6 +764,7 @@ export async function insertParticipant(params: {
   pinCode: string;
   linkToken: string;
   registeredAt: string;
+  isTest?: boolean;
   isDemo?: boolean;
 }): Promise<void> {
   const district = normalizeDistrictId(params.district, params.building);
@@ -689,8 +775,8 @@ export async function insertParticipant(params: {
         is_reserve_santa, consent_given, pin_code, preferred_messenger,
         telegram_link_token, telegram_chat_id, max_chat_id, pickup_code,
         assigned_recipient_id, gift_status, issue_note, covered_by_reserve_id,
-        registered_at, is_demo
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11, NULL, NULL, NULL, NULL, 'pending', NULL, NULL, $12, $13)`,
+        is_test, registered_at, is_demo
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11, NULL, NULL, NULL, NULL, 'pending', NULL, NULL, $12, $13, $14)`,
       [
         params.id,
         params.nick,
@@ -703,6 +789,7 @@ export async function insertParticipant(params: {
         params.pinCode,
         params.preferredMessenger,
         params.linkToken,
+        params.isTest ? 1 : 0,
         params.registeredAt,
         params.isDemo ? 1 : 0,
       ],
@@ -715,8 +802,8 @@ export async function insertParticipant(params: {
           is_reserve_santa, consent_given, pin_code, preferred_messenger,
           telegram_link_token, telegram_chat_id, max_chat_id, pickup_code,
           assigned_recipient_id, gift_status, issue_note, covered_by_reserve_id,
-          registered_at, is_demo
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, NULL, NULL, NULL, 'pending', NULL, NULL, ?, ?)`,
+          is_test, registered_at, is_demo
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, NULL, NULL, NULL, 'pending', NULL, NULL, ?, ?, ?)`,
       )
       .run(
         params.id,
@@ -730,6 +817,7 @@ export async function insertParticipant(params: {
         params.pinCode,
         params.preferredMessenger,
         params.linkToken,
+        params.isTest ? 1 : 0,
         params.registeredAt,
         params.isDemo ? 1 : 0,
       );
@@ -758,6 +846,7 @@ export async function deleteParticipantById(targetId: string): Promise<void> {
     ? normalizeDistrictId(existing.district, Number(existing.building))
     : 'svetly';
 
+  const existingIsTest = Boolean(existing?.is_test);
   if (DB_ENGINE === 'postgres') {
     const pool = getPg();
     const refRes = await pool.query(
@@ -765,15 +854,19 @@ export async function deleteParticipantById(targetId: string): Promise<void> {
       [targetId],
     );
     await pool.query('DELETE FROM participants WHERE id = $1', [targetId]);
-    if (Number(refRes.rows[0]?.cnt || 0) > 0) {
+    if (Number(refRes.rows[0]?.cnt || 0) > 0 && !existingIsTest) {
       await pool.query(
         `UPDATE participants SET
           assigned_recipient_id = NULL, pickup_code = NULL, gift_status = 'pending',
           order_marketplace = NULL, order_pvz_address = NULL, pickup_target_date = NULL,
           pickup_day_label = NULL, pickup_code_text = NULL, pickup_qr_image = NULL,
           santa_reminded_day = NULL, awaiting_bot_input = NULL,
-          issue_note = NULL, covered_by_reserve_id = NULL
-         WHERE district = $1`,
+          issue_note = NULL, covered_by_reserve_id = NULL,
+          wave_group_id = NULL, wave_vote = NULL, wave_day1_date = NULL,
+          wave_day2_date = NULL, wave_agreed_date = NULL, wave_vote_started_at = NULL,
+          wave_code_submitted_at = NULL, wave_unlocked_at = NULL, ordered_at = NULL,
+          fresh_code_requested_at = NULL, wave_reminded_mask = NULL
+         WHERE district = $1 AND is_test = 0`,
         [district],
       );
       const settings = await getSettings();
@@ -788,7 +881,7 @@ export async function deleteParticipantById(targetId: string): Promise<void> {
       .prepare('SELECT COUNT(*) as cnt FROM participants WHERE assigned_recipient_id = ?')
       .get(targetId) as { cnt: number };
     sdb.prepare('DELETE FROM participants WHERE id = ?').run(targetId);
-    if (hadRef.cnt > 0) {
+    if (hadRef.cnt > 0 && !existingIsTest) {
       sdb
         .prepare(
           `UPDATE participants SET
@@ -796,8 +889,12 @@ export async function deleteParticipantById(targetId: string): Promise<void> {
             order_marketplace = NULL, order_pvz_address = NULL, pickup_target_date = NULL,
             pickup_day_label = NULL, pickup_code_text = NULL, pickup_qr_image = NULL,
             santa_reminded_day = NULL, awaiting_bot_input = NULL,
-            issue_note = NULL, covered_by_reserve_id = NULL
-           WHERE district = ?`,
+            issue_note = NULL, covered_by_reserve_id = NULL,
+            wave_group_id = NULL, wave_vote = NULL, wave_day1_date = NULL,
+            wave_day2_date = NULL, wave_agreed_date = NULL, wave_vote_started_at = NULL,
+            wave_code_submitted_at = NULL, wave_unlocked_at = NULL, ordered_at = NULL,
+            fresh_code_requested_at = NULL, wave_reminded_mask = NULL
+           WHERE district = ? AND is_test = 0`,
         )
         .run(district);
       const settings = await getSettings();
@@ -810,34 +907,49 @@ export async function deleteParticipantById(targetId: string): Promise<void> {
 }
 
 export async function updatePairingAssignments(
-  updates: Array<{ id: string; pickupCode: string | null; assignedRecipientId: string | null }>,
+  updates: Array<{
+    id: string;
+    pickupCode: string | null;
+    assignedRecipientId: string | null;
+    waveGroupId?: string | null;
+  }>,
 ): Promise<void> {
   if (DB_ENGINE === 'postgres') {
     const pool = getPg();
     for (const u of updates) {
       await pool.query(
         `UPDATE participants
-         SET pickup_code = $1, assigned_recipient_id = $2, gift_status = 'pending',
+         SET pickup_code = $1, assigned_recipient_id = $2, wave_group_id = $3,
+             gift_status = 'pending',
              order_marketplace = NULL, order_pvz_address = NULL, pickup_target_date = NULL,
              pickup_day_label = NULL, pickup_code_text = NULL, pickup_qr_image = NULL,
              santa_reminded_day = NULL, awaiting_bot_input = NULL,
-             issue_note = NULL, covered_by_reserve_id = NULL
-         WHERE id = $3`,
-        [u.pickupCode, u.assignedRecipientId, u.id],
+             issue_note = NULL, covered_by_reserve_id = NULL,
+             wave_vote = NULL, wave_day1_date = NULL, wave_day2_date = NULL,
+             wave_agreed_date = NULL, wave_vote_started_at = NULL,
+             wave_code_submitted_at = NULL, wave_unlocked_at = NULL,
+             ordered_at = NULL, fresh_code_requested_at = NULL, wave_reminded_mask = NULL
+         WHERE id = $4`,
+        [u.pickupCode, u.assignedRecipientId, u.waveGroupId ?? null, u.id],
       );
     }
   } else {
     const stmt = getSqlite().prepare(
       `UPDATE participants
-       SET pickup_code = ?, assigned_recipient_id = ?, gift_status = 'pending',
+       SET pickup_code = ?, assigned_recipient_id = ?, wave_group_id = ?,
+           gift_status = 'pending',
            order_marketplace = NULL, order_pvz_address = NULL, pickup_target_date = NULL,
            pickup_day_label = NULL, pickup_code_text = NULL, pickup_qr_image = NULL,
            santa_reminded_day = NULL, awaiting_bot_input = NULL,
-           issue_note = NULL, covered_by_reserve_id = NULL
+           issue_note = NULL, covered_by_reserve_id = NULL,
+           wave_vote = NULL, wave_day1_date = NULL, wave_day2_date = NULL,
+           wave_agreed_date = NULL, wave_vote_started_at = NULL,
+           wave_code_submitted_at = NULL, wave_unlocked_at = NULL,
+           ordered_at = NULL, fresh_code_requested_at = NULL, wave_reminded_mask = NULL
        WHERE id = ?`,
     );
     for (const u of updates) {
-      stmt.run(u.pickupCode, u.assignedRecipientId, u.id);
+      stmt.run(u.pickupCode, u.assignedRecipientId, u.waveGroupId ?? null, u.id);
     }
   }
 }
@@ -921,7 +1033,17 @@ export async function applyExcludedRecordState(params: {
              pickup_qr_image = NULL,
              santa_reminded_day = NULL,
              awaiting_bot_input = NULL,
-             covered_by_reserve_id = NULL
+             covered_by_reserve_id = NULL,
+             wave_group_id = NULL,
+             wave_vote = NULL,
+             wave_day1_date = NULL,
+             wave_day2_date = NULL,
+             wave_agreed_date = NULL,
+             wave_vote_started_at = NULL,
+             wave_code_submitted_at = NULL,
+             wave_unlocked_at = NULL,
+             fresh_code_requested_at = NULL,
+             wave_reminded_mask = NULL
          WHERE id = $3`,
         [params.giftStatus, params.issueNote, params.id],
       );
@@ -932,7 +1054,17 @@ export async function applyExcludedRecordState(params: {
              assigned_recipient_id = NULL,
              gift_status = $1,
              issue_note = $2,
-             awaiting_bot_input = NULL
+             awaiting_bot_input = NULL,
+             wave_group_id = NULL,
+             wave_vote = NULL,
+             wave_day1_date = NULL,
+             wave_day2_date = NULL,
+             wave_agreed_date = NULL,
+             wave_vote_started_at = NULL,
+             wave_code_submitted_at = NULL,
+             wave_unlocked_at = NULL,
+             fresh_code_requested_at = NULL,
+             wave_reminded_mask = NULL
          WHERE id = $3`,
         [params.giftStatus, params.issueNote, params.id],
       );
@@ -954,7 +1086,17 @@ export async function applyExcludedRecordState(params: {
                pickup_qr_image = NULL,
                santa_reminded_day = NULL,
                awaiting_bot_input = NULL,
-               covered_by_reserve_id = NULL
+               covered_by_reserve_id = NULL,
+               wave_group_id = NULL,
+               wave_vote = NULL,
+               wave_day1_date = NULL,
+               wave_day2_date = NULL,
+               wave_agreed_date = NULL,
+               wave_vote_started_at = NULL,
+               wave_code_submitted_at = NULL,
+               wave_unlocked_at = NULL,
+               fresh_code_requested_at = NULL,
+               wave_reminded_mask = NULL
            WHERE id = ?`,
         )
         .run(params.giftStatus, params.issueNote, params.id);
@@ -966,7 +1108,17 @@ export async function applyExcludedRecordState(params: {
                assigned_recipient_id = NULL,
                gift_status = ?,
                issue_note = ?,
-               awaiting_bot_input = NULL
+               awaiting_bot_input = NULL,
+               wave_group_id = NULL,
+               wave_vote = NULL,
+               wave_day1_date = NULL,
+               wave_day2_date = NULL,
+               wave_agreed_date = NULL,
+               wave_vote_started_at = NULL,
+               wave_code_submitted_at = NULL,
+               wave_unlocked_at = NULL,
+               fresh_code_requested_at = NULL,
+               wave_reminded_mask = NULL
            WHERE id = ?`,
         )
         .run(params.giftStatus, params.issueNote, params.id);
@@ -993,6 +1145,14 @@ export async function applyTransferredGiftState(params: {
            pickup_code_text = NULL,
            pickup_qr_image = NULL,
            santa_reminded_day = NULL,
+           wave_vote = NULL,
+           wave_day1_date = NULL,
+           wave_day2_date = NULL,
+           wave_agreed_date = NULL,
+           wave_vote_started_at = NULL,
+           wave_code_submitted_at = NULL,
+           wave_unlocked_at = NULL,
+           fresh_code_requested_at = NULL,
            issue_note = NULL
        WHERE id = $5`,
       [
@@ -1016,6 +1176,14 @@ export async function applyTransferredGiftState(params: {
              pickup_code_text = NULL,
              pickup_qr_image = NULL,
              santa_reminded_day = NULL,
+             wave_vote = NULL,
+             wave_day1_date = NULL,
+             wave_day2_date = NULL,
+             wave_agreed_date = NULL,
+             wave_vote_started_at = NULL,
+             wave_code_submitted_at = NULL,
+             wave_unlocked_at = NULL,
+             fresh_code_requested_at = NULL,
              issue_note = NULL
          WHERE id = ?`,
       )
@@ -1038,6 +1206,61 @@ export async function clearParticipantIssueNote(id: string): Promise<void> {
   } else {
     getSqlite()
       .prepare(`UPDATE participants SET gift_status = 'pending', issue_note = NULL WHERE id = ?`)
+      .run(id);
+  }
+}
+
+export async function resetGiftStateToPending(id: string): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET gift_status = 'pending',
+           order_marketplace = NULL,
+           order_pvz_address = NULL,
+           pickup_target_date = NULL,
+           pickup_day_label = NULL,
+           pickup_code_text = NULL,
+           pickup_qr_image = NULL,
+           santa_reminded_day = NULL,
+           wave_vote = NULL,
+           wave_day1_date = NULL,
+           wave_day2_date = NULL,
+           wave_agreed_date = NULL,
+           wave_vote_started_at = NULL,
+           wave_code_submitted_at = NULL,
+           wave_unlocked_at = NULL,
+           ordered_at = NULL,
+           fresh_code_requested_at = NULL,
+           issue_note = NULL,
+           covered_by_reserve_id = NULL
+       WHERE id = $1`,
+      [id],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET gift_status = 'pending',
+             order_marketplace = NULL,
+             order_pvz_address = NULL,
+             pickup_target_date = NULL,
+             pickup_day_label = NULL,
+             pickup_code_text = NULL,
+             pickup_qr_image = NULL,
+             santa_reminded_day = NULL,
+             wave_vote = NULL,
+             wave_day1_date = NULL,
+             wave_day2_date = NULL,
+             wave_agreed_date = NULL,
+             wave_vote_started_at = NULL,
+             wave_code_submitted_at = NULL,
+             wave_unlocked_at = NULL,
+             ordered_at = NULL,
+             fresh_code_requested_at = NULL,
+             issue_note = NULL,
+             covered_by_reserve_id = NULL
+         WHERE id = ?`,
+      )
       .run(id);
   }
 }
@@ -1080,21 +1303,30 @@ export async function markGiftOrdered(params: {
   marketplace: 'wb' | 'ozon';
   pvzAddress: string;
 }): Promise<void> {
+  const nowIso = new Date().toISOString();
   if (DB_ENGINE === 'postgres') {
     await getPg().query(
       `UPDATE participants
-       SET gift_status = 'ordered', order_marketplace = $1, order_pvz_address = $2, issue_note = NULL
-       WHERE id = $3`,
-      [params.marketplace, params.pvzAddress, params.recipientId],
+       SET gift_status = 'ordered',
+           order_marketplace = $1,
+           order_pvz_address = $2,
+           ordered_at = COALESCE(ordered_at, $3),
+           issue_note = NULL
+       WHERE id = $4`,
+      [params.marketplace, params.pvzAddress, nowIso, params.recipientId],
     );
   } else {
     getSqlite()
       .prepare(
         `UPDATE participants
-         SET gift_status = 'ordered', order_marketplace = ?, order_pvz_address = ?, issue_note = NULL
+         SET gift_status = 'ordered',
+             order_marketplace = ?,
+             order_pvz_address = ?,
+             ordered_at = COALESCE(ordered_at, ?),
+             issue_note = NULL
          WHERE id = ?`,
       )
-      .run(params.marketplace, params.pvzAddress, params.recipientId);
+      .run(params.marketplace, params.pvzAddress, nowIso, params.recipientId);
   }
 }
 
@@ -1247,6 +1479,8 @@ export async function getDuePickupReminders(todayIso: string): Promise<Participa
     const res = await getPg().query(
       `SELECT * FROM participants
        WHERE is_reserve_santa = 0
+         AND is_excluded = 0
+         AND is_test = 0
          AND gift_status = 'pickup_day_chosen'
          AND pickup_target_date IS NOT NULL
          AND pickup_target_date <= $1
@@ -1259,6 +1493,8 @@ export async function getDuePickupReminders(todayIso: string): Promise<Participa
     .prepare(
       `SELECT * FROM participants
        WHERE is_reserve_santa = 0
+         AND is_excluded = 0
+         AND is_test = 0
          AND gift_status = 'pickup_day_chosen'
          AND pickup_target_date IS NOT NULL
          AND pickup_target_date <= ?
@@ -1267,18 +1503,583 @@ export async function getDuePickupReminders(todayIso: string): Promise<Participa
     .all(todayIso, todayIso) as unknown as ParticipantRow[];
 }
 
+export async function getParticipantsByMaxChatId(chatId: string): Promise<ParticipantRow[]> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      'SELECT * FROM participants WHERE max_chat_id = $1 ORDER BY is_test ASC, registered_at ASC',
+      [chatId],
+    );
+    return res.rows as ParticipantRow[];
+  }
+  return getSqlite()
+    .prepare('SELECT * FROM participants WHERE max_chat_id = ? ORDER BY is_test ASC, registered_at ASC')
+    .all(chatId) as unknown as ParticipantRow[];
+}
+
 export async function getParticipantRowByMaxChatId(
   chatId: string,
 ): Promise<ParticipantRow | undefined> {
+  const rows = await getParticipantsByMaxChatId(chatId);
+  return rows[0];
+}
+
+export async function getParticipantsByWaveGroupId(
+  waveGroupId: string,
+): Promise<ParticipantRow[]> {
   if (DB_ENGINE === 'postgres') {
-    const res = await getPg().query('SELECT * FROM participants WHERE max_chat_id = $1 LIMIT 1', [
-      chatId,
-    ]);
-    return res.rows[0] as ParticipantRow | undefined;
+    const res = await getPg().query(
+      'SELECT * FROM participants WHERE wave_group_id = $1 ORDER BY registered_at ASC',
+      [waveGroupId],
+    );
+    return res.rows as ParticipantRow[];
   }
   return getSqlite()
-    .prepare('SELECT * FROM participants WHERE max_chat_id = ? LIMIT 1')
-    .get(chatId) as unknown as ParticipantRow | undefined;
+    .prepare('SELECT * FROM participants WHERE wave_group_id = ? ORDER BY registered_at ASC')
+    .all(waveGroupId) as unknown as ParticipantRow[];
+}
+
+export async function clearWaveGroupForSolo(memberIds: string[]): Promise<void> {
+  if (memberIds.length === 0) return;
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET wave_group_id = NULL,
+           wave_vote = NULL,
+           wave_day1_date = NULL,
+           wave_day2_date = NULL,
+           wave_agreed_date = NULL,
+           wave_vote_started_at = NULL,
+           wave_code_submitted_at = NULL,
+           wave_unlocked_at = NULL
+       WHERE id = ANY($1)`,
+      [memberIds],
+    );
+  } else {
+    const stmt = getSqlite().prepare(
+      `UPDATE participants
+       SET wave_group_id = NULL,
+           wave_vote = NULL,
+           wave_day1_date = NULL,
+           wave_day2_date = NULL,
+           wave_agreed_date = NULL,
+           wave_vote_started_at = NULL,
+           wave_code_submitted_at = NULL,
+           wave_unlocked_at = NULL
+       WHERE id = ?`,
+    );
+    for (const id of memberIds) {
+      stmt.run(id);
+    }
+  }
+}
+
+export async function setWaveVoteWindow(params: {
+  memberIds: string[];
+  day1Date: string;
+  day2Date: string;
+  voteStartedAt: string;
+}): Promise<void> {
+  if (params.memberIds.length === 0) return;
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET wave_day1_date = $1,
+           wave_day2_date = $2,
+           wave_vote_started_at = $3,
+           wave_vote = NULL,
+           wave_agreed_date = NULL,
+           wave_code_submitted_at = NULL,
+           wave_unlocked_at = NULL
+       WHERE id = ANY($4)`,
+      [params.day1Date, params.day2Date, params.voteStartedAt, params.memberIds],
+    );
+  } else {
+    const stmt = getSqlite().prepare(
+      `UPDATE participants
+       SET wave_day1_date = ?,
+           wave_day2_date = ?,
+           wave_vote_started_at = ?,
+           wave_vote = NULL,
+           wave_agreed_date = NULL,
+           wave_code_submitted_at = NULL,
+           wave_unlocked_at = NULL
+       WHERE id = ?`,
+    );
+    for (const id of params.memberIds) {
+      stmt.run(params.day1Date, params.day2Date, params.voteStartedAt, id);
+    }
+  }
+}
+
+export async function setParticipantWaveVote(
+  participantId: string,
+  vote: WaveVoteChoice,
+): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET wave_vote = $1 WHERE id = $2', [
+      vote,
+      participantId,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET wave_vote = ? WHERE id = ?')
+      .run(vote, participantId);
+  }
+}
+
+export async function resolveWaveAgreedDay(params: {
+  memberIds: string[];
+  agreedDate: string;
+  dayLabel: string;
+}): Promise<void> {
+  if (params.memberIds.length === 0) return;
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET wave_agreed_date = $1,
+           pickup_target_date = $1,
+           pickup_day_label = $2,
+           gift_status = CASE WHEN gift_status IN ('arrived_pvz', 'pickup_day_chosen') THEN 'pickup_day_chosen' ELSE gift_status END,
+           santa_reminded_day = NULL
+       WHERE id = ANY($3)`,
+      [params.agreedDate, params.dayLabel, params.memberIds],
+    );
+  } else {
+    const stmt = getSqlite().prepare(
+      `UPDATE participants
+       SET wave_agreed_date = ?,
+           pickup_target_date = ?,
+           pickup_day_label = ?,
+           gift_status = CASE WHEN gift_status IN ('arrived_pvz', 'pickup_day_chosen') THEN 'pickup_day_chosen' ELSE gift_status END,
+           santa_reminded_day = NULL
+       WHERE id = ?`,
+    );
+    for (const id of params.memberIds) {
+      stmt.run(params.agreedDate, params.agreedDate, params.dayLabel, id);
+    }
+  }
+}
+
+export async function savePendingEscrowCode(params: {
+  recipientId: string;
+  codeText: string | null;
+  qrImage: string | null;
+  submittedAt: string;
+}): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET pickup_code_text = COALESCE($1, pickup_code_text),
+           pickup_qr_image = COALESCE($2, pickup_qr_image),
+           wave_code_submitted_at = $3,
+           fresh_code_requested_at = NULL,
+           gift_status = CASE WHEN gift_status IN ('pending', 'ordered', 'arrived_pvz') THEN 'pickup_day_chosen' ELSE gift_status END
+       WHERE id = $4`,
+      [params.codeText, params.qrImage, params.submittedAt, params.recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET pickup_code_text = COALESCE(?, pickup_code_text),
+             pickup_qr_image = COALESCE(?, pickup_qr_image),
+             wave_code_submitted_at = ?,
+             fresh_code_requested_at = NULL,
+             gift_status = CASE WHEN gift_status IN ('pending', 'ordered', 'arrived_pvz') THEN 'pickup_day_chosen' ELSE gift_status END
+         WHERE id = ?`,
+      )
+      .run(params.codeText, params.qrImage, params.submittedAt, params.recipientId);
+  }
+}
+
+export async function unlockWaveMembers(params: {
+  memberIds: string[];
+  unlockedAt: string;
+}): Promise<void> {
+  if (params.memberIds.length === 0) return;
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET wave_unlocked_at = COALESCE(wave_unlocked_at, $1),
+           gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'code_sent' END,
+           fresh_code_requested_at = NULL
+       WHERE id = ANY($2)`,
+      [params.unlockedAt, params.memberIds],
+    );
+  } else {
+    const stmt = getSqlite().prepare(
+      `UPDATE participants
+       SET wave_unlocked_at = COALESCE(wave_unlocked_at, ?),
+           gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'code_sent' END,
+           fresh_code_requested_at = NULL
+       WHERE id = ?`,
+    );
+    for (const id of params.memberIds) {
+      stmt.run(params.unlockedAt, id);
+    }
+  }
+}
+
+export async function resetWaveEscrowForTomorrow(params: {
+  memberIds: string[];
+  newTargetDate: string;
+  newDayLabel: string;
+}): Promise<void> {
+  if (params.memberIds.length === 0) return;
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET pickup_code_text = NULL,
+           pickup_qr_image = NULL,
+           wave_code_submitted_at = NULL,
+           wave_unlocked_at = NULL,
+           fresh_code_requested_at = NULL,
+           wave_agreed_date = $1,
+           pickup_target_date = $1,
+           pickup_day_label = $2,
+           santa_reminded_day = NULL,
+           gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'pickup_day_chosen' END
+       WHERE id = ANY($3)`,
+      [params.newTargetDate, params.newDayLabel, params.memberIds],
+    );
+  } else {
+    const stmt = getSqlite().prepare(
+      `UPDATE participants
+       SET pickup_code_text = NULL,
+           pickup_qr_image = NULL,
+           wave_code_submitted_at = NULL,
+           wave_unlocked_at = NULL,
+           fresh_code_requested_at = NULL,
+           wave_agreed_date = ?,
+           pickup_target_date = ?,
+           pickup_day_label = ?,
+           santa_reminded_day = NULL,
+           gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'pickup_day_chosen' END
+       WHERE id = ?`,
+    );
+    for (const id of params.memberIds) {
+      stmt.run(params.newTargetDate, params.newTargetDate, params.newDayLabel, id);
+    }
+  }
+}
+
+export async function clearWaveEscrowOnly(waveGroupId: string): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET pickup_code_text = NULL,
+           pickup_qr_image = NULL,
+           wave_code_submitted_at = NULL,
+           wave_unlocked_at = NULL,
+           fresh_code_requested_at = NULL,
+           gift_status = CASE WHEN gift_status IN ('code_sent') THEN 'pickup_day_chosen' ELSE gift_status END
+       WHERE wave_group_id = $1 AND is_excluded = 0`,
+      [waveGroupId],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET pickup_code_text = NULL,
+             pickup_qr_image = NULL,
+             wave_code_submitted_at = NULL,
+             wave_unlocked_at = NULL,
+             fresh_code_requested_at = NULL,
+             gift_status = CASE WHEN gift_status IN ('code_sent') THEN 'pickup_day_chosen' ELSE gift_status END
+         WHERE wave_group_id = ? AND is_excluded = 0`,
+      )
+      .run(waveGroupId);
+  }
+}
+
+export async function markFreshCodeRequested(
+  recipientId: string,
+  requestedAt: string,
+): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET gift_status = 'pickup_day_chosen',
+           fresh_code_requested_at = $1,
+           pickup_code_text = NULL,
+           pickup_qr_image = NULL
+       WHERE id = $2`,
+      [requestedAt, recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET gift_status = 'pickup_day_chosen',
+             fresh_code_requested_at = ?,
+             pickup_code_text = NULL,
+             pickup_qr_image = NULL
+         WHERE id = ?`,
+      )
+      .run(requestedAt, recipientId);
+  }
+}
+
+export async function clearFreshCodeRequestedAndSave(params: {
+  recipientId: string;
+  codeText: string | null;
+  qrImage: string | null;
+}): Promise<void> {
+  const nowIso = new Date().toISOString();
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET gift_status = 'code_sent',
+           pickup_code_text = COALESCE($1, pickup_code_text),
+           pickup_qr_image = COALESCE($2, pickup_qr_image),
+           wave_code_submitted_at = COALESCE(wave_code_submitted_at, $3),
+           wave_unlocked_at = COALESCE(wave_unlocked_at, $3),
+           fresh_code_requested_at = NULL
+       WHERE id = $4`,
+      [params.codeText, params.qrImage, nowIso, params.recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET gift_status = 'code_sent',
+             pickup_code_text = COALESCE(?, pickup_code_text),
+             pickup_qr_image = COALESCE(?, pickup_qr_image),
+             wave_code_submitted_at = COALESCE(wave_code_submitted_at, ?),
+             wave_unlocked_at = COALESCE(wave_unlocked_at, ?),
+             fresh_code_requested_at = NULL
+         WHERE id = ?`,
+      )
+      .run(params.codeText, params.qrImage, nowIso, nowIso, params.recipientId);
+  }
+}
+
+export async function appendWaveRemindedToken(
+  participantId: string,
+  token: string,
+): Promise<void> {
+  const row = await getParticipantRowById(participantId);
+  if (!row) return;
+  const existing = (row.wave_reminded_mask || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (existing.includes(token)) return;
+  existing.push(token);
+  const nextMask = existing.slice(-40).join(',');
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET wave_reminded_mask = $1 WHERE id = $2', [
+      nextMask,
+      participantId,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET wave_reminded_mask = ? WHERE id = ?')
+      .run(nextMask, participantId);
+  }
+}
+
+export async function setWaveGroupDatesAdmin(params: {
+  waveGroupId: string;
+  targetDate: string;
+  dayLabel: string;
+}): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET wave_agreed_date = $1,
+           pickup_target_date = $1,
+           pickup_day_label = $2,
+           wave_vote = COALESCE(wave_vote, 'day1'),
+           gift_status = CASE WHEN gift_status IN ('arrived_pvz', 'pickup_day_chosen') THEN 'pickup_day_chosen' ELSE gift_status END,
+           santa_reminded_day = NULL
+       WHERE wave_group_id = $3 AND is_excluded = 0`,
+      [params.targetDate, params.dayLabel, params.waveGroupId],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET wave_agreed_date = ?,
+             pickup_target_date = ?,
+             pickup_day_label = ?,
+             wave_vote = COALESCE(wave_vote, 'day1'),
+             gift_status = CASE WHEN gift_status IN ('arrived_pvz', 'pickup_day_chosen') THEN 'pickup_day_chosen' ELSE gift_status END,
+             santa_reminded_day = NULL
+         WHERE wave_group_id = ? AND is_excluded = 0`,
+      )
+      .run(params.targetDate, params.targetDate, params.dayLabel, params.waveGroupId);
+  }
+}
+
+export async function bindParticipantChats(params: {
+  id: string;
+  telegramChatId?: string | null;
+  telegramUsername?: string | null;
+  maxChatId?: string | null;
+  maxDisplayName?: string | null;
+}): Promise<void> {
+  if (params.telegramChatId !== undefined) {
+    if (DB_ENGINE === 'postgres') {
+      await getPg().query(
+        `UPDATE participants
+         SET telegram_chat_id = $1,
+             telegram_username = COALESCE($2, telegram_username),
+             preferred_messenger = CASE WHEN $1 IS NOT NULL THEN 'telegram' ELSE preferred_messenger END
+         WHERE id = $3`,
+        [params.telegramChatId, params.telegramUsername ?? null, params.id],
+      );
+    } else {
+      getSqlite()
+        .prepare(
+          `UPDATE participants
+           SET telegram_chat_id = ?,
+               telegram_username = COALESCE(?, telegram_username),
+               preferred_messenger = CASE WHEN ? IS NOT NULL THEN 'telegram' ELSE preferred_messenger END
+           WHERE id = ?`,
+        )
+        .run(params.telegramChatId, params.telegramUsername ?? null, params.telegramChatId, params.id);
+    }
+  }
+  if (params.maxChatId !== undefined) {
+    if (DB_ENGINE === 'postgres') {
+      await getPg().query(
+        `UPDATE participants
+         SET max_chat_id = $1,
+             max_display_name = COALESCE($2, max_display_name)
+         WHERE id = $3`,
+        [params.maxChatId, params.maxDisplayName ?? null, params.id],
+      );
+    } else {
+      getSqlite()
+        .prepare(
+          `UPDATE participants
+           SET max_chat_id = ?,
+               max_display_name = COALESCE(?, max_display_name)
+           WHERE id = ?`,
+        )
+        .run(params.maxChatId, params.maxDisplayName ?? null, params.id);
+    }
+  }
+}
+
+export async function wipeTestParticipants(): Promise<number> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query('DELETE FROM participants WHERE is_test = 1 RETURNING id');
+    return res.rowCount || 0;
+  }
+  const sdb = getSqlite();
+  const cntRow = sdb
+    .prepare('SELECT COUNT(*) as cnt FROM participants WHERE is_test = 1')
+    .get() as { cnt: number };
+  sdb.prepare('DELETE FROM participants WHERE is_test = 1').run();
+  return Number(cntRow?.cnt || 0);
+}
+
+export async function getTestNotifications(limit = 60): Promise<
+  Array<{
+    id: string;
+    participantId: string;
+    participantNick: string;
+    channel: MessengerChannel;
+    title: string;
+    body: string;
+    deliveryStatus: string;
+    createdAt: string;
+  }>
+> {
+  const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+  let rows: Array<{
+    id: string;
+    participant_id: string;
+    nick: string;
+    channel: string;
+    title: string;
+    body: string;
+    delivery_status: string;
+    created_at: string;
+  }>;
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      `SELECT n.id, n.participant_id, p.nick, n.channel, n.title, n.body, n.delivery_status, n.created_at
+       FROM notifications n
+       INNER JOIN participants p ON p.id = n.participant_id
+       WHERE p.is_test = 1
+       ORDER BY n.created_at DESC
+       LIMIT $1`,
+      [safeLimit],
+    );
+    rows = res.rows;
+  } else {
+    rows = getSqlite()
+      .prepare(
+        `SELECT n.id, n.participant_id, p.nick, n.channel, n.title, n.body, n.delivery_status, n.created_at
+         FROM notifications n
+         INNER JOIN participants p ON p.id = n.participant_id
+         WHERE p.is_test = 1
+         ORDER BY n.created_at DESC
+         LIMIT ?`,
+      )
+      .all(safeLimit) as typeof rows;
+  }
+  return rows.map((r) => ({
+    id: r.id,
+    participantId: r.participant_id,
+    participantNick: r.nick,
+    channel: r.channel === 'max' ? 'max' : 'telegram',
+    title: r.title,
+    body: r.body,
+    deliveryStatus: r.delivery_status,
+    createdAt: r.created_at,
+  }));
+}
+
+export async function setOrderedAtForTest(
+  participantId: string,
+  orderedAtIso: string,
+): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET ordered_at = $1 WHERE id = $2', [
+      orderedAtIso,
+      participantId,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET ordered_at = ? WHERE id = ?')
+      .run(orderedAtIso, participantId);
+  }
+}
+
+export async function setWaveVoteStartedAtForTest(
+  participantId: string,
+  startedAtIso: string,
+): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET wave_vote_started_at = $1 WHERE id = $2', [
+      startedAtIso,
+      participantId,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET wave_vote_started_at = ? WHERE id = ?')
+      .run(startedAtIso, participantId);
+  }
+}
+
+export async function setFreshCodeRequestedAtForTest(
+  participantId: string,
+  requestedAtIso: string,
+): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET fresh_code_requested_at = $1 WHERE id = $2', [
+      requestedAtIso,
+      participantId,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET fresh_code_requested_at = ? WHERE id = ?')
+      .run(requestedAtIso, participantId);
+  }
 }
 
 export interface LinkedBotUser {
@@ -1289,14 +2090,53 @@ export interface LinkedBotUser {
   building: number;
 }
 
+export async function updateParticipantMessengerProfile(
+  id: string,
+  patch: { telegramUsername?: string | null; maxDisplayName?: string | null },
+): Promise<void> {
+  const tgUsername =
+    patch.telegramUsername !== undefined
+      ? patch.telegramUsername?.trim().replace(/^@/, '') || null
+      : undefined;
+  const maxName =
+    patch.maxDisplayName !== undefined ? patch.maxDisplayName?.trim() || null : undefined;
+
+  if (tgUsername !== undefined) {
+    if (DB_ENGINE === 'postgres') {
+      await getPg().query('UPDATE participants SET telegram_username = $1 WHERE id = $2', [
+        tgUsername,
+        id,
+      ]);
+    } else {
+      getSqlite()
+        .prepare('UPDATE participants SET telegram_username = ? WHERE id = ?')
+        .run(tgUsername, id);
+    }
+  }
+  if (maxName !== undefined) {
+    if (DB_ENGINE === 'postgres') {
+      await getPg().query('UPDATE participants SET max_display_name = $1 WHERE id = $2', [
+        maxName,
+        id,
+      ]);
+    } else {
+      getSqlite()
+        .prepare('UPDATE participants SET max_display_name = ? WHERE id = ?')
+        .run(maxName, id);
+    }
+  }
+}
+
 export async function linkTelegramByToken(
   token: string,
   chatId: string,
+  telegramUsername?: string | null,
 ): Promise<LinkedBotUser | null> {
+  const cleanUser = telegramUsername ? telegramUsername.trim().replace(/^@/, '') || null : null;
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query(
-      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram' WHERE telegram_link_token = $2 RETURNING id, nick, pin_code, district, building",
-      [chatId, token],
+      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram', telegram_username = COALESCE($3, telegram_username) WHERE telegram_link_token = $2 RETURNING id, nick, pin_code, district, building",
+      [chatId, token, cleanUser],
     );
     const r = res.rows[0] as
       | { id: string; nick: string; pin_code: string; district: string | null; building: number }
@@ -1318,8 +2158,10 @@ export async function linkTelegramByToken(
     | undefined;
   if (!row) return null;
   sdb
-    .prepare("UPDATE participants SET telegram_chat_id = ?, preferred_messenger = 'telegram' WHERE id = ?")
-    .run(chatId, row.id);
+    .prepare(
+      "UPDATE participants SET telegram_chat_id = ?, preferred_messenger = 'telegram', telegram_username = COALESCE(?, telegram_username) WHERE id = ?",
+    )
+    .run(chatId, cleanUser, row.id);
   return {
     id: row.id,
     nick: row.nick,
@@ -1332,11 +2174,13 @@ export async function linkTelegramByToken(
 export async function linkTelegramByNick(
   nick: string,
   chatId: string,
+  telegramUsername?: string | null,
 ): Promise<LinkedBotUser | null> {
+  const cleanUser = telegramUsername ? telegramUsername.trim().replace(/^@/, '') || null : null;
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query(
-      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram' WHERE LOWER(nick) = LOWER($2) RETURNING id, nick, pin_code, district, building",
-      [chatId, nick],
+      "UPDATE participants SET telegram_chat_id = $1, preferred_messenger = 'telegram', telegram_username = COALESCE($3, telegram_username) WHERE LOWER(nick) = LOWER($2) RETURNING id, nick, pin_code, district, building",
+      [chatId, nick, cleanUser],
     );
     const r = res.rows[0] as
       | { id: string; nick: string; pin_code: string; district: string | null; building: number }
@@ -1358,8 +2202,10 @@ export async function linkTelegramByNick(
     | undefined;
   if (!row) return null;
   sdb
-    .prepare("UPDATE participants SET telegram_chat_id = ?, preferred_messenger = 'telegram' WHERE id = ?")
-    .run(chatId, row.id);
+    .prepare(
+      "UPDATE participants SET telegram_chat_id = ?, preferred_messenger = 'telegram', telegram_username = COALESCE(?, telegram_username) WHERE id = ?",
+    )
+    .run(chatId, cleanUser, row.id);
   return {
     id: row.id,
     nick: row.nick,
@@ -1372,11 +2218,13 @@ export async function linkTelegramByNick(
 export async function linkMaxByToken(
   token: string,
   chatId: string,
+  maxDisplayName?: string | null,
 ): Promise<LinkedBotUser | null> {
+  const cleanMaxName = maxDisplayName?.trim() || null;
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query(
-      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max' WHERE telegram_link_token = $2 RETURNING id, nick, pin_code, district, building",
-      [chatId, token],
+      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max', max_display_name = COALESCE($3, max_display_name) WHERE telegram_link_token = $2 RETURNING id, nick, pin_code, district, building",
+      [chatId, token, cleanMaxName],
     );
     const r = res.rows[0] as
       | { id: string; nick: string; pin_code: string; district: string | null; building: number }
@@ -1398,8 +2246,10 @@ export async function linkMaxByToken(
     | undefined;
   if (!row) return null;
   sdb
-    .prepare("UPDATE participants SET max_chat_id = ?, preferred_messenger = 'max' WHERE id = ?")
-    .run(chatId, row.id);
+    .prepare(
+      "UPDATE participants SET max_chat_id = ?, preferred_messenger = 'max', max_display_name = COALESCE(?, max_display_name) WHERE id = ?",
+    )
+    .run(chatId, cleanMaxName, row.id);
   return {
     id: row.id,
     nick: row.nick,
@@ -1412,11 +2262,13 @@ export async function linkMaxByToken(
 export async function linkMaxByNick(
   nick: string,
   chatId: string,
+  maxDisplayName?: string | null,
 ): Promise<LinkedBotUser | null> {
+  const cleanMaxName = maxDisplayName?.trim() || null;
   if (DB_ENGINE === 'postgres') {
     const res = await getPg().query(
-      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max' WHERE LOWER(nick) = LOWER($2) RETURNING id, nick, pin_code, district, building",
-      [chatId, nick],
+      "UPDATE participants SET max_chat_id = $1, preferred_messenger = 'max', max_display_name = COALESCE($3, max_display_name) WHERE LOWER(nick) = LOWER($2) RETURNING id, nick, pin_code, district, building",
+      [chatId, nick, cleanMaxName],
     );
     const r = res.rows[0] as
       | { id: string; nick: string; pin_code: string; district: string | null; building: number }
@@ -1438,8 +2290,10 @@ export async function linkMaxByNick(
     | undefined;
   if (!row) return null;
   sdb
-    .prepare("UPDATE participants SET max_chat_id = ?, preferred_messenger = 'max' WHERE id = ?")
-    .run(chatId, row.id);
+    .prepare(
+      "UPDATE participants SET max_chat_id = ?, preferred_messenger = 'max', max_display_name = COALESCE(?, max_display_name) WHERE id = ?",
+    )
+    .run(chatId, cleanMaxName, row.id);
   return {
     id: row.id,
     nick: row.nick,
