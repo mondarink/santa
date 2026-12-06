@@ -726,7 +726,7 @@ export function PairingView({
                 <button
                   onClick={() =>
                     copyText(
-                      `Тайный Санта! Вы дарите подарок соседу ${selectedRecipient.nick} (${getHouseName(selectedRecipient.building)}, подъезд ${selectedRecipient.entrance}).\nИнтересы: ${selectedRecipient.interests}\nПожелания: ${selectedRecipient.wishes}\nЗакажите подарок (800–1000 ₽) до 21 декабря (доставка до 27 дек) на WB (${getDistrictPvzSummary('wb', selectedRecipient.district)}) или Ozon (${getDistrictPvzSummary('ozon', selectedRecipient.district)}) — выбирайте ПВЗ без ваших личных покупок и отметьте «Я заказал подарок».`,
+                      `Тайный Санта! Вы дарите подарок соседу ${selectedRecipient.nick} (${getHouseName(selectedRecipient.building)}, подъезд ${selectedRecipient.entrance}).\nИнтересы: ${selectedRecipient.interests}\nПожелания: ${selectedRecipient.wishes}\nЗакажите подарок (800–1000 ₽) с 11 до 15 декабря (доставка до 27 дек) на WB (${getDistrictPvzSummary('wb', selectedRecipient.district)}) или Ozon (${getDistrictPvzSummary('ozon', selectedRecipient.district)}) — выбирайте ПВЗ без ваших личных покупок и отметьте «Я заказал подарок».`,
                       'santa-msg',
                     )
                   }
@@ -756,7 +756,7 @@ export function PairingView({
                 </p>
                 <p>
                   <strong>Способ вручения ({getDistrictMeta(selectedRecipient.district).shortName}):</strong>{' '}
-                  заказ до 21 дек на WB ({getDistrictPvzSummary('wb', selectedRecipient.district)})
+                  заказ 11–15 дек на WB ({getDistrictPvzSummary('wb', selectedRecipient.district)})
                   или Ozon ({getDistrictPvzSummary('ozon', selectedRecipient.district)}) + отметка «Я
                   заказал» и одновременная выдача кодов в выбранный волной день.
                 </p>

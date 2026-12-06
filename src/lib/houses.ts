@@ -64,9 +64,9 @@ export const PREOBRAZ_HOUSES: YardHouse[] = [
 
 export const ALL_HOUSES: YardHouse[] = [...YARD_HOUSES, ...PREOBRAZ_HOUSES];
 
-export const ORDER_DEADLINE_LABEL = '21 декабря';
-export const AUTO_EXCLUDE_DEADLINE_LABEL = '24 декабря (20:00)';
-export const DEFAULT_AUTO_EXCLUDE_ISO = '2026-12-24T20:00:00+07:00';
+export const ORDER_DEADLINE_LABEL = '15 декабря';
+export const AUTO_EXCLUDE_DEADLINE_LABEL = '18 декабря (20:00)';
+export const DEFAULT_AUTO_EXCLUDE_ISO = '2026-12-18T20:00:00+07:00';
 
 export const WB_PVZ_ADDRESSES = [
   'ул. Подзолкова, 3в',

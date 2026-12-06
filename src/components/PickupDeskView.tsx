@@ -84,10 +84,10 @@ export function PickupDeskView({
   const districtAutoExcludedAt = districtState?.autoExcludedAt ?? null;
 
   const initialKrasnoyarsk = useMemo(() => {
-    const raw = settings.autoExcludeDeadlineIso || '2026-12-24T20:00:00+07:00';
+    const raw = settings.autoExcludeDeadlineIso || '2026-12-18T20:00:00+07:00';
     const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(raw);
     return {
-      date: match?.[1] ?? '2026-12-24',
+      date: match?.[1] ?? '2026-12-18',
       time: match?.[2] ?? '20:00',
     };
   }, [settings.autoExcludeDeadlineIso]);
@@ -275,7 +275,7 @@ export function PickupDeskView({
           <div className="space-y-1">
             <div className="inline-flex items-center gap-2 text-xs font-bold text-orange-700">
               <Megaphone className="w-4 h-4" />
-              Контроль сроков заказа · {districtMeta.shortName} (до 21 декабря)
+              Контроль сроков заказа · {districtMeta.shortName} (11–15 декабря)
             </div>
             <h2 className="text-base font-bold text-slate-900">
               Напомнить Сантам оформить заказ на Wildberries или Ozon
