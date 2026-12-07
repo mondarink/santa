@@ -21,7 +21,10 @@ const GIFT_FRIENDLY_CATEGORY_IDS = [
 ];
 
 const NON_GIFT_BLOCKLIST_RE =
-  /грунт-эмаль|краска\s+по|эмаль\s+пф|шпаклев|герметик|саморез|дюбель|анкер|свеча\s+зажиган|свечи\s+зажиган|тормозн|маслян.*фильтр|салонный\s+фильтр|воздушный\s+фильтр|антифриз|тосол|подгузник|прокладк|тампон|18\+|лубрикант|презерватив|клизма|от\s+таракан|от\s+грызун|от\s+клещ|гербицид|инсектицид|удобрен|корм\s+для\s+сельскохоз|комбикорм|шприц|катетер/i;
+  /грунт-эмаль|эмаль\s+пф|эмаль\s+.*\s+для\s+(?:труб|радиатор|металл|пола|стен)|акриловая\s+краска|краска\s+(?:по|для)\s+(?:стен|обо|металл|дерев|труб|потолк|фасад)|шпаклев|герметик|саморез|дюбель|анкер|свеча\s+зажиган|свечи\s+зажиган|тормозн|маслян.*фильтр|салонный\s+фильтр|воздушный\s+фильтр|антифриз|тосол|подгузник|прокладк|тампон|18\+|лубрикант|презерватив|клизма|от\s+таракан|от\s+грызун|от\s+клещ|гербицид|инсектицид|удобрен|корм\s+для\s+сельскохоз|комбикорм|шприц|катетер/i;
+
+const NON_GIFT_CATEGORY_RE =
+  /строитель|отделочн|ремонт|сантехник|крепеж|инструмент|автотовар|автозапчаст|шины|диски|спецодежд|товары\s+для\s+взросл|интим|лекарств|медицин|ветеринар|сельскохоз|ритуальн/i;
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -135,7 +138,7 @@ async function takprodamGet(
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 16_000);
+  const timer = setTimeout(() => controller.abort(), 30_000);
   try {
     const res = await fetch(url.toString(), {
       method: 'GET',
@@ -173,6 +176,12 @@ async function takprodamGet(
     }
 
     return parsed;
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError' && attempt < 1) {
+      await sleepMs(800);
+      return takprodamGet(endpointPath, params, attempt + 1);
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -512,6 +521,11 @@ export async function syncTakprodamCatalog(options?: {
     } else if (raw.product_category !== undefined && raw.product_category !== null) {
       const catKey = String(raw.product_category);
       categoryTitle = categories.get(catKey) || (Number.isNaN(Number(catKey)) ? catKey : '');
+    }
+
+    if (!raw.favorite && categoryTitle && NON_GIFT_CATEGORY_RE.test(normalizeRu(categoryTitle))) {
+      skippedInvalidCount += 1;
+      continue;
     }
 
     const marketplace = mapMarketplaceName(raw.marketplace_title, fallbackMarket);
