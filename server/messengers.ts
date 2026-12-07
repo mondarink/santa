@@ -1032,7 +1032,9 @@ export async function buildWaveSummaryForParticipant(
   }
 
   const byId = new Map((allRows ?? waveRows).map((r) => [r.id, r]));
-  const myTarget = me.assigned_recipient_id ? byId.get(me.assigned_recipient_id) : undefined;
+  const myTarget = me.assigned_recipient_id
+    ? (byId.get(me.assigned_recipient_id) ?? (await getParticipantRowById(me.assigned_recipient_id)))
+    : undefined;
   const arrivedCount = waveRows.filter((m) => isGiftArrivedOrBeyond(m.gift_status)).length;
   const votedCount = waveRows.filter((m) => Boolean(m.wave_vote)).length;
   const submittedCount = waveRows.filter(
@@ -1182,13 +1184,20 @@ export async function evaluateWaveReadiness(waveGroupId: string): Promise<void> 
   const alreadyStarted = members.some((m) => Boolean(m.wave_vote_started_at) || Boolean(m.wave_agreed_date));
   if (alreadyStarted) {
     const agreedDate = members.find((m) => m.wave_agreed_date)?.wave_agreed_date;
-    const agreedLabel = members.find((m) => m.pickup_day_label)?.pickup_day_label;
-    if (agreedDate && agreedLabel) {
-      const missingSync = members.filter((m) => m.gift_status === 'arrived_pvz');
+    if (!agreedDate) {
+      await resolveWaveVoteIfComplete(waveGroupId);
+    }
+    const refreshedAfterResolve = !agreedDate
+      ? (await getParticipantsByWaveGroupId(waveGroupId)).filter((m) => !m.is_excluded && !m.is_reserve_santa)
+      : members;
+    const finalAgreedDate = refreshedAfterResolve.find((m) => m.wave_agreed_date)?.wave_agreed_date;
+    const agreedLabel = refreshedAfterResolve.find((m) => m.pickup_day_label)?.pickup_day_label;
+    if (finalAgreedDate && agreedLabel) {
+      const missingSync = refreshedAfterResolve.filter((m) => m.gift_status === 'arrived_pvz');
       if (missingSync.length > 0) {
         await resolveWaveAgreedDay({
           memberIds: missingSync.map((m) => m.id),
-          agreedDate,
+          agreedDate: finalAgreedDate,
           dayLabel: agreedLabel,
         });
       }
@@ -1642,11 +1651,12 @@ export async function processSantaSendCode(params: {
   const rec = await getRecipientForSanta(santa);
   if (!rec) return { ok: false, error: 'Получатель пока не назначен.' };
 
-  if (rec.gift_status !== 'pickup_day_chosen' && rec.gift_status !== 'code_sent') {
+  const canResendOnIssue = rec.gift_status === 'issue' && Boolean(rec.order_marketplace);
+  if (rec.gift_status !== 'pickup_day_chosen' && rec.gift_status !== 'code_sent' && !canResendOnIssue) {
     return {
       ok: false,
       error:
-        rec.gift_status === 'pending'
+        rec.gift_status === 'pending' || rec.gift_status === 'issue'
           ? 'Сначала выберите маркетплейс и ПВЗ, когда оформите заказ.'
           : rec.gift_status === 'ordered'
             ? 'Сначала нажмите «Подарок приехал в ПВЗ», когда заказ доедет.'
@@ -1704,24 +1714,34 @@ export async function processSantaSendCode(params: {
     ).length;
 
     if (submittedCount < totalCount) {
-      // Progress notice to other wave members without revealing any escrow code
-      for (const m of refreshedMembers) {
-        if (m.id === santa.id) continue;
-        const mTarget = refreshedMembers.find((t) => t.id === m.assigned_recipient_id);
-        const mHasSubmitted = Boolean(mTarget?.wave_code_submitted_at);
-        if (!mHasSubmitted) {
-          await notifyParticipant({
-            participantId: m.id,
-            title: `🔐 В вашей волне уже сдано кодов: ${submittedCount} из ${totalCount}`,
-            body:
-              `Один из участников уже загрузил код выдачи в сейф!\n` +
-              `Отправьте код для вашего получателя кнопкой ниже — и как только сдадут все ${totalCount} человек, подарки откроются одновременно!`,
-            buttons: [
-              [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
-              [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
-            ],
-          });
-        }
+      // Progress notice to Santas of this wave's remaining recipients (even if cross-wave spliced) without revealing any code
+      const allActive = (await getAllParticipantRows()).filter(
+        (r) => !r.is_excluded && !r.is_reserve_santa,
+      );
+      const santaByRecId = new Map<string, ParticipantRow>();
+      for (const s of allActive) {
+        if (s.assigned_recipient_id) santaByRecId.set(s.assigned_recipient_id, s);
+      }
+      for (const targetRec of refreshedMembers) {
+        const hasSubmitted = Boolean(
+          targetRec.wave_code_submitted_at ||
+            targetRec.gift_status === 'code_sent' ||
+            targetRec.gift_status === 'picked_up',
+        );
+        if (hasSubmitted) continue;
+        const pendingSanta = santaByRecId.get(targetRec.id);
+        if (!pendingSanta || pendingSanta.id === santa.id) continue;
+        await notifyParticipant({
+          participantId: pendingSanta.id,
+          title: `🔐 В вашей волне уже сдано кодов: ${submittedCount} из ${totalCount}`,
+          body:
+            `Один из участников уже загрузил код выдачи в сейф!\n` +
+            `Отправьте код для вашего получателя кнопкой ниже — и как только сдадут все ${totalCount} человек, подарки откроются одновременно!`,
+          buttons: [
+            [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
+            [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+          ],
+        });
       }
       return { ok: true, mode: 'escrow_pending', submittedCount, totalCount };
     }
@@ -1988,6 +2008,14 @@ export async function runWaveSchedulerTick(options?: {
     freshWaves.set(r.wave_group_id, list);
   }
 
+  const santaByRecId = new Map<string, ParticipantRow>();
+  const freshById = new Map(freshWaveRows.map((r) => [r.id, r]));
+  for (const r of freshWaveRows) {
+    if (!r.is_excluded && !r.is_reserve_santa && r.assigned_recipient_id) {
+      santaByRecId.set(r.assigned_recipient_id, r);
+    }
+  }
+
   for (const [waveId, members] of freshWaves.entries()) {
     if (members.length < 2) continue;
     const agreedDate = members.find((m) => m.wave_agreed_date)?.wave_agreed_date;
@@ -2014,15 +2042,22 @@ export async function runWaveSchedulerTick(options?: {
         const honestSantas: ParticipantRow[] = [];
         const lazySantas: ParticipantRow[] = [];
 
-        for (const m of members) {
-          await appendWaveRemindedToken(m.id, `cutoff1405:${todayIso}`);
-          const target = m.assigned_recipient_id ? byId.get(m.assigned_recipient_id) : undefined;
-          const targetSubmitted = Boolean(target?.wave_code_submitted_at);
+        for (const recMember of members) {
+          await appendWaveRemindedToken(recMember.id, `cutoff1405:${todayIso}`);
+          const santaForRec = recMember.covered_by_reserve_id
+            ? freshById.get(recMember.covered_by_reserve_id)
+            : santaByRecId.get(recMember.id);
+          if (!santaForRec) continue;
+          const targetSubmitted = Boolean(
+            recMember.wave_code_submitted_at ||
+              recMember.gift_status === 'code_sent' ||
+              recMember.gift_status === 'picked_up',
+          );
           if (targetSubmitted) {
-            honestSantas.push(m);
+            honestSantas.push(santaForRec);
           } else {
-            lazySantas.push(m);
-            laggardSantas.push(m.nick);
+            lazySantas.push(santaForRec);
+            laggardSantas.push(santaForRec.nick);
           }
         }
 
@@ -2066,17 +2101,22 @@ export async function runWaveSchedulerTick(options?: {
       continue;
     }
 
-    for (const m of members) {
-      const target = m.assigned_recipient_id ? byId.get(m.assigned_recipient_id) : undefined;
-      if (!target || target.wave_code_submitted_at) continue;
-      const mask = parseRemindedMask(m.wave_reminded_mask);
+    for (const target of members) {
+      if (target.wave_code_submitted_at || target.gift_status === 'code_sent' || target.gift_status === 'picked_up') {
+        continue;
+      }
+      const santaForRec = target.covered_by_reserve_id
+        ? freshById.get(target.covered_by_reserve_id)
+        : santaByRecId.get(target.id);
+      if (!santaForRec) continue;
+      const mask = parseRemindedMask(santaForRec.wave_reminded_mask);
       const mpLabel = formatMarketplaceLabel(target.order_marketplace);
       const pvz = target.order_pvz_address || 'ПВЗ';
 
       if (do1330 && !mask.has(`cutoff1330:${todayIso}`)) {
-        await appendWaveRemindedToken(m.id, `cutoff1330:${todayIso}`);
+        await appendWaveRemindedToken(santaForRec.id, `cutoff1330:${todayIso}`);
         await notifyParticipant({
-          participantId: m.id,
+          participantId: santaForRec.id,
           title: '⏳ Осталось 30 минут (до 14:00) — вся волна ждёт только вас!',
           body:
             `Пожалуйста, откройте ${mpLabel} и отправьте код выдачи для ${target.nick} (ПВЗ: ${pvz}).\n` +
@@ -2086,11 +2126,11 @@ export async function runWaveSchedulerTick(options?: {
           ],
         });
         actionsTriggered += 1;
-        summary.push(`Пинок 13:30 для ${m.nick}`);
+        summary.push(`Пинок 13:30 для ${santaForRec.nick}`);
       } else if (do1200 && !mask.has(`cutoff1200:${todayIso}`)) {
-        await appendWaveRemindedToken(m.id, `cutoff1200:${todayIso}`);
+        await appendWaveRemindedToken(santaForRec.id, `cutoff1200:${todayIso}`);
         await notifyParticipant({
-          participantId: m.id,
+          participantId: santaForRec.id,
           title: '🔔 Ждём ваш код выдачи к 14:00',
           body:
             `Другие участники волны уже сдают коды в сейф. Откройте ${mpLabel} и отправьте код для ${target.nick} (${pvz}), чтобы открыть подарки всей волне!`,
@@ -2099,12 +2139,12 @@ export async function runWaveSchedulerTick(options?: {
           ],
         });
         actionsTriggered += 1;
-        summary.push(`Напоминание 12:00 для ${m.nick}`);
+        summary.push(`Напоминание 12:00 для ${santaForRec.nick}`);
       } else if (do0900 && !mask.has(`day0900:${todayIso}`)) {
-        await appendWaveRemindedToken(m.id, `day0900:${todayIso}`);
+        await appendWaveRemindedToken(santaForRec.id, `day0900:${todayIso}`);
         await notifyParticipant({
-          participantId: m.id,
-          title: `☀️ Доброе утро! Сегодня день выдачи вашей волны (${m.pickup_day_label || todayIso})`,
+          participantId: santaForRec.id,
+          title: `☀️ Доброе утро! Сегодня день выдачи вашей волны (${target.pickup_day_label || todayIso})`,
           body:
             `⚠️ Важно: на ПВЗ ${mpLabel} (${pvz}) не должно быть ваших личных заказов!\n\n` +
             `Откройте ${mpLabel} и отправьте код выдачи для вашего получателя до 14:00.\n` +
@@ -2115,7 +2155,7 @@ export async function runWaveSchedulerTick(options?: {
           ],
         });
         actionsTriggered += 1;
-        summary.push(`Утро 09:00 для ${m.nick}`);
+        summary.push(`Утро 09:00 для ${santaForRec.nick}`);
       }
     }
   }

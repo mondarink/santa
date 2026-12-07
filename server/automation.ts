@@ -11,6 +11,7 @@ import {
   resetGiftStateToPending,
   saveSettings,
   setParticipantExcluded,
+  setParticipantWaveGroupId,
   type ParticipantRow,
 } from './db.ts';
 import {
@@ -105,76 +106,128 @@ export async function excludeAndSpliceBatch(
   let transferredCount = 0;
   let reassignedCount = 0;
 
-  for (const district of DISTRICT_IDS) {
-    const districtRows = allRows.filter(
-      (r) => normalizeDistrictId(r.district, Number(r.building)) === district,
-    );
-    const districtTargetIds = new Set(
-      [...targetSet].filter((id) => {
-        const row = byId.get(id);
-        return row && normalizeDistrictId(row.district, Number(row.building)) === district;
-      }),
-    );
-    if (districtTargetIds.size === 0) continue;
+  for (const isTestGroup of [false, true]) {
+    for (const district of DISTRICT_IDS) {
+      const districtRows = allRows.filter(
+        (r) =>
+          Boolean(r.is_test) === isTestGroup &&
+          normalizeDistrictId(r.district, Number(r.building)) === district,
+      );
+      const districtTargetIds = new Set(
+        [...targetSet].filter((id) => {
+          const row = byId.get(id);
+          return (
+            row &&
+            Boolean(row.is_test) === isTestGroup &&
+            normalizeDistrictId(row.district, Number(row.building)) === district
+          );
+        }),
+      );
+      if (districtTargetIds.size === 0) continue;
 
-    // Walk from every active non-excluded Santa in this district whose current target is in districtTargetIds
-    const activeOuterSantas = districtRows.filter(
-      (r) =>
-        !r.is_excluded &&
-        !r.is_reserve_santa &&
-        !districtTargetIds.has(r.id) &&
-        r.assigned_recipient_id &&
-        districtTargetIds.has(r.assigned_recipient_id),
-    );
+      // Walk from every active non-excluded Santa in this district whose current target is in districtTargetIds
+      const activeOuterSantas = districtRows.filter(
+        (r) =>
+          !r.is_excluded &&
+          !r.is_reserve_santa &&
+          !districtTargetIds.has(r.id) &&
+          r.assigned_recipient_id &&
+          districtTargetIds.has(r.assigned_recipient_id),
+      );
 
-    for (const santaA of activeOuterSantas) {
-      const headId = santaA.assigned_recipient_id!;
-      const head = byId.get(headId);
-      if (!head) continue;
+      const plannedPairs: Array<{
+        santaA: ParticipantRow;
+        head: ParticipantRow;
+        recipientB: ParticipantRow | undefined;
+      }> = [];
 
-      // Follow chain through consecutive excluded participants until first active non-excluded recipient B in the same district
-      const chainVisited = new Set<string>([santaA.id]);
-      let curr: ParticipantRow | undefined = head;
-      while (curr && districtTargetIds.has(curr.id) && !chainVisited.has(curr.id)) {
-        chainVisited.add(curr.id);
-        handledChainHeads.add(curr.id);
-        const nextRow: ParticipantRow | undefined = curr.assigned_recipient_id
-          ? byId.get(curr.assigned_recipient_id)
-          : undefined;
-        curr =
-          nextRow && normalizeDistrictId(nextRow.district, Number(nextRow.building)) === district
-            ? nextRow
+      for (const santaA of activeOuterSantas) {
+        const headId = santaA.assigned_recipient_id!;
+        const head = byId.get(headId);
+        if (!head) continue;
+
+        // Follow chain through consecutive excluded participants until first active non-excluded recipient B in the same district
+        const chainVisited = new Set<string>([santaA.id]);
+        let curr: ParticipantRow | undefined = head;
+        while (curr && districtTargetIds.has(curr.id) && !chainVisited.has(curr.id)) {
+          chainVisited.add(curr.id);
+          handledChainHeads.add(curr.id);
+          const nextRow: ParticipantRow | undefined = curr.assigned_recipient_id
+            ? byId.get(curr.assigned_recipient_id)
             : undefined;
+          curr =
+            nextRow &&
+            Boolean(nextRow.is_test) === isTestGroup &&
+            normalizeDistrictId(nextRow.district, Number(nextRow.building)) === district
+              ? nextRow
+              : undefined;
+        }
+
+        let recipientB: ParticipantRow | undefined =
+          curr &&
+          !curr.is_excluded &&
+          !districtTargetIds.has(curr.id) &&
+          curr.id !== santaA.id &&
+          Boolean(curr.is_test) === isTestGroup &&
+          normalizeDistrictId(curr.district, Number(curr.building)) === district
+            ? curr
+            : undefined;
+
+        // If B already has an active gift or no valid B, prefer same-wave neighbor first, then same-district neighbor
+        if (
+          !recipientB ||
+          !needsGift(recipientB, districtTargetIds, santaByRecipientId) ||
+          claimedRecipientIds.has(recipientB.id)
+        ) {
+          recipientB =
+            (santaA.wave_group_id
+              ? districtRows.find(
+                  (r) =>
+                    r.id !== santaA.id &&
+                    r.wave_group_id === santaA.wave_group_id &&
+                    needsGift(r, districtTargetIds, santaByRecipientId) &&
+                    !claimedRecipientIds.has(r.id),
+                )
+              : undefined) ??
+            districtRows.find(
+              (r) =>
+                r.id !== santaA.id &&
+                needsGift(r, districtTargetIds, santaByRecipientId) &&
+                !claimedRecipientIds.has(r.id),
+            );
+        }
+
+        if (recipientB) {
+          claimedRecipientIds.add(recipientB.id);
+        }
+        plannedPairs.push({ santaA, head, recipientB });
       }
 
-      let recipientB: ParticipantRow | undefined =
-        curr &&
-        !curr.is_excluded &&
-        !districtTargetIds.has(curr.id) &&
-        curr.id !== santaA.id &&
-        normalizeDistrictId(curr.district, Number(curr.building)) === district
-          ? curr
-          : undefined;
-
-      // If B already has an active gift or no valid B, pick fallback neighbor needing a gift in the SAME district
-      if (
-        !recipientB ||
-        !needsGift(recipientB, districtTargetIds, santaByRecipientId) ||
-        claimedRecipientIds.has(recipientB.id)
-      ) {
-        recipientB = districtRows.find(
-          (r) =>
-            r.id !== santaA.id &&
-            needsGift(r, districtTargetIds, santaByRecipientId) &&
-            !claimedRecipientIds.has(r.id),
+      // Resolve any tail self-loop (where the only remaining recipient needing a gift is santaA itself) by swapping with another pair
+      for (const bad of plannedPairs) {
+        if (bad.recipientB) continue;
+        if (!needsGift(bad.santaA, districtTargetIds, santaByRecipientId) || claimedRecipientIds.has(bad.santaA.id)) {
+          continue;
+        }
+        const donor = plannedPairs.find(
+          (other) =>
+            other !== bad &&
+            other.recipientB &&
+            other.recipientB.id !== bad.santaA.id &&
+            other.santaA.id !== bad.santaA.id,
         );
+        if (donor && donor.recipientB) {
+          bad.recipientB = donor.recipientB;
+          donor.recipientB = bad.santaA;
+          claimedRecipientIds.add(bad.santaA.id);
+        }
       }
 
-    const activeGiftOnHead = hasActiveGiftPayload(head);
+      for (const { santaA, head, recipientB } of plannedPairs) {
+        const activeGiftOnHead = hasActiveGiftPayload(head);
 
-    if (recipientB) {
-      claimedRecipientIds.add(recipientB.id);
-      await reassignSantaRecipient(santaA.id, recipientB.id);
+        if (recipientB) {
+          await reassignSantaRecipient(santaA.id, recipientB.id);
       reassignedCount += 1;
 
       const bHouse = getHouseName(Number(recipientB.building));
@@ -336,47 +389,51 @@ export async function excludeAndSpliceBatch(
     }
   }
 
-  // Handle rare case: excluded node was covered by a Reserve Santa directly (scoped per district)
-    for (const xId of districtTargetIds) {
-      const x = byId.get(xId)!;
-      if (!x.covered_by_reserve_id || handledChainHeads.has(xId) || !hasActiveGiftPayload(x)) continue;
-      let curr: ParticipantRow | undefined = x.assigned_recipient_id
-        ? byId.get(x.assigned_recipient_id)
-        : undefined;
-      const seen = new Set<string>([x.id]);
-      while (curr && districtTargetIds.has(curr.id) && !seen.has(curr.id)) {
-        seen.add(curr.id);
-        const nextRow = curr.assigned_recipient_id ? byId.get(curr.assigned_recipient_id) : undefined;
-        curr =
-          nextRow && normalizeDistrictId(nextRow.district, Number(nextRow.building)) === district
-            ? nextRow
-            : undefined;
-      }
-      const targetB =
-        curr &&
-        normalizeDistrictId(curr.district, Number(curr.building)) === district &&
-        needsGift(curr, districtTargetIds, santaByRecipientId) &&
-        !claimedRecipientIds.has(curr.id)
-          ? curr
-          : districtRows.find(
-              (r) => needsGift(r, districtTargetIds, santaByRecipientId) && !claimedRecipientIds.has(r.id),
-            );
+      // Handle rare case: excluded node was covered by a Reserve Santa directly (scoped per district)
+      for (const xId of districtTargetIds) {
+        const x = byId.get(xId)!;
+        if (!x.covered_by_reserve_id || handledChainHeads.has(xId) || !hasActiveGiftPayload(x)) continue;
+        let curr: ParticipantRow | undefined = x.assigned_recipient_id
+          ? byId.get(x.assigned_recipient_id)
+          : undefined;
+        const seen = new Set<string>([x.id]);
+        while (curr && districtTargetIds.has(curr.id) && !seen.has(curr.id)) {
+          seen.add(curr.id);
+          const nextRow = curr.assigned_recipient_id ? byId.get(curr.assigned_recipient_id) : undefined;
+          curr =
+            nextRow &&
+            Boolean(nextRow.is_test) === isTestGroup &&
+            normalizeDistrictId(nextRow.district, Number(nextRow.building)) === district
+              ? nextRow
+              : undefined;
+        }
+        const targetB =
+          curr &&
+          Boolean(curr.is_test) === isTestGroup &&
+          normalizeDistrictId(curr.district, Number(curr.building)) === district &&
+          needsGift(curr, districtTargetIds, santaByRecipientId) &&
+          !claimedRecipientIds.has(curr.id)
+            ? curr
+            : districtRows.find(
+                (r) => needsGift(r, districtTargetIds, santaByRecipientId) && !claimedRecipientIds.has(r.id),
+              );
 
-      if (targetB) {
-        claimedRecipientIds.add(targetB.id);
-        const nextStatus =
-          x.gift_status === 'pickup_day_chosen' || x.gift_status === 'code_sent'
-            ? 'arrived_pvz'
-            : x.gift_status;
-        await applyTransferredGiftState({
-          recipientId: targetB.id,
-          giftStatus: nextStatus,
-          orderMarketplace: x.order_marketplace,
-          orderPvzAddress: x.order_pvz_address,
-          coveredByReserveId: x.covered_by_reserve_id,
-        });
-        giftTransferredTo.set(x.id, targetB.nick);
-        transferredCount += 1;
+        if (targetB) {
+          claimedRecipientIds.add(targetB.id);
+          const nextStatus =
+            x.gift_status === 'pickup_day_chosen' || x.gift_status === 'code_sent'
+              ? 'arrived_pvz'
+              : x.gift_status;
+          await applyTransferredGiftState({
+            recipientId: targetB.id,
+            giftStatus: nextStatus,
+            orderMarketplace: x.order_marketplace,
+            orderPvzAddress: x.order_pvz_address,
+            coveredByReserveId: x.covered_by_reserve_id,
+          });
+          giftTransferredTo.set(x.id, targetB.nick);
+          transferredCount += 1;
+        }
       }
     }
   }
@@ -442,11 +499,48 @@ export async function excludeAndSpliceBatch(
     void affectedWaveIds;
   }
 
-  // Re-evaluate surviving waves after exclusion (e.g., dissolve 1-member solo remnant or unlock voting if ready)
+  // Re-evaluate surviving waves after exclusion & adopt solo remnants into unstarted connected waves
   const survivingWaveIds = new Set<string>();
   for (const xId of targetSet) {
     const wId = byId.get(xId)?.wave_group_id;
     if (wId) survivingWaveIds.add(wId);
+  }
+  for (const wId of survivingWaveIds) {
+    await evaluateWaveReadiness(wId);
+  }
+
+  // Heal unstarted waves: if a solo survivor (wave_group_id = null) was spliced into an unstarted wave (<5 members), adopt them
+  const postRows = await getAllParticipantRows();
+  const postActive = postRows.filter((r) => !r.is_excluded && !r.is_reserve_santa);
+  const postById = new Map(postActive.map((r) => [r.id, r]));
+  const waveMembersMap = new Map<string, ParticipantRow[]>();
+  for (const r of postActive) {
+    if (!r.wave_group_id) continue;
+    const list = waveMembersMap.get(r.wave_group_id) ?? [];
+    list.push(r);
+    waveMembersMap.set(r.wave_group_id, list);
+  }
+  for (const [wId, members] of waveMembersMap.entries()) {
+    if (!survivingWaveIds.has(wId) || members.length === 0 || members.length >= 5) continue;
+    const hasStarted = members.some(
+      (m) => Boolean(m.wave_vote_started_at) || Boolean(m.wave_agreed_date) || Boolean(m.wave_unlocked_at),
+    );
+    if (hasStarted) continue;
+    for (const m of members) {
+      const target = m.assigned_recipient_id ? postById.get(m.assigned_recipient_id) : undefined;
+      if (
+        target &&
+        !target.wave_group_id &&
+        !target.wave_unlocked_at &&
+        target.gift_status !== 'code_sent' &&
+        target.gift_status !== 'picked_up' &&
+        members.length < 5
+      ) {
+        await setParticipantWaveGroupId(target.id, wId);
+        target.wave_group_id = wId;
+        members.push(target);
+      }
+    }
   }
   for (const wId of survivingWaveIds) {
     await evaluateWaveReadiness(wId);

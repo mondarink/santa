@@ -1141,23 +1141,24 @@ export async function applyTransferredGiftState(params: {
   orderPvzAddress: string | null;
   coveredByReserveId: string | null;
 }): Promise<void> {
+  const preserveWaveVote = params.giftStatus === 'arrived_pvz';
   if (DB_ENGINE === 'postgres') {
     await getPg().query(
       `UPDATE participants
-       SET gift_status = $1,
+       SET gift_status = CASE WHEN $6 AND wave_agreed_date IS NOT NULL THEN 'pickup_day_chosen' ELSE $1 END,
            order_marketplace = $2,
            order_pvz_address = $3,
            covered_by_reserve_id = $4,
-           pickup_target_date = NULL,
-           pickup_day_label = NULL,
+           pickup_target_date = CASE WHEN $6 THEN wave_agreed_date ELSE NULL END,
+           pickup_day_label = CASE WHEN $6 THEN pickup_day_label ELSE NULL END,
            pickup_code_text = NULL,
            pickup_qr_image = NULL,
            santa_reminded_day = NULL,
-           wave_vote = NULL,
-           wave_day1_date = NULL,
-           wave_day2_date = NULL,
-           wave_agreed_date = NULL,
-           wave_vote_started_at = NULL,
+           wave_vote = CASE WHEN $6 THEN wave_vote ELSE NULL END,
+           wave_day1_date = CASE WHEN $6 THEN wave_day1_date ELSE NULL END,
+           wave_day2_date = CASE WHEN $6 THEN wave_day2_date ELSE NULL END,
+           wave_agreed_date = CASE WHEN $6 THEN wave_agreed_date ELSE NULL END,
+           wave_vote_started_at = CASE WHEN $6 THEN wave_vote_started_at ELSE NULL END,
            wave_code_submitted_at = NULL,
            wave_unlocked_at = NULL,
            fresh_code_requested_at = NULL,
@@ -1169,26 +1170,28 @@ export async function applyTransferredGiftState(params: {
         params.orderPvzAddress,
         params.coveredByReserveId,
         params.recipientId,
+        preserveWaveVote,
       ],
     );
   } else {
+    const keepInt = preserveWaveVote ? 1 : 0;
     getSqlite()
       .prepare(
         `UPDATE participants
-         SET gift_status = ?,
+         SET gift_status = CASE WHEN ? = 1 AND wave_agreed_date IS NOT NULL THEN 'pickup_day_chosen' ELSE ? END,
              order_marketplace = ?,
              order_pvz_address = ?,
              covered_by_reserve_id = ?,
-             pickup_target_date = NULL,
-             pickup_day_label = NULL,
+             pickup_target_date = CASE WHEN ? = 1 THEN wave_agreed_date ELSE NULL END,
+             pickup_day_label = CASE WHEN ? = 1 THEN pickup_day_label ELSE NULL END,
              pickup_code_text = NULL,
              pickup_qr_image = NULL,
              santa_reminded_day = NULL,
-             wave_vote = NULL,
-             wave_day1_date = NULL,
-             wave_day2_date = NULL,
-             wave_agreed_date = NULL,
-             wave_vote_started_at = NULL,
+             wave_vote = CASE WHEN ? = 1 THEN wave_vote ELSE NULL END,
+             wave_day1_date = CASE WHEN ? = 1 THEN wave_day1_date ELSE NULL END,
+             wave_day2_date = CASE WHEN ? = 1 THEN wave_day2_date ELSE NULL END,
+             wave_agreed_date = CASE WHEN ? = 1 THEN wave_agreed_date ELSE NULL END,
+             wave_vote_started_at = CASE WHEN ? = 1 THEN wave_vote_started_at ELSE NULL END,
              wave_code_submitted_at = NULL,
              wave_unlocked_at = NULL,
              fresh_code_requested_at = NULL,
@@ -1196,10 +1199,18 @@ export async function applyTransferredGiftState(params: {
          WHERE id = ?`,
       )
       .run(
+        keepInt,
         params.giftStatus,
         params.orderMarketplace,
         params.orderPvzAddress,
         params.coveredByReserveId,
+        keepInt,
+        keepInt,
+        keepInt,
+        keepInt,
+        keepInt,
+        keepInt,
+        keepInt,
         params.recipientId,
       );
   }
@@ -1581,6 +1592,22 @@ export async function clearWaveGroupForSolo(memberIds: string[]): Promise<void> 
   }
 }
 
+export async function setParticipantWaveGroupId(
+  participantId: string,
+  waveGroupId: string | null,
+): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET wave_group_id = $1 WHERE id = $2', [
+      waveGroupId,
+      participantId,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET wave_group_id = ? WHERE id = ?')
+      .run(waveGroupId, participantId);
+  }
+}
+
 export async function setWaveVoteWindow(params: {
   memberIds: string[];
   day1Date: string;
@@ -1842,7 +1869,8 @@ export async function clearFreshCodeRequestedAndSave(params: {
            pickup_qr_image = COALESCE($2, pickup_qr_image),
            wave_code_submitted_at = COALESCE(wave_code_submitted_at, $3),
            wave_unlocked_at = COALESCE(wave_unlocked_at, $3),
-           fresh_code_requested_at = NULL
+           fresh_code_requested_at = NULL,
+           issue_note = NULL
        WHERE id = $4`,
       [params.codeText, params.qrImage, nowIso, params.recipientId],
     );
@@ -1855,7 +1883,8 @@ export async function clearFreshCodeRequestedAndSave(params: {
              pickup_qr_image = COALESCE(?, pickup_qr_image),
              wave_code_submitted_at = COALESCE(wave_code_submitted_at, ?),
              wave_unlocked_at = COALESCE(wave_unlocked_at, ?),
-             fresh_code_requested_at = NULL
+             fresh_code_requested_at = NULL,
+             issue_note = NULL
          WHERE id = ?`,
       )
       .run(params.codeText, params.qrImage, nowIso, nowIso, params.recipientId);
