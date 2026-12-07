@@ -19,6 +19,7 @@ import {
   getParticipantsByTelegramChatId,
   getParticipantsByWaveGroupId,
   getSettings,
+  getTelegramUsernameChatId,
   linkMaxByNick,
   linkMaxByToken,
   linkTelegramByNick,
@@ -31,6 +32,7 @@ import {
   resetWaveEscrowForTomorrow,
   resolveWaveAgreedDay,
   savePendingEscrowCode,
+  saveTelegramUsernameChatId,
   setAwaitingBotInput,
   setParticipantWaveVote,
   setRecipientPickupDay,
@@ -42,6 +44,7 @@ import {
 } from './db.ts';
 import {
   formatRecommendationsForBot,
+  matchGiftOffersWithDiagnostics,
   matchGiftOffersForRecipient,
 } from './gifts.ts';
 import {
@@ -2292,6 +2295,249 @@ export function startPickupDayReminderLoop(): void {
 }
 
 // ============================================================================
+// DRAW MESSAGE BUILDER & @MONDARKINK TG PREVIEW HELPERS
+// ============================================================================
+
+export type DrawPreviewScenario = 'coffee' | 'car_brush' | 'surprise' | 'custom';
+
+export const DRAW_PREVIEW_PRESETS: Record<
+  'coffee' | 'car_brush' | 'surprise',
+  {
+    label: string;
+    nick: string;
+    building: number;
+    entrance: number;
+    district: DistrictId;
+    interests: string;
+    wishes: string;
+  }
+> = {
+  coffee: {
+    label: '☕ Кофе',
+    nick: 'Мария (тест)',
+    building: 3,
+    entrance: 1,
+    district: 'svetly',
+    interests: 'кофе, уютные вечера, чтение',
+    wishes: 'Кофе в зёрнах или дрип-пакеты',
+  },
+  car_brush: {
+    label: '🚗 Щётка для авто',
+    nick: 'Алексей (тест)',
+    building: 105,
+    entrance: 2,
+    district: 'preobrazhensky',
+    interests: 'автомобиль, зимние поездки',
+    wishes: 'Щётка для авто со скребком от снега',
+  },
+  surprise: {
+    label: '🎁 Сюрприз',
+    nick: 'Ольга (тест)',
+    building: 7,
+    entrance: 1,
+    district: 'svetly',
+    interests: 'уют, дом, приятные мелочи',
+    wishes: 'Любой новогодний сюрприз на ваш вкус',
+  },
+};
+
+export async function buildDrawNotificationBody(params: {
+  recipientNick: string;
+  building: number;
+  entrance: number;
+  district: DistrictId;
+  interests: string;
+  wishes: string;
+  isTestPreview?: boolean;
+}): Promise<{
+  title: string;
+  body: string;
+  buttons: ButtonRows;
+  recommendationsCount: number;
+  wbCount: number;
+  ozonCount: number;
+}> {
+  const [activeOffers, settings] = await Promise.all([
+    getActiveAffiliateOffers(),
+    getSettings(),
+  ]);
+  const meta = getDistrictMeta(params.district);
+  const wbSummary = getDistrictPvzSummary('wb', params.district);
+  const ozonSummary = getDistrictPvzSummary('ozon', params.district);
+  const recHouse = getHouseName(params.building);
+
+  const diag = matchGiftOffersWithDiagnostics(
+    { interests: params.interests, wishes: params.wishes },
+    activeOffers,
+    { limit: 3, affiliateSettings: settings.affiliate },
+  );
+  const recsBlock = formatRecommendationsForBot(
+    diag.recommendations,
+    settings.affiliate?.disclosureNote,
+  );
+
+  const title = `Жеребьёвка «Тайного Санты» (${meta.shortName}) состоялась!`;
+  const testPrefix = params.isTestPreview
+    ? '🧪 [ТЕСТ-ПРЕВЬЮ УВЕДОМЛЕНИЯ 11 ДЕКАБРЯ]\n\n'
+    : '';
+  const body =
+    testPrefix +
+    `🎄 Вы дарите подарок соседу: ${params.recipientNick} (${recHouse}, подъезд ${params.entrance})\n` +
+    `• Интересы: ${params.interests}\n` +
+    `• Пожелания: ${params.wishes}\n` +
+    (recsBlock ? `${recsBlock}\n` : '\n') +
+    `Как всё пройдёт (бюджет 800–1000 ₽, район ${meta.shortName}):\n` +
+    `1. До ${ORDER_DEADLINE_LABEL} закажите подарок с БЫСТРОЙ доставкой по РФ (до 27 декабря, не из-за границы):\n` +
+    `   • WB: ${wbSummary}\n` +
+    `   • Ozon: ${ozonSummary}\n` +
+    `2. Выбирайте ПВЗ, где нет ваших личных заказов — иначе сотрудник выдаст все посылки по одному коду сразу.\n` +
+    `3. Когда все посылки вашей волны выдачи приедут в ПВЗ, вы выберете удобный день (из 2 вариантов, побеждает большинство), а утром до 14:00 коды откроются всем участникам волны одновременно.\n` +
+    `   (Если не сможете забрать в тот же день — просто спокойно дома на следующее утро нажмёте «Нужен свежий код».)\n\n` +
+    `━━━━━━━━━━━━━━\n` +
+    `⚠️ Сразу после заказа нажмите «Я заказал на WB / Ozon» (без этого выдача не откроется, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков).\n` +
+    `━━━━━━━━━━━━━━`;
+
+  const buttons: ButtonRows = [
+    [
+      { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
+      { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
+    ],
+    [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
+  ];
+
+  return {
+    title,
+    body,
+    buttons,
+    recommendationsCount: diag.recommendations.length,
+    wbCount: diag.recommendations.filter((r) => r.marketplace === 'wb').length,
+    ozonCount: diag.recommendations.filter((r) => r.marketplace === 'ozon').length,
+  };
+}
+
+export async function resolveTelegramChatForUsername(username?: string): Promise<string | null> {
+  const clean = (username || 'mondarink').trim().replace(/^@/, '').toLowerCase();
+  if (clean) {
+    const saved = await getTelegramUsernameChatId(clean);
+    if (saved) return saved;
+
+    const rows = await getAllParticipantRows();
+    const matched = rows.find(
+      (r) =>
+        Boolean(r.telegram_chat_id) &&
+        ((r.telegram_username && r.telegram_username.trim().replace(/^@/, '').toLowerCase() === clean) ||
+          r.nick.trim().replace(/^@/, '').toLowerCase() === clean),
+    );
+    if (matched?.telegram_chat_id) {
+      return matched.telegram_chat_id;
+    }
+  }
+
+  if (TELEGRAM_ADMIN_CHAT_ID && (!clean || clean === 'mondarink')) {
+    return TELEGRAM_ADMIN_CHAT_ID;
+  }
+  return null;
+}
+
+async function isAuthorizedTelegramAdmin(chatId: string, tgUsername?: string | null): Promise<boolean> {
+  if (TELEGRAM_ADMIN_CHAT_ID && chatId === TELEGRAM_ADMIN_CHAT_ID) return true;
+  const clean = tgUsername?.trim().replace(/^@/, '').toLowerCase() || '';
+  if (clean === 'mondarink') return true;
+  const mondarinkChat = await getTelegramUsernameChatId('mondarink');
+  if (mondarinkChat && mondarinkChat === chatId) return true;
+  const settings = await getSettings();
+  if (clean && settings.helpers?.some((h) => h.nick.trim().replace(/^@/, '').toLowerCase() === clean)) {
+    return true;
+  }
+  return false;
+}
+
+const ADMIN_TEST_DRAW_BUTTONS: ButtonRows = [
+  [
+    { text: '☕ Тест: Кофе', action: 'admin_test_draw:coffee' },
+    { text: '🚗 Тест: Щётка для авто', action: 'admin_test_draw:car_brush' },
+  ],
+  [
+    { text: '🎁 Тест: Сюрприз', action: 'admin_test_draw:surprise' },
+    { text: '📦 Все 3 сразу', action: 'admin_test_draw:all' },
+  ],
+];
+
+export async function sendDrawPreviewToTelegram(params: {
+  chatId: string;
+  scenario: DrawPreviewScenario | 'all';
+  customInterests?: string;
+  customWishes?: string;
+}): Promise<{
+  sentCount: number;
+  previews: Array<{
+    scenario: string;
+    label: string;
+    title: string;
+    body: string;
+    recommendationsCount: number;
+    wbCount: number;
+    ozonCount: number;
+  }>;
+}> {
+  const scenariosToSend: Array<'coffee' | 'car_brush' | 'surprise' | 'custom'> =
+    params.scenario === 'all'
+      ? ['coffee', 'car_brush', 'surprise']
+      : [params.scenario];
+
+  const previews: Array<{
+    scenario: string;
+    label: string;
+    title: string;
+    body: string;
+    recommendationsCount: number;
+    wbCount: number;
+    ozonCount: number;
+  }> = [];
+
+  let sentCount = 0;
+  for (const sc of scenariosToSend) {
+    const preset = sc === 'custom' ? DRAW_PREVIEW_PRESETS.coffee : DRAW_PREVIEW_PRESETS[sc];
+    const interests =
+      sc === 'custom' && params.customInterests?.trim()
+        ? params.customInterests.trim()
+        : preset.interests;
+    const wishes =
+      sc === 'custom' && params.customWishes?.trim()
+        ? params.customWishes.trim()
+        : preset.wishes;
+
+    const payload = await buildDrawNotificationBody({
+      recipientNick: sc === 'custom' ? 'Сосед (тест)' : preset.nick,
+      building: preset.building,
+      entrance: preset.entrance,
+      district: preset.district,
+      interests,
+      wishes,
+      isTestPreview: true,
+    });
+
+    const fullText = `${payload.title}\n\n${payload.body}`;
+    previews.push({
+      scenario: sc,
+      label: sc === 'custom' ? 'Свой запрос' : preset.label,
+      title: payload.title,
+      body: payload.body,
+      recommendationsCount: payload.recommendationsCount,
+      wbCount: payload.wbCount,
+      ozonCount: payload.ozonCount,
+    });
+
+    if (params.chatId) {
+      const ok = await sendTelegramText(params.chatId, fullText, toTgKeyboard(payload.buttons));
+      if (ok) sentCount += 1;
+    }
+  }
+
+  return { sentCount, previews };
+}
+
+// ============================================================================
 // BOT INTERACTIVE MESSAGE BUILDERS & ACTION HANDLERS (TG + MAX PARITY)
 // ============================================================================
 
@@ -2635,11 +2881,33 @@ async function handleBotAction(
   channel: 'telegram' | 'max',
   chatId: string,
   rawAction: string,
+  tgUsername?: string | null,
 ): Promise<void> {
   const send = (text: string, buttons?: ButtonRows) =>
     channel === 'telegram'
       ? sendTelegramText(chatId, text, toTgKeyboard(buttons ?? MAIN_MENU_BUTTONS))
       : sendMaxText(chatId, text, buttons ?? MAIN_MENU_BUTTONS);
+
+  if (channel === 'telegram' && (rawAction === 'admin_test_menu' || rawAction.startsWith('admin_test_draw:'))) {
+    const allowed = await isAuthorizedTelegramAdmin(chatId, tgUsername);
+    if (!allowed) {
+      await send('Эта тестовая команда доступна только организатору (@mondarink).');
+      return;
+    }
+    if (rawAction === 'admin_test_menu') {
+      await sendTelegramText(
+        chatId,
+        '🧪 Выберите сценарий жеребьёвки (11 декабря) — сейчас пришлю вам точное сообщение, какое получат участники с вашими реферальными ссылками:',
+        toTgKeyboard(ADMIN_TEST_DRAW_BUTTONS),
+      );
+      return;
+    }
+    const scRaw = rawAction.slice('admin_test_draw:'.length);
+    const sc: DrawPreviewScenario | 'all' =
+      scRaw === 'car_brush' || scRaw === 'surprise' || scRaw === 'all' ? scRaw : 'coffee';
+    await sendDrawPreviewToTelegram({ chatId, scenario: sc });
+    return;
+  }
 
   const candidates =
     channel === 'telegram'
@@ -3100,6 +3368,7 @@ export function startTelegramPolling(): void {
             { command: 'give', description: 'Кому я дарю и управление заказом' },
             { command: 'gift', description: 'Статус моего подарка от Санты' },
             { command: 'pin', description: 'Напомнить PIN от сайта' },
+            { command: 'test_draw', description: 'Тест жеребьёвки 11 дек (организатор)' },
             { command: 'stats', description: 'Статистика (для организатора)' },
           ],
         },
@@ -3154,17 +3423,18 @@ export function startTelegramPolling(): void {
                 : cb.from?.id
                   ? String(cb.from.id)
                   : '';
-              if (chatId && cb.from?.username) {
+              const cleanCbUname = cb.from?.username?.trim().replace(/^@/, '') || null;
+              if (chatId && cleanCbUname) {
+                await saveTelegramUsernameChatId(cleanCbUname, chatId).catch(() => {});
                 const linkedRow = await getParticipantRowByTelegramChatId(chatId);
-                const cleanUname = cb.from.username.trim().replace(/^@/, '');
-                if (linkedRow && cleanUname && linkedRow.telegram_username !== cleanUname) {
+                if (linkedRow && linkedRow.telegram_username !== cleanCbUname) {
                   await updateParticipantMessengerProfile(linkedRow.id, {
-                    telegramUsername: cleanUname,
+                    telegramUsername: cleanCbUname,
                   });
                 }
               }
               if (chatId && cb.data) {
-                await handleBotAction('telegram', chatId, cb.data);
+                await handleBotAction('telegram', chatId, cb.data, cleanCbUname);
               }
               continue;
             }
@@ -3174,13 +3444,20 @@ export function startTelegramPolling(): void {
 
             const chatId = String(msg.chat.id);
             const tgFromUsername = msg.from?.username?.trim().replace(/^@/, '') || null;
+            if (tgFromUsername) {
+              await saveTelegramUsernameChatId(tgFromUsername, chatId).catch(() => {});
+            }
             const text = (msg.text || msg.caption || '').trim();
             const lower = text.toLowerCase();
 
+            if (lower === '/test_draw' || lower === '/testdraw') {
+              await handleBotAction('telegram', chatId, 'admin_test_menu', tgFromUsername);
+              continue;
+            }
+
             if (
               (lower === '/stats' || lower === 'stats') &&
-              TELEGRAM_ADMIN_CHAT_ID &&
-              chatId === TELEGRAM_ADMIN_CHAT_ID
+              (await isAuthorizedTelegramAdmin(chatId, tgFromUsername))
             ) {
               const all = await getAllParticipants();
               const main = all.filter((p) => !p.isTest && !p.isReserveSanta && !p.isExcluded);
@@ -3214,7 +3491,9 @@ export function startTelegramPolling(): void {
               lower === '/target' ||
               lower === '/gift' ||
               lower === '/code' ||
-              lower === '/pin';
+              lower === '/pin' ||
+              lower === '/test_draw' ||
+              lower === '/testdraw';
 
             const awaitingMe = tgCandidates.find(
               (c) => c.awaiting_bot_input === 'awaiting_wb_code',
@@ -3283,15 +3562,17 @@ export function startTelegramPolling(): void {
                 );
               }
             } else if (lower === '/start') {
+              const isAdm = await isAuthorizedTelegramAdmin(chatId, tgFromUsername);
               if (tgCandidates.length > 1) {
                 await sendTelegramText(
                   chatId,
                   `👥 К вашему Telegram подключено ${tgCandidates.length} анкет (включая тестовые). Выберите анкету:`,
-                  toTgKeyboard(
-                    tgCandidates.map((c) => [
+                  toTgKeyboard([
+                    ...tgCandidates.map((c) => [
                       { text: `${c.is_test ? '🧪 ' : '👤 '}${c.nick}`, action: `${c.id}|santa_target` },
                     ]),
-                  ),
+                    ...(isAdm ? [[{ text: '🧪 Тест жеребьёвки 11 дек', action: 'admin_test_menu' }]] : []),
+                  ]),
                 );
                 continue;
               }
@@ -3302,7 +3583,10 @@ export function startTelegramPolling(): void {
                 await sendTelegramText(
                   chatId,
                   `С возвращением, ${me.nick}! Уведомления подключены. Выберите действие кнопками ниже:`,
-                  toTgKeyboard(startBtns),
+                  toTgKeyboard([
+                    ...startBtns,
+                    ...(isAdm ? [[{ text: '🧪 Тест жеребьёвки 11 дек', action: 'admin_test_menu' }]] : []),
+                  ]),
                 );
                 continue;
               }
@@ -3313,10 +3597,21 @@ export function startTelegramPolling(): void {
                   await sendTelegramText(
                     chatId,
                     `Привет, ${row.nick}! Ваш Telegram привязан к «Тайному Санте» (PIN для сайта: ${row.pin_code}).`,
-                    toTgKeyboard(MAIN_MENU_BUTTONS),
+                    toTgKeyboard([
+                      ...MAIN_MENU_BUTTONS,
+                      ...(isAdm ? [[{ text: '🧪 Тест жеребьёвки 11 дек', action: 'admin_test_menu' }]] : []),
+                    ]),
                   );
                   continue;
                 }
+              }
+              if (isAdm) {
+                await sendTelegramText(
+                  chatId,
+                  'Привет, организатор! Ваш Telegram запомнен для тестов (@mondarink).\n\nНажмите кнопку ниже или отправьте /test_draw, чтобы получить тестовое уведомление жеребьёвки 11 декабря с вашими реферальными ссылками:',
+                  toTgKeyboard(ADMIN_TEST_DRAW_BUTTONS),
+                );
+                continue;
               }
               await sendTelegramText(
                 chatId,

@@ -72,6 +72,7 @@ import {
   updatePreferredMessenger,
   upsertAffiliateOffer,
   wipeAllData,
+  deleteTakprodamOffers,
   wipeDistrictData,
   wipeTestParticipants,
 } from './server/db.ts';
@@ -93,8 +94,10 @@ import {
   processSantaOrdered,
   processSantaSendCode,
   processWaveVote,
+  resolveTelegramChatForUsername,
   runWaveSchedulerTick,
   sendDirectAdminMessageToParticipant,
+  sendDrawPreviewToTelegram,
   sendMaxText,
   sendParticipantTgCardToAdmin,
   sendTelegramText,
@@ -103,6 +106,7 @@ import {
   startTelegramPolling,
   syncConnectedTelegramUsernames,
   TELEGRAM_BOT_USERNAME,
+  type DrawPreviewScenario,
 } from './server/messengers.ts';
 import {
   excludeAndSpliceParticipant,
@@ -117,6 +121,7 @@ import {
   parseQuickOfferText,
 } from './server/gifts.ts';
 import {
+  cleanupNonGiftTakprodamOffers,
   fetchTakprodamCommissionSummary,
   fetchTakprodamSources,
   getConfiguredSourceId,
@@ -1592,18 +1597,29 @@ async function startServer() {
     );
 
     const byId = new Map(testMain.map((p) => [p.id, p]));
+    const [activeOffers, settings] = await Promise.all([
+      getActiveAffiliateOffers(),
+      getSettings(),
+    ]);
     await runInBatches(testMain, 8, async (santa) => {
       const recId = assignment.get(santa.id);
       const rec = recId ? byId.get(recId) : undefined;
       if (!rec) return;
       const meta = getDistrictMeta(rec.district);
+      const recs = matchGiftOffersForRecipient(
+        { interests: rec.interests, wishes: rec.wishes },
+        activeOffers,
+        { limit: 3, affiliateSettings: settings.affiliate },
+      );
+      const recsBlock = formatRecommendationsForBot(recs, settings.affiliate?.disclosureNote);
       await notifyParticipant({
         participantId: santa.id,
         title: `Тестовая жеребьёвка (${meta.shortName}) состоялась!`,
         body:
           `🎄 Вы дарите подарок: ${rec.nick} (${getHouseName(rec.building)}, под. ${rec.entrance})\n` +
           `• Интересы: ${rec.interests}\n` +
-          `• Пожелания: ${rec.wishes}\n\n` +
+          `• Пожелания: ${rec.wishes}\n` +
+          (recsBlock ? `${recsBlock}\n` : '\n') +
           `Нажимайте реальные кнопки ниже или в веб-разделе «Тест» для проверки всей волны!`,
         buttons: [
           [
@@ -2335,6 +2351,72 @@ async function startServer() {
         error: err instanceof Error ? err.message : 'Ошибка синхронизации с API Такпродам.',
       });
     }
+  });
+
+  app.post('/api/admin/takprodam/cleanup', requireAdmin, async (req, res) => {
+    const mode = req.body?.mode === 'all' ? 'all' : 'junk';
+    const deletedCount =
+      mode === 'all'
+        ? await deleteTakprodamOffers()
+        : await cleanupNonGiftTakprodamOffers();
+    res.json({
+      ok: true,
+      mode,
+      deletedCount,
+      state: await buildAdminState(),
+    });
+  });
+
+  app.post('/api/admin/test/send-draw-preview', requireAdmin, async (req, res) => {
+    const rawScenario = String(req.body?.scenario ?? 'coffee');
+    const scenario: DrawPreviewScenario | 'all' =
+      rawScenario === 'car_brush' ||
+      rawScenario === 'surprise' ||
+      rawScenario === 'custom' ||
+      rawScenario === 'all'
+        ? rawScenario
+        : 'coffee';
+    const targetUsername =
+      String(req.body?.targetUsername ?? 'mondarink').trim().replace(/^@/, '') || 'mondarink';
+    const customInterests =
+      typeof req.body?.customInterests === 'string' ? req.body.customInterests : undefined;
+    const customWishes =
+      typeof req.body?.customWishes === 'string' ? req.body.customWishes : undefined;
+    const previewOnly = Boolean(req.body?.previewOnly);
+
+    const chatId = await resolveTelegramChatForUsername(targetUsername);
+    if (!previewOnly && (!chatId || !isTelegramEnabled())) {
+      const botHint = TELEGRAM_BOT_USERNAME ? `@${TELEGRAM_BOT_USERNAME}` : 'вашего Telegram-бота';
+      const result = await sendDrawPreviewToTelegram({
+        chatId: '',
+        scenario,
+        customInterests,
+        customWishes,
+      });
+      res.status(400).json({
+        error: !isTelegramEnabled()
+          ? 'Telegram-бот не включён в .env на сервере.'
+          : `Бот ещё не знает chat_id для @${targetUsername}. Откройте ${botHint} в Telegram и отправьте команду /test_draw (или /start) — сразу после этого кнопка заработает!`,
+        targetFound: false,
+        targetUsername,
+        previews: result.previews,
+      });
+      return;
+    }
+
+    const result = await sendDrawPreviewToTelegram({
+      chatId: previewOnly ? '' : (chatId ?? ''),
+      scenario,
+      customInterests,
+      customWishes,
+    });
+    res.json({
+      ok: previewOnly ? true : result.sentCount > 0,
+      targetFound: Boolean(chatId),
+      targetUsername,
+      sentCount: result.sentCount,
+      previews: result.previews,
+    });
   });
 
   app.get('/api/admin/export/csv', requireAdmin, async (_req, res) => {

@@ -14,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Send,
   ShoppingBag,
   Sparkles,
   Star,
@@ -112,7 +113,11 @@ export function AffiliateCatalogView({
   const [ozonTpl, setOzonTpl] = useState(affiliateCfg.ozonSearchDeeplinkTemplate);
   const [wbTpl, setWbTpl] = useState(affiliateCfg.wbSearchDeeplinkTemplate);
   const [showAdvancedTpl, setShowAdvancedTpl] = useState(
-    Boolean(affiliateCfg.ozonSearchDeeplinkTemplate || affiliateCfg.wbSearchDeeplinkTemplate),
+    Boolean(
+      affiliateCfg.ozonSearchDeeplinkTemplate ||
+        affiliateCfg.wbSearchDeeplinkTemplate ||
+        !offers.some((o) => o.isActive && o.marketplace === 'wb'),
+    ),
   );
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
@@ -175,10 +180,32 @@ export function AffiliateCatalogView({
   const [tpStatusBusy, setTpStatusBusy] = useState(false);
   const [tpSyncBusy, setTpSyncBusy] = useState(false);
   const [tpSyncResult, setTpSyncResult] = useState<TakprodamSyncResult | null>(null);
+  const [tpCleanBusy, setTpCleanBusy] = useState(false);
+  const [tpCleanMsg, setTpCleanMsg] = useState<string | null>(null);
   const [tpMinPrice, setTpMinPrice] = useState('400');
   const [tpMaxPrice, setTpMaxPrice] = useState('1350');
   const [tpIncludePromos, setTpIncludePromos] = useState(true);
   const [tpFavoritesOnly, setTpFavoritesOnly] = useState(false);
+
+  // @mondarink Dec 11 TG draw notification test
+  const [tgPreviewScenario, setTgPreviewScenario] = useState<
+    'coffee' | 'car_brush' | 'surprise' | 'all'
+  >('coffee');
+  const [tgPreviewUsername, setTgPreviewUsername] = useState('mondarink');
+  const [tgPreviewBusy, setTgPreviewBusy] = useState(false);
+  const [tgPreviewError, setTgPreviewError] = useState<string | null>(null);
+  const [tgPreviewSentMsg, setTgPreviewSentMsg] = useState<string | null>(null);
+  const [tgPreviewItems, setTgPreviewItems] = useState<
+    Array<{
+      scenario: string;
+      label: string;
+      title: string;
+      body: string;
+      recommendationsCount: number;
+      wbCount: number;
+      ozonCount: number;
+    }>
+  >([]);
 
   const loadCoverage = useCallback(async () => {
     try {
@@ -266,6 +293,80 @@ export function AffiliateCatalogView({
       setTpSyncBusy(false);
     }
   };
+
+  const handleCleanupTakprodam = async (mode: 'junk' | 'all') => {
+    setTpCleanBusy(true);
+    setTpCleanMsg(null);
+    setTpStatusError(null);
+    try {
+      const res = await fetch('/api/admin/takprodam/cleanup', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ mode }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTpStatusError(data.error || 'Не удалось очистить товары Такпродам.');
+        return;
+      }
+      if (data.state) {
+        onStateUpdated(data.state as AdminStateResponse);
+      }
+      setTpCleanMsg(
+        mode === 'all'
+          ? `Удалены все товары Такпродам (${data.deletedCount ?? 0} шт.).`
+          : `Удалено неподарочных товаров (краски/БАДы/стройка): ${data.deletedCount ?? 0} шт.`,
+      );
+    } catch {
+      setTpStatusError('Ошибка сети при очистке каталога.');
+    } finally {
+      setTpCleanBusy(false);
+    }
+  };
+
+  const handleDrawPreview = async (
+    previewOnly: boolean,
+    overrideScenario?: 'coffee' | 'car_brush' | 'surprise' | 'all',
+  ) => {
+    const scenario = overrideScenario ?? tgPreviewScenario;
+    if (overrideScenario) setTgPreviewScenario(overrideScenario);
+    setTgPreviewBusy(true);
+    setTgPreviewError(null);
+    setTgPreviewSentMsg(null);
+    try {
+      const res = await fetch('/api/admin/test/send-draw-preview', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          scenario,
+          targetUsername: tgPreviewUsername.trim() || 'mondarink',
+          previewOnly,
+        }),
+      });
+      const data = await res.json();
+      if (Array.isArray(data.previews)) {
+        setTgPreviewItems(data.previews);
+      }
+      if (!res.ok) {
+        setTgPreviewError(data.error || 'Не удалось отправить тестовое уведомление.');
+        return;
+      }
+      if (!previewOnly) {
+        setTgPreviewSentMsg(
+          `Отправлено в Telegram @${data.targetUsername || 'mondarink'} (${data.sentCount} сообщ.) — проверьте бота!`,
+        );
+      }
+    } catch {
+      setTgPreviewError('Ошибка соединения с сервером.');
+    } finally {
+      setTgPreviewBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    void handleDrawPreview(true, 'coffee');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [offers.length, settings.affiliate?.wbSearchDeeplinkTemplate, settings.affiliate?.ozonSearchDeeplinkTemplate]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -481,12 +582,121 @@ export function AffiliateCatalogView({
   };
 
   const filteredOffers = offers.filter((o) => mpFilter === 'all' || o.marketplace === mpFilter);
+  const ozonOffersCount = offers.filter((o) => o.isActive && o.marketplace === 'ozon').length;
+  const wbOffersCount = offers.filter((o) => o.isActive && o.marketplace === 'wb').length;
   const activeCount = offers.filter((o) => o.isActive).length;
   const totalClicks = offers.reduce((acc, o) => acc + (o.clickCount || 0), 0);
   const universalCount = offers.filter((o) => o.isActive && o.isUniversal).length;
 
   return (
     <div className="space-y-6">
+      {/* Live @mondarink Telegram Draw Notification Test */}
+      <div className="bg-white border-2 border-[#E54B5E]/25 rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1 max-w-2xl">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#E54B5E]">
+              <Send className="w-4 h-4" />
+              Живой тест уведомления жеребьёвки 11 декабря в Telegram
+            </div>
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+              Посмотреть, что придёт Санте в боте с вашими реф-ссылками
+            </h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Выберите пример пожеланий получателя (кофе, щётка для авто или сюрприз) и нажмите отправку — бот пришлёт в ваш Telegram <strong>@{tgPreviewUsername || 'mondarink'}</strong> точное сообщение 11 декабря с кнопками и ссылками. Также можно просто написать боту команду <code className="px-1.5 py-0.5 bg-slate-100 rounded font-mono">/test_draw</code> прямо в Telegram.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs">
+            <span className="px-2.5 py-1 rounded-lg bg-[#8B219B]/10 text-[#8B219B] font-bold">
+              WB товаров: {wbOffersCount}
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-[#005BFF]/10 text-[#005BFF] font-bold">
+              Ozon товаров: {ozonOffersCount}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              ['coffee', '☕ Кофе'],
+              ['car_brush', '🚗 Щётка для авто'],
+              ['surprise', '🎁 Сюрприз'],
+              ['all', '📦 Все 3 сразу'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              disabled={tgPreviewBusy}
+              onClick={() => void handleDrawPreview(true, id)}
+              className={`px-3 py-1.5 text-xs font-bold rounded-xl border transition-colors ${
+                tgPreviewScenario === id
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-[#F8F6F1] border-stone-200 text-slate-800 hover:bg-stone-200/70'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+
+          <div className="flex items-center gap-1.5 ml-auto">
+            <span className="text-xs text-slate-500">@</span>
+            <input
+              type="text"
+              value={tgPreviewUsername}
+              onChange={(e) => setTgPreviewUsername(e.target.value.replace(/^@/, ''))}
+              placeholder="mondarink"
+              className="w-28 px-2.5 py-1.5 text-xs border border-slate-300 rounded-xl"
+            />
+            <button
+              type="button"
+              disabled={tgPreviewBusy}
+              onClick={() => void handleDrawPreview(false)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#E54B5E] hover:bg-[#D43B4E] disabled:opacity-50 rounded-xl transition-colors"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {tgPreviewBusy ? 'Отправляем...' : `Прислать мне в TG (@${tgPreviewUsername || 'mondarink'})`}
+            </button>
+          </div>
+        </div>
+
+        {tgPreviewError && (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950">
+            {tgPreviewError}
+          </div>
+        )}
+
+        {tgPreviewSentMsg && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
+            {tgPreviewSentMsg}
+          </div>
+        )}
+
+        {tgPreviewItems.length > 0 && (
+          <div className="grid grid-cols-1 gap-3">
+            {tgPreviewItems.map((item) => (
+              <div
+                key={item.scenario}
+                className="p-3.5 rounded-xl bg-[#F8F6F1] border border-stone-200 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-bold text-slate-900">
+                    Превью ({item.label}): {item.title}
+                  </span>
+                  <span className="text-slate-600">
+                    Ссылок в подборке: {item.recommendationsCount} (WB: {item.wbCount} · Ozon: {item.ozonCount})
+                  </span>
+                </div>
+                <pre className="whitespace-pre-wrap font-sans text-xs text-slate-800 bg-white p-3 rounded-lg border border-stone-200/80 max-h-64 overflow-y-auto leading-relaxed">
+                  {item.body}
+                </pre>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
       {/* Explanation & Honest Checklist */}
       <div className="bg-white border border-black/5 rounded-2xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -656,14 +866,32 @@ export function AffiliateCatalogView({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                disabled={tpStatusBusy}
-                onClick={() => void loadTakprodamStatus()}
-                className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-xl transition-colors"
-              >
-                {tpStatusBusy ? 'Проверяем...' : 'Обновить статус и комиссии'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={tpStatusBusy}
+                  onClick={() => void loadTakprodamStatus()}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-xl transition-colors"
+                >
+                  {tpStatusBusy ? 'Проверяем...' : 'Обновить статус и комиссии'}
+                </button>
+                <button
+                  type="button"
+                  disabled={tpCleanBusy}
+                  onClick={() => void handleCleanupTakprodam('junk')}
+                  className="px-3 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 disabled:opacity-50 rounded-xl transition-colors"
+                >
+                  {tpCleanBusy ? 'Чистим...' : 'Убрать краски / БАДы'}
+                </button>
+                <button
+                  type="button"
+                  disabled={tpCleanBusy}
+                  onClick={() => void handleCleanupTakprodam('all')}
+                  className="px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 rounded-xl transition-colors"
+                >
+                  Очистить весь Такпродам
+                </button>
+              </div>
 
               <button
                 type="button"
@@ -675,6 +903,24 @@ export function AffiliateCatalogView({
                 {tpSyncBusy ? 'Загружаем товары...' : 'Синхронизировать товары и ссылки'}
               </button>
             </div>
+
+            {wbOffersCount === 0 && (
+              <div className="p-3 rounded-xl bg-[#8B219B]/5 border border-[#8B219B]/20 text-xs text-slate-800 space-y-1 leading-relaxed">
+                <div className="font-bold text-[#8B219B]">
+                  Важно про Wildberries (WB): в Такпродам сейчас 0 товаров WB (только Ozon)
+                </div>
+                <div>
+                  Чтобы у Сант в уведомлениях 11 декабря были ваши реферальные ссылки и на <strong>WB</strong> (основной способ заказа), вставьте популярные товары WB списком ниже (из WB Wibes / вашей партнёрки) или задайте{' '}
+                  <strong>Deeplink-шаблон Wildberries</strong> в блоке настроек внизу — тогда WB-ссылка подставится автоматически под любой запрос (кофе, щётка для авто, сюрприз).
+                </div>
+              </div>
+            )}
+
+            {tpCleanMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900">
+                {tpCleanMsg}
+              </div>
+            )}
 
             {tpStatusError && (
               <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
@@ -693,12 +939,16 @@ export function AffiliateCatalogView({
                 {tpSyncResult.ok ? (
                   <>
                     <div className="font-bold">
-                      Загружено в каталог: {tpSyncResult.importedCount} товаров (получено из API:{' '}
-                      {tpSyncResult.fetchedCount}, из акций: {tpSyncResult.promoFetchedCount})
+                      Загружено в каталог: {tpSyncResult.importedCount} товаров (Ozon:{' '}
+                      {tpSyncResult.ozonCount ?? tpSyncResult.importedCount}, WB:{' '}
+                      {tpSyncResult.wbCount ?? 0} · из API: {tpSyncResult.fetchedCount})
                     </div>
                     <div className="text-[11px] opacity-85">
-                      Отфильтровано по цене: {tpSyncResult.skippedByPriceCount} · Без ссылки/названия:{' '}
-                      {tpSyncResult.skippedInvalidCount} · Автосинхронизация включена каждые 6 часов.
+                      Отфильтровано по цене: {tpSyncResult.skippedByPriceCount} · Отсеяно не-подарков/без ссылки:{' '}
+                      {tpSyncResult.skippedInvalidCount}
+                      {tpSyncResult.cleanedJunkCount
+                        ? ` · Удалено старого мусора: ${tpSyncResult.cleanedJunkCount}`
+                        : ''}
                     </div>
                   </>
                 ) : (
@@ -1498,16 +1748,28 @@ export function AffiliateCatalogView({
             ) : (
               <ChevronDown className="w-3.5 h-3.5" />
             )}
-            Опционально: шаблон deeplink для редких запросов (если ваша CPA-сеть его поддерживает)
+            Настройка WB и Ozon deeplink-ссылок (подставляются под любое пожелание: «кофе», «щётка для авто», «сюрприз»)
           </button>
 
           {showAdvancedTpl && (
             <div className="mt-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
               <p className="text-[11px] text-slate-600 leading-relaxed">
-                Если в каталоге меньше 3 совпадений и ваш партнёрский сервис поддерживает deeplink-генератор, вставьте шаблон с{' '}
+                Если в каталоге нет точного товара (например, щётка для авто или товаров WB из Такпродам пока 0), сюда можно вставить шаблон ссылки из вашей CPA-партнёрки с{' '}
                 <code className="px-1 bg-white rounded">{'{encodedUrl}'}</code> или{' '}
-                <code className="px-1 bg-white rounded">{'{query}'}</code>. Если используете только штучные ссылки на товары (как в Ozon Партнёрке / WB Wibes) — оставьте эти поля пустыми.
+                <code className="px-1 bg-white rounded">{'{query}'}</code> — тогда под каждый запрос соседа автоматически сформируется готовая реф-ссылка. Если используете только штучные карточки товаров — оставьте поля пустыми.
               </p>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Deeplink-шаблон Wildberries (основной способ заказа)
+                </label>
+                <input
+                  type="url"
+                  value={wbTpl}
+                  onChange={(e) => setWbTpl(e.target.value)}
+                  placeholder="Напр.: https://ваша-партнёрка/...?url={encodedUrl}"
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl bg-white"
+                />
+              </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">
                   Deeplink-шаблон Ozon
@@ -1516,19 +1778,7 @@ export function AffiliateCatalogView({
                   type="url"
                   value={ozonTpl}
                   onChange={(e) => setOzonTpl(e.target.value)}
-                  placeholder="Оставьте пустым, если используете штучные ссылки на товары"
-                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl bg-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Deeplink-шаблон Wildberries
-                </label>
-                <input
-                  type="url"
-                  value={wbTpl}
-                  onChange={(e) => setWbTpl(e.target.value)}
-                  placeholder="Оставьте пустым, если используете штучные ссылки на товары"
+                  placeholder="Оставьте пустым, если хватает товаров Ozon из Такпродам"
                   className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl bg-white"
                 />
               </div>

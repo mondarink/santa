@@ -4,8 +4,15 @@ import type {
   TakprodamSource,
   TakprodamSyncResult,
 } from '../src/types.ts';
-import { upsertAffiliateOffer } from './db.ts';
-import { analyzeProductTextMetadata, normalizeRu } from './gifts.ts';
+import {
+  deleteAffiliateOffersByIds,
+  getAllAffiliateOffers,
+  upsertAffiliateOffer,
+} from './db.ts';
+import {
+  analyzeProductTextMetadata,
+  isGiftAppropriateTitleAndCategory,
+} from './gifts.ts';
 
 const TAKPRODAM_API_BASE = 'https://api.takprodam.ru/v2/publisher';
 
@@ -19,12 +26,6 @@ const GIFT_FRIENDLY_CATEGORY_IDS = [
   5, // Хобби (настолки, творчество, пазлы)
   3, // Товары для животных (игрушки/лакомства)
 ];
-
-const NON_GIFT_BLOCKLIST_RE =
-  /грунт-эмаль|эмаль\s+пф|эмаль\s+.*\s+для\s+(?:труб|радиатор|металл|пола|стен)|акриловая\s+краска|краска\s+(?:по|для)\s+(?:стен|обо|металл|дерев|труб|потолк|фасад)|шпаклев|герметик|саморез|дюбель|анкер|свеча\s+зажиган|свечи\s+зажиган|тормозн|маслян.*фильтр|салонный\s+фильтр|воздушный\s+фильтр|антифриз|тосол|подгузник|прокладк|тампон|18\+|лубрикант|презерватив|клизма|от\s+таракан|от\s+грызун|от\s+клещ|гербицид|инсектицид|удобрен|корм\s+для\s+сельскохоз|комбикорм|шприц|катетер/i;
-
-const NON_GIFT_CATEGORY_RE =
-  /строитель|отделочн|ремонт|сантехник|крепеж|инструмент|автотовар|автозапчаст|шины|диски|спецодежд|товары\s+для\s+взросл|интим|лекарств|медицин|ветеринар|сельскохоз|ритуальн/i;
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -309,6 +310,15 @@ async function fetchPaginatedProductFeed(
   return collected;
 }
 
+export async function cleanupNonGiftTakprodamOffers(): Promise<number> {
+  const existing = await getAllAffiliateOffers();
+  const junkIds = existing
+    .filter((o) => o.sourceProvider === 'takprodam' && !isGiftAppropriateTitleAndCategory(o.title))
+    .map((o) => o.id);
+  if (junkIds.length === 0) return 0;
+  return deleteAffiliateOffersByIds(junkIds);
+}
+
 export async function syncTakprodamCatalog(options?: {
   minPrice?: number;
   maxPrice?: number;
@@ -485,7 +495,11 @@ export async function syncTakprodamCatalog(options?: {
     }
   }
 
+  const cleanedJunkCount = await cleanupNonGiftTakprodamOffers();
+
   let importedCount = 0;
+  let ozonCount = 0;
+  let wbCount = 0;
   let skippedByPriceCount = 0;
   let skippedInvalidCount = 0;
   let nullTrackingCount = 0;
@@ -499,11 +513,6 @@ export async function syncTakprodamCatalog(options?: {
       continue;
     }
     if (title.length < 3 || !/^https?:\/\/\S+/i.test(trackingLink)) {
-      skippedInvalidCount += 1;
-      continue;
-    }
-
-    if (!raw.favorite && NON_GIFT_BLOCKLIST_RE.test(normalizeRu(title))) {
       skippedInvalidCount += 1;
       continue;
     }
@@ -523,7 +532,7 @@ export async function syncTakprodamCatalog(options?: {
       categoryTitle = categories.get(catKey) || (Number.isNaN(Number(catKey)) ? catKey : '');
     }
 
-    if (!raw.favorite && categoryTitle && NON_GIFT_CATEGORY_RE.test(normalizeRu(categoryTitle))) {
+    if (!raw.favorite && !isGiftAppropriateTitleAndCategory(title, categoryTitle)) {
       skippedInvalidCount += 1;
       continue;
     }
@@ -555,6 +564,8 @@ export async function syncTakprodamCatalog(options?: {
       commissionLabel: formatCommissionLabel(raw.commission, raw.payment_type),
     });
     importedCount += 1;
+    if (marketplace === 'wb') wbCount += 1;
+    else ozonCount += 1;
   }
 
   const warningError =
@@ -571,6 +582,9 @@ export async function syncTakprodamCatalog(options?: {
     skippedByPriceCount,
     skippedInvalidCount,
     promoFetchedCount,
+    ozonCount,
+    wbCount,
+    cleanedJunkCount,
     syncedAt,
     error: warningError,
   };

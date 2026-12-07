@@ -2813,4 +2813,76 @@ export async function incrementAffiliateOfferClick(id: string): Promise<void> {
   }
 }
 
+export async function deleteAffiliateOffersByIds(ids: string[]): Promise<number> {
+  const cleanIds = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
+  if (cleanIds.length === 0) return 0;
+
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      'DELETE FROM affiliate_offers WHERE id = ANY($1::text[])',
+      [cleanIds],
+    );
+    return Number(res.rowCount ?? 0);
+  }
+
+  const sdb = getSqlite();
+  let deleted = 0;
+  const stmt = sdb.prepare('DELETE FROM affiliate_offers WHERE id = ?');
+  for (const id of cleanIds) {
+    const info = stmt.run(id);
+    deleted += Number(info.changes ?? 0);
+  }
+  return deleted;
+}
+
+export async function deleteTakprodamOffers(): Promise<number> {
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      "DELETE FROM affiliate_offers WHERE source_provider = 'takprodam'",
+    );
+    return Number(res.rowCount ?? 0);
+  }
+  const info = getSqlite()
+    .prepare("DELETE FROM affiliate_offers WHERE source_provider = 'takprodam'")
+    .run();
+  return Number(info.changes ?? 0);
+}
+
+export async function saveTelegramUsernameChatId(
+  username: string,
+  chatId: string,
+): Promise<void> {
+  const cleanUser = username.trim().replace(/^@/, '').toLowerCase();
+  const cleanChat = chatId.trim();
+  if (!cleanUser || !cleanChat) return;
+  const key = `tg_username_chat:${cleanUser}`;
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      'INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value',
+      [key, cleanChat],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      )
+      .run(key, cleanChat);
+  }
+}
+
+export async function getTelegramUsernameChatId(username: string): Promise<string | null> {
+  const cleanUser = username.trim().replace(/^@/, '').toLowerCase();
+  if (!cleanUser) return null;
+  const key = `tg_username_chat:${cleanUser}`;
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query('SELECT value FROM settings WHERE key = $1', [key]);
+    const val = res.rows[0]?.value;
+    return typeof val === 'string' && val.trim() ? val.trim() : null;
+  }
+  const row = getSqlite().prepare('SELECT value FROM settings WHERE key = ?').get(key) as
+    | { value?: string }
+    | undefined;
+  return row?.value?.trim() || null;
+}
+
 export type { AffiliateSettings, ChecklistItem, HelperMember };

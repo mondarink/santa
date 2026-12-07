@@ -310,6 +310,9 @@ export interface TakprodamSyncResult {
   skippedByPriceCount: number;
   skippedInvalidCount: number;
   promoFetchedCount: number;
+  ozonCount?: number;
+  wbCount?: number;
+  cleanedJunkCount?: number;
   syncedAt: string;
   error?: string;
 }

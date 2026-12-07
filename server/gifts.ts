@@ -1,6 +1,7 @@
 import type {
   AffiliateOffer,
   AffiliateSettings,
+  MarketplaceType,
   Participant,
   RecommendedGiftItem,
 } from '../src/types.ts';
@@ -161,6 +162,23 @@ export function normalizeRu(text: string): string {
   return text.toLowerCase().replace(/ё/g, 'е').trim();
 }
 
+const NON_GIFT_TITLE_BLOCKLIST_RE =
+  /грунт-эмаль|эмаль\s+пф|эмаль\s+(?:.*\s+)?для\s+(?:труб|радиатор|металл|пола|стен|дерев)|акриловая\s+краска|краска\s+(?:по|для)\s+(?:стен|обо|металл|дерев|труб|потолк|фасад|пола|радиатор|батаре)|шпаклев|герметик|саморез|дюбель|анкер|шуруп|(?<![а-яa-z0-9])болт(?![а-яa-z0-9])|(?<![а-яa-z0-9])гайк[аи](?![а-яa-z0-9])|сверло|клей\s+монтаж|жидкие\s+гвозди|растворител|уайт-спирит|затирк|штукатур|пена\s+монтаж|морилк|антисептик\s+для\s+древ|свеча\s+зажиган|свечи\s+зажиган|тормозн|маслян.*фильтр|салонный\s+фильтр|воздушный\s+фильтр|топливн.*фильтр|антифриз|тосол|незамерз|стеклоомыват|масло\s+мотор|трансмиссион|подгузник|прокладк|тампон|18\+|лубрикант|презерватив|клизма|от\s+таракан|от\s+грызун|от\s+клещ|гербицид|инсектицид|удобрен|корм\s+для\s+сельскохоз|комбикорм|шприц|катетер|туалетн.*бумаг|бумажные\s+полотенц|стиральн.*порошок|порошок\s+стиральн|капсул.*для\s+стирк|кондиционер\s+для\s+бел|средство\s+для\s+(?:унитаз|посуд|труб|чистк|мытья\s+пола)|отбеливат|пятновыводител|мусорн.*пакет|пакет.*для\s+мусор|(?<![а-яa-z0-9])магни(?:й|я|ем)(?![а-яa-z0-9])|цитрат\s+магния|глицинат\s+магния|малат\s+магния|(?<![а-яa-z0-9])цинк(?![а-яa-z0-9])|(?<![а-яa-z0-9])железо\s+хелат|(?<![а-яa-z0-9])селен(?![а-яa-z0-9])|(?<![а-яa-z0-9])йод(?![а-яa-z0-9])|(?<![а-яa-z0-9])кальций(?![а-яa-z0-9])|витамин|мультивитамин|омега-?3|рыбий\s+жир|коллаген\s+(?:в\s+капсул|порошок|морской|говяж)|пробиотик|пребиотик|мелатонин|глюкозамин|хондроитин|l-карнитин|креатин|протеин|аминокислот|ашваганд|спирулин|хлорелл|шипуч.*таблет|(?<![а-яa-z0-9])таблет(?:ка|ки|ок)(?![а-яa-z0-9])|(?<![а-яa-z0-9])капсул[аы]?(?![а-яa-z0-9])|биодобавк|(?<![а-яa-z0-9])бад(?![а-яa-z0-9])|сироп\s+от|мазь\s+(?:от|для)|суппозитори/i;
+
+const NON_GIFT_CATEGORY_BLOCKLIST_RE =
+  /строитель|отделочн|ремонт|сантехник|крепеж|инструмент|автозапчаст|автохим|моторные\s+масла|шины\s+и\s+диски|спецодежд|товары\s+для\s+взросл|интим|лекарств|медицин|аптек|витамин|бад|ветеринар|сельскохоз|ритуальн|бытовая\s+химия/i;
+
+export function isGiftAppropriateTitleAndCategory(title: string, categoryTitle?: string): boolean {
+  const normTitle = normalizeRu(title);
+  if (NON_GIFT_TITLE_BLOCKLIST_RE.test(normTitle)) {
+    return false;
+  }
+  if (categoryTitle && NON_GIFT_CATEGORY_BLOCKLIST_RE.test(normalizeRu(categoryTitle))) {
+    return false;
+  }
+  return true;
+}
+
 function getStem(word: string): string {
   const clean = normalizeRu(word).replace(/[^a-zа-я0-9-]/g, '');
   if (clean === 'чаи' || clean === 'чая' || clean === 'чаю' || clean === 'чаем' || clean === 'чаев') {
@@ -269,18 +287,26 @@ function isSurpriseIntent(interests: string, wishes: string): boolean {
   return tokenizeRu(combined).length <= 1;
 }
 
+function buildSearchQueryForRecipient(recipient: RecipientProfileInput, surprise: boolean): string {
+  if (surprise) {
+    return 'новогодний подарочный набор';
+  }
+  const tokens = tokenizeRu(`${recipient.wishes} ${recipient.interests}`);
+  return tokens.length > 0 ? tokens.slice(0, 4).join(' ') : 'новогодний подарочный набор';
+}
+
 function buildSearchFallbackItems(
   recipient: RecipientProfileInput,
   settings?: AffiliateSettings,
   existingCount = 0,
+  options?: { surprise?: boolean; preferMarketplace?: MarketplaceType },
 ): RecommendedGiftItem[] {
   if (!settings?.enabled) return [];
   const ozonTpl = settings.ozonSearchDeeplinkTemplate?.trim() || '';
   const wbTpl = settings.wbSearchDeeplinkTemplate?.trim() || '';
   if (!ozonTpl && !wbTpl) return [];
 
-  const tokens = tokenizeRu(`${recipient.wishes} ${recipient.interests}`);
-  const queryWords = tokens.length > 0 ? tokens.slice(0, 3).join(' ') : 'новогодний подарочный набор';
+  const queryWords = buildSearchQueryForRecipient(recipient, Boolean(options?.surprise));
   const results: RecommendedGiftItem[] = [];
 
   const applyTemplate = (template: string, rawSearchUrl: string, query: string): string => {
@@ -296,28 +322,13 @@ function buildSearchFallbackItems(
     return template;
   };
 
-  if (ozonTpl && existingCount + results.length < 3) {
-    const rawOzon = `https://www.ozon.ru/search/?text=${encodeURIComponent(queryWords)}&from_global=true&price=750-1050&rating=4.7`;
-    results.push({
-      id: 'fallback-ozon-search',
-      title: `Подборка на Ozon по запросу «${queryWords}» (800–1000 ₽, высокий рейтинг)`,
-      marketplace: 'ozon',
-      priceRub: 900,
-      rating: 4.8,
-      reviewsCount: 0,
-      deliveryDaysMax: 4,
-      deliveryLabel: 'быстрая доставка по РФ',
-      affiliateUrl: applyTemplate(ozonTpl, rawOzon, queryWords),
-      matchReason: 'Поиск с фильтром цены и рейтинга',
-      isSearchFallback: true,
-    });
-  }
-
-  if (wbTpl && existingCount + results.length < 3) {
+  const buildWbItem = (): RecommendedGiftItem => {
     const rawWb = `https://www.wildberries.ru/catalog/0/search.aspx?search=${encodeURIComponent(queryWords)}&priceU=75000;105000&sort=popular`;
-    results.push({
+    return {
       id: 'fallback-wb-search',
-      title: `Подборка на WB по запросу «${queryWords}» (800–1000 ₽, высокий рейтинг)`,
+      title: options?.surprise
+        ? 'Популярные новогодние подарки на WB (800–1000 ₽, высокий рейтинг)'
+        : `Подборка на WB по запросу «${queryWords}» (800–1000 ₽)`,
       marketplace: 'wb',
       priceRub: 900,
       rating: 4.8,
@@ -325,9 +336,40 @@ function buildSearchFallbackItems(
       deliveryDaysMax: 4,
       deliveryLabel: 'быстрая доставка по РФ',
       affiliateUrl: applyTemplate(wbTpl, rawWb, queryWords),
-      matchReason: 'Поиск с фильтром цены и рейтинга',
+      matchReason: options?.surprise ? 'Популярное для сюрприза' : `Поиск по запросу «${queryWords}»`,
       isSearchFallback: true,
-    });
+    };
+  };
+
+  const buildOzonItem = (): RecommendedGiftItem => {
+    const rawOzon = `https://www.ozon.ru/search/?text=${encodeURIComponent(queryWords)}&from_global=true&price=750-1050&rating=4.7`;
+    return {
+      id: 'fallback-ozon-search',
+      title: options?.surprise
+        ? 'Популярные новогодние подарки на Ozon (800–1000 ₽, высокий рейтинг)'
+        : `Подборка на Ozon по запросу «${queryWords}» (800–1000 ₽)`,
+      marketplace: 'ozon',
+      priceRub: 900,
+      rating: 4.8,
+      reviewsCount: 0,
+      deliveryDaysMax: 4,
+      deliveryLabel: 'быстрая доставка по РФ',
+      affiliateUrl: applyTemplate(ozonTpl, rawOzon, queryWords),
+      matchReason: options?.surprise ? 'Популярное для сюрприза' : `Поиск по запросу «${queryWords}»`,
+      isSearchFallback: true,
+    };
+  };
+
+  const order: MarketplaceType[] =
+    options?.preferMarketplace === 'ozon' ? ['ozon', 'wb'] : ['wb', 'ozon'];
+
+  for (const mp of order) {
+    if (existingCount + results.length >= 3) break;
+    if (mp === 'wb' && wbTpl) {
+      results.push(buildWbItem());
+    } else if (mp === 'ozon' && ozonTpl) {
+      results.push(buildOzonItem());
+    }
   }
 
   return results;
@@ -342,7 +384,12 @@ export function matchGiftOffersWithDiagnostics(
   },
 ): GiftMatchDiagnostics {
   const limit = options?.limit ?? 3;
-  const activeOffers = allOffers.filter((o) => o.isActive && Boolean(o.affiliateUrl?.trim()));
+  const activeOffers = allOffers.filter(
+    (o) =>
+      o.isActive &&
+      Boolean(o.affiliateUrl?.trim()) &&
+      (o.sourceProvider !== 'takprodam' || isGiftAppropriateTitleAndCategory(o.title)),
+  );
   const { rawExclusions, forbiddenStems } = extractForbiddenTerms(
     recipient.interests,
     recipient.wishes,
@@ -461,9 +508,13 @@ export function matchGiftOffersWithDiagnostics(
       }
     }
 
-    // 3. Universal / Surprise fit
-    if (offer.isUniversal || /сюрприз|универсал/.test(offerText)) {
-      score += surprise || recipientStems.length === 0 ? 22 : 6;
+    // 3. Universal / Surprise fit & popular gift clusters boost
+    const inGiftCluster = TOPIC_CLUSTERS.some((c) => c.stems.some((st) => offerText.includes(st)));
+    if (offer.isUniversal || /сюрприз|универсал|подарочн.*набор/.test(offerText)) {
+      score += surprise || recipientStems.length === 0 ? 34 : 6;
+    }
+    if (surprise && inGiftCluster) {
+      score += 18;
     }
 
     // 4. Budget fit (target 800-1000 RUB)
@@ -501,7 +552,7 @@ export function matchGiftOffersWithDiagnostics(
     } else if (offer.isUniversal) {
       reasonParts.push('Универсальный сюрприз');
     } else {
-      reasonParts.push('Топ-рейтинг в бюджете 800–1000 ₽');
+      reasonParts.push('Популярный подарок 800–1000 ₽');
     }
 
     return {
@@ -518,41 +569,41 @@ export function matchGiftOffersWithDiagnostics(
     return b.offer.reviewsCount - a.offer.reviewsCount;
   });
 
-  // Select top N with gentle marketplace diversity so Santa can pick a PVZ without personal orders
-  const selected: ScoredOffer[] = [];
-  const remaining = [...scored];
-
-  while (selected.length < limit && remaining.length > 0) {
-    if (selected.length === 0) {
-      selected.push(remaining.shift()!);
-      continue;
-    }
-    const haveOzon = selected.some((s) => s.offer.marketplace === 'ozon');
-    const haveWb = selected.some((s) => s.offer.marketplace === 'wb');
-    const best = remaining[0];
-
-    if (haveOzon && !haveWb) {
-      const wbAltIdx = remaining.findIndex(
-        (cand) => cand.offer.marketplace === 'wb' && best.score - cand.score <= 16,
-      );
-      if (wbAltIdx > 0) {
-        selected.push(remaining.splice(wbAltIdx, 1)[0]);
+  const pickWithDiversity = (pool: ScoredOffer[], maxCount: number, existing: ScoredOffer[] = []): ScoredOffer[] => {
+    const picked = [...existing];
+    const remaining = [...pool];
+    while (picked.length < maxCount && remaining.length > 0) {
+      if (picked.length === 0) {
+        picked.push(remaining.shift()!);
         continue;
       }
-    } else if (haveWb && !haveOzon) {
-      const ozonAltIdx = remaining.findIndex(
-        (cand) => cand.offer.marketplace === 'ozon' && best.score - cand.score <= 16,
-      );
-      if (ozonAltIdx > 0) {
-        selected.push(remaining.splice(ozonAltIdx, 1)[0]);
-        continue;
+      const haveOzon = picked.some((s) => s.offer.marketplace === 'ozon');
+      const haveWb = picked.some((s) => s.offer.marketplace === 'wb');
+      const best = remaining[0];
+
+      if (haveOzon && !haveWb) {
+        const wbAltIdx = remaining.findIndex(
+          (cand) => cand.offer.marketplace === 'wb' && best.score - cand.score <= 22,
+        );
+        if (wbAltIdx > 0) {
+          picked.push(remaining.splice(wbAltIdx, 1)[0]);
+          continue;
+        }
+      } else if (haveWb && !haveOzon) {
+        const ozonAltIdx = remaining.findIndex(
+          (cand) => cand.offer.marketplace === 'ozon' && best.score - cand.score <= 22,
+        );
+        if (ozonAltIdx > 0) {
+          picked.push(remaining.splice(ozonAltIdx, 1)[0]);
+          continue;
+        }
       }
+      picked.push(remaining.shift()!);
     }
+    return picked;
+  };
 
-    selected.push(remaining.shift()!);
-  }
-
-  const recommendations: RecommendedGiftItem[] = selected.map(({ offer, reasonParts }) => ({
+  const toRecItem = ({ offer, reasonParts }: ScoredOffer): RecommendedGiftItem => ({
     id: offer.id,
     title: offer.title,
     marketplace: offer.marketplace,
@@ -565,21 +616,87 @@ export function matchGiftOffersWithDiagnostics(
     matchReason: reasonParts.join(' · '),
     legalText: offer.legalText || undefined,
     imageUrl: offer.imageUrl || undefined,
-  }));
+  });
 
-  if (recommendations.length < limit) {
-    const fallbacks = buildSearchFallbackItems(
-      recipient,
-      options?.affiliateSettings,
-      recommendations.length,
-    );
-    recommendations.push(...fallbacks.slice(0, limit - recommendations.length));
+  const hasSearchFallbacksConfigured = Boolean(
+    options?.affiliateSettings?.enabled &&
+      (options.affiliateSettings.wbSearchDeeplinkTemplate?.trim() ||
+        options.affiliateSettings.ozonSearchDeeplinkTemplate?.trim()),
+  );
+
+  let selectedScored: ScoredOffer[] = [];
+  let recommendations: RecommendedGiftItem[] = [];
+
+  if (!surprise) {
+    // Specific wish mode: take exact catalog matches first, then targeted search deeplinks if configured, then generic popular gifts
+    const exactPool = scored.filter((s) => s.relevanceHits > 0);
+    selectedScored = pickWithDiversity(exactPool, limit);
+    recommendations = selectedScored.map(toRecItem);
+
+    if (recommendations.length < limit && hasSearchFallbacksConfigured) {
+      const searchItems = buildSearchFallbackItems(recipient, options?.affiliateSettings, recommendations.length, {
+        surprise: false,
+        preferMarketplace: recommendations.some((r) => r.marketplace === 'wb') ? 'ozon' : 'wb',
+      });
+      for (const sItem of searchItems) {
+        if (recommendations.length < limit && !recommendations.some((r) => r.id === sItem.id)) {
+          recommendations.push(sItem);
+        }
+      }
+    }
+
+    if (recommendations.length < limit) {
+      const selectedIds = new Set(selectedScored.map((s) => s.offer.id));
+      const genericPool = scored.filter((s) => !selectedIds.has(s.offer.id));
+      const padded = pickWithDiversity(genericPool, limit - (recommendations.length - selectedScored.length), selectedScored);
+      const extraFromGeneric = padded.slice(selectedScored.length).map(toRecItem);
+      recommendations.push(...extraFromGeneric);
+    }
+  } else {
+    // Surprise mode: pick top popular / universal gift items across WB & Ozon
+    selectedScored = pickWithDiversity(scored, limit);
+    recommendations = selectedScored.map(toRecItem);
+
+    if (recommendations.length < limit && hasSearchFallbacksConfigured) {
+      const searchItems = buildSearchFallbackItems(recipient, options?.affiliateSettings, recommendations.length, {
+        surprise: true,
+        preferMarketplace: recommendations.some((r) => r.marketplace === 'wb') ? 'ozon' : 'wb',
+      });
+      for (const sItem of searchItems) {
+        if (recommendations.length < limit && !recommendations.some((r) => r.id === sItem.id)) {
+          recommendations.push(sItem);
+        }
+      }
+    }
   }
 
-  const hasExactMatch = selected.some((s) => s.relevanceHits > 0);
+  // Guarantee at least 1 WB referral search link if WB deeplink template is configured and catalog returned 0 WB offers
+  const wbTplConfigured = Boolean(
+    options?.affiliateSettings?.enabled &&
+      options.affiliateSettings.wbSearchDeeplinkTemplate?.trim(),
+  );
+  if (
+    wbTplConfigured &&
+    recommendations.length > 0 &&
+    !recommendations.some((r) => r.marketplace === 'wb')
+  ) {
+    const wbItems = buildSearchFallbackItems(recipient, options?.affiliateSettings, 0, {
+      surprise,
+      preferMarketplace: 'wb',
+    }).filter((x) => x.marketplace === 'wb');
+    if (wbItems.length > 0) {
+      if (recommendations.length >= limit) {
+        recommendations[recommendations.length - 1] = wbItems[0];
+      } else {
+        recommendations.push(wbItems[0]);
+      }
+    }
+  }
+
+  const hasExactMatch = selectedScored.some((s) => s.relevanceHits > 0);
 
   return {
-    recommendations,
+    recommendations: recommendations.slice(0, limit),
     rawExclusions,
     forbiddenStems,
     isSurpriseMode: surprise,

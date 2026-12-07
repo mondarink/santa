@@ -365,6 +365,37 @@ export function TestSandboxView({
           </button>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-xs">
+          <span className="font-semibold text-slate-700">
+            Прислать себе в TG (@mondarink) превью жеребьёвки 11 дек с реф-ссылками:
+          </span>
+          {(
+            [
+              ['coffee', '☕ Кофе'],
+              ['car_brush', '🚗 Щётка для авто'],
+              ['surprise', '🎁 Сюрприз'],
+              ['all', '📦 Все 3 сразу'],
+            ] as const
+          ).map(([sc, label]) => (
+            <button
+              key={sc}
+              type="button"
+              disabled={busyKey !== null}
+              onClick={() =>
+                postTestEndpoint(
+                  `preview-${sc}`,
+                  '/api/admin/test/send-draw-preview',
+                  { scenario: sc, targetUsername: 'mondarink' },
+                  `Тестовое уведомление (${label}) отправлено в Telegram @mondarink!`,
+                )
+              }
+              className="px-2.5 py-1.5 font-semibold text-slate-800 bg-[#F8F6F1] hover:bg-stone-200 border border-stone-200 disabled:opacity-40 rounded-lg transition-colors"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
         {feedback && (
           <div
             className={`p-3 rounded-lg text-xs border ${
