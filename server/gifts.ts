@@ -143,19 +143,19 @@ const EXCLUSION_SYNONYMS: Array<[string, string[]]> = [
 ];
 
 const TOPIC_CLUSTERS: Array<{ id: string; label: string; stems: string[] }> = [
-  { id: 'tea', label: 'чай', stems: ['чаи', 'чай', 'улун', 'пуэр', 'матэ', 'бергамот', 'иван-чай', 'травян', 'листов'] },
-  { id: 'coffee', label: 'кофе', stems: ['кофе', 'кофей', 'зерн', 'дрип', 'молот', 'эспрессо', 'турк'] },
-  { id: 'cozy', label: 'уют и тепло', stems: ['плед', 'носк', 'вареж', 'тапоч', 'уют', 'тепл', 'вяза', 'шарф'] },
-  { id: 'candles', label: 'свечи и релакс', stems: ['свеч', 'арома', 'диффузор', 'соль', 'ванн', 'бомбоч', 'эфир', 'масл', 'скраб', 'спа'] },
-  { id: 'drinkware', label: 'кружки и термосы', stems: ['круж', 'термос', 'термокруж', 'стакан', 'чайник', 'френч'] },
+  { id: 'tea', label: 'чай', stems: ['чай', 'чаи', 'чая', 'чаю', 'чаем', 'чаев', 'чайный', 'чайн', 'улун', 'пуэр', 'матэ', 'бергамот', 'иван-чай', 'травян'] },
+  { id: 'coffee', label: 'кофе', stems: ['кофе', 'кофей', 'зернов', 'дрип', 'эспрессо', 'турк', 'капучин', 'арабик'] },
+  { id: 'cozy', label: 'уют и тепло', stems: ['плед', 'носк', 'вареж', 'тапоч', 'уютн', 'тепл', 'вяза', 'шарф'] },
+  { id: 'candles', label: 'свечи и релакс', stems: ['свеч', 'аромасвеч', 'диффузор', 'бомбочк', 'эфирн', 'скраб', 'спа', 'соль для ванн'] },
+  { id: 'drinkware', label: 'кружки и термосы', stems: ['круж', 'термос', 'термокруж', 'стакан', 'чайник', 'френч-пресс'] },
   { id: 'books', label: 'книги и творчество', stems: ['книг', 'детектив', 'заклад', 'блокнот', 'ежеднев', 'скетч', 'акварел', 'линер', 'рисован', 'рукодел'] },
-  { id: 'auto', label: 'авто', stems: ['авто', 'машин', 'автомобил', 'салон', 'держател', 'скребок'] },
-  { id: 'pets', label: 'питомцы', stems: ['кот', 'кошк', 'котик', 'собак', 'питом', 'вкусняш'] },
-  { id: 'kitchen', label: 'кухня и специи', stems: ['кухн', 'выпеч', 'формоч', 'спец', 'глинтвейн', 'полотенц', 'оливк', 'мельниц', 'посуд', 'прихват'] },
-  { id: 'sweets', label: 'сладости и какао', stems: ['какао', 'шоколад', 'зефир', 'пряник', 'марципан', 'паст', 'мед', 'конфет', 'сладк'] },
-  { id: 'games', label: 'игры и хобби', stems: ['настол', 'головолом', 'пазл', 'шахмат', 'игр', 'кубик'] },
-  { id: 'sport', label: 'спорт и прогулки', stems: ['бег', 'бафф', 'спорт', 'фитнес', 'вело', 'мультитул', 'туризм', 'поход', 'перчат'] },
-  { id: 'decor', label: 'декор и растения', stems: ['растен', 'кашпо', 'керамик', 'елочн', 'гирлянд', 'декор', 'подстав', 'дерев'] },
+  { id: 'auto', label: 'авто', stems: ['автомобил', 'автоаксесс', 'автощет', 'автоскреб', 'для авто', 'в салон', 'в машину', 'скребок'] },
+  { id: 'pets', label: 'питомцы', stems: ['кошк', 'котик', 'кошач', 'собак', 'собач', 'питом', 'для кота'] },
+  { id: 'kitchen', label: 'кухня и специи', stems: ['кухн', 'кухон', 'выпеч', 'формоч', 'специи', 'пряност', 'глинтвейн', 'полотенц', 'мельниц', 'посуд', 'прихват'] },
+  { id: 'sweets', label: 'сладости и какао', stems: ['какао', 'шоколад', 'зефир', 'пряник', 'марципан', 'пастил', 'конфет', 'сладост', 'крем-мед'] },
+  { id: 'games', label: 'игры и хобби', stems: ['настол', 'головолом', 'пазл', 'шахмат', 'нарды', 'лото', 'мафия'] },
+  { id: 'sport', label: 'спорт и прогулки', stems: ['бегов', 'бафф', 'спорт', 'фитнес', 'вело', 'мультитул', 'туризм', 'поход', 'перчат'] },
+  { id: 'decor', label: 'декор и растения', stems: ['растен', 'кашпо', 'керамик', 'елочн', 'гирлянд', 'декор', 'подсвеч'] },
 ];
 
 export function normalizeRu(text: string): string {
@@ -163,10 +163,10 @@ export function normalizeRu(text: string): string {
 }
 
 const NON_GIFT_TITLE_BLOCKLIST_RE =
-  /грунт-эмаль|эмаль\s+пф|эмаль\s+(?:.*\s+)?для\s+(?:труб|радиатор|металл|пола|стен|дерев)|акриловая\s+краска|краска\s+(?:по|для)\s+(?:стен|обо|металл|дерев|труб|потолк|фасад|пола|радиатор|батаре)|шпаклев|герметик|саморез|дюбель|анкер|шуруп|(?<![а-яa-z0-9])болт(?![а-яa-z0-9])|(?<![а-яa-z0-9])гайк[аи](?![а-яa-z0-9])|сверло|клей\s+монтаж|жидкие\s+гвозди|растворител|уайт-спирит|затирк|штукатур|пена\s+монтаж|морилк|антисептик\s+для\s+древ|свеча\s+зажиган|свечи\s+зажиган|тормозн|маслян.*фильтр|салонный\s+фильтр|воздушный\s+фильтр|топливн.*фильтр|антифриз|тосол|незамерз|стеклоомыват|масло\s+мотор|трансмиссион|подгузник|прокладк|тампон|18\+|лубрикант|презерватив|клизма|от\s+таракан|от\s+грызун|от\s+клещ|гербицид|инсектицид|удобрен|корм\s+для\s+сельскохоз|комбикорм|шприц|катетер|туалетн.*бумаг|бумажные\s+полотенц|стиральн.*порошок|порошок\s+стиральн|капсул.*для\s+стирк|кондиционер\s+для\s+бел|средство\s+для\s+(?:унитаз|посуд|труб|чистк|мытья\s+пола)|отбеливат|пятновыводител|мусорн.*пакет|пакет.*для\s+мусор|(?<![а-яa-z0-9])магни(?:й|я|ем)(?![а-яa-z0-9])|цитрат\s+магния|глицинат\s+магния|малат\s+магния|(?<![а-яa-z0-9])цинк(?![а-яa-z0-9])|(?<![а-яa-z0-9])железо\s+хелат|(?<![а-яa-z0-9])селен(?![а-яa-z0-9])|(?<![а-яa-z0-9])йод(?![а-яa-z0-9])|(?<![а-яa-z0-9])кальций(?![а-яa-z0-9])|витамин|мультивитамин|омега-?3|рыбий\s+жир|коллаген\s+(?:в\s+капсул|порошок|морской|говяж)|пробиотик|пребиотик|мелатонин|глюкозамин|хондроитин|l-карнитин|креатин|протеин|аминокислот|ашваганд|спирулин|хлорелл|шипуч.*таблет|(?<![а-яa-z0-9])таблет(?:ка|ки|ок)(?![а-яa-z0-9])|(?<![а-яa-z0-9])капсул[аы]?(?![а-яa-z0-9])|биодобавк|(?<![а-яa-z0-9])бад(?![а-яa-z0-9])|сироп\s+от|мазь\s+(?:от|для)|суппозитори/i;
+  /грунт-эмаль|эмаль\s+пф|(?<![а-яa-z0-9])эмаль(?![а-яa-z0-9])|акриловая\s+краска|термостойк.*краск|латексн.*краск|водн(?:ая|о-?дисперсионн).*краск|краск[аи]\s+(?:[а-яa-z0-9-]+\s+){0,6}(?:по|для)\s+(?:стен|обо|металл|дерев|труб|потолк|фасад|пола|радиатор|батаре|бетон|шифер|кровл|крыш|наруж|внутрен|ржавчин)|для\s+труб[,\s]+батаре|радиатор(?:ов|а)?\s+отоплен|лакокрасоч|шпаклев|герметик|саморез|дюбель|анкер|шуруп|(?<![а-яa-z0-9])болт(?![а-яa-z0-9])|(?<![а-яa-z0-9])гайк[аи](?![а-яa-z0-9])|сверло|клей\s+монтаж|жидкие\s+гвозди|растворител|уайт-спирит|затирк|штукатур|пена\s+монтаж|морилк|антисептик\s+для\s+древ|свеча\s+зажиган|свечи\s+зажиган|тормозн|маслян.*фильтр|салонный\s+фильтр|воздушный\s+фильтр|топливн.*фильтр|антифриз|тосол|незамерз|стеклоомыват|масло\s+мотор|трансмиссион|подгузник|прокладк|тампон|18\+|лубрикант|презерватив|клизма|от\s+таракан|от\s+грызун|от\s+клещ|гербицид|инсектицид|удобрен|корм\s+для\s+сельскохоз|комбикорм|шприц|катетер|туалетн.*бумаг|бумажные\s+полотенц|стиральн.*порошок|порошок\s+стиральн|гель\s+для\s+стирк|капсул.*для\s+стирк|кондиционер\s+для\s+бел|средство\s+для\s+(?:унитаз|посуд|труб|чистк|мытья\s+пола)|таблетк.*для\s+посудомоеч|освежител.*воздух|жидкое\s+мыло\s+[345]\s*л|отбеливат|пятновыводител|мусорн.*пакет|пакет.*для\s+мусор|(?<![а-яa-z0-9])магни(?:й|я|ем)(?![а-яa-z0-9])|цитрат\s+магния|глицинат\s+магния|малат\s+магния|(?<![а-яa-z0-9])цинк(?![а-яa-z0-9])|(?<![а-яa-z0-9])железо\s+хелат|(?<![а-яa-z0-9])селен(?![а-яa-z0-9])|(?<![а-яa-z0-9])йод(?![а-яa-z0-9])|(?<![а-яa-z0-9])кальций(?![а-яa-z0-9])|витамин|мультивитамин|омега-?3|рыбий\s+жир|коллаген\s+(?:в\s+капсул|порошок|морской|говяж)|пробиотик|пребиотик|мелатонин|глюкозамин|хондроитин|l-карнитин|креатин|протеин|аминокислот|ашваганд|спирулин|хлорелл|шипуч.*таблет|(?<![а-яa-z0-9])таблет(?:ка|ки|ок)(?![а-яa-z0-9])|(?<![а-яa-z0-9])капсул[аы]?(?![а-яa-z0-9])|биодобавк|(?<![а-яa-z0-9])бад(?![а-яa-z0-9])|сироп\s+от|мазь\s+(?:от|для)|суппозитори/i;
 
 const NON_GIFT_CATEGORY_BLOCKLIST_RE =
-  /строитель|отделочн|ремонт|сантехник|крепеж|инструмент|автозапчаст|автохим|моторные\s+масла|шины\s+и\s+диски|спецодежд|товары\s+для\s+взросл|интим|лекарств|медицин|аптек|витамин|бад|ветеринар|сельскохоз|ритуальн|бытовая\s+химия/i;
+  /строитель|отделочн|ремонт|лакокрас|краск|сантехник|крепеж|инструмент|автозапчаст|автохим|моторные\s+масла|шины\s+и\s+диски|спецодежд|товары\s+для\s+взросл|интим|лекарств|медицин|аптек|витамин|бад|ветеринар|сельскохоз|ритуальн|бытовая\s+химия|уборка\s+и\s+стирка/i;
 
 export function isGiftAppropriateTitleAndCategory(title: string, categoryTitle?: string): boolean {
   const normTitle = normalizeRu(title);
@@ -177,6 +177,28 @@ export function isGiftAppropriateTitleAndCategory(title: string, categoryTitle?:
     return false;
   }
   return true;
+}
+
+const GIFT_FRIENDLY_CATEGORY_TITLE_RE =
+  /кофе|чай|сладост|кондитер|шоколад|продукт|бакале|посуд|кухн|текстил|плед|интерьер|декор|свеч|книг|канцеляр|настольн|хобби|творч|сувенир|подар|автоаксесс|косметик|уход\s+за|ванн|парфюм|арома|зоотовар|животн|аксессуар/i;
+
+export function isGiftFriendlyCategoryTitle(categoryTitle: string): boolean {
+  const norm = normalizeRu(categoryTitle);
+  if (!norm || NON_GIFT_CATEGORY_BLOCKLIST_RE.test(norm)) return false;
+  return GIFT_FRIENDLY_CATEGORY_TITLE_RE.test(norm);
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function textHasStem(normalizedText: string, stem: string): boolean {
+  if (!stem || stem.length < 2) return false;
+  if (stem.includes(' ')) {
+    return normalizedText.includes(stem);
+  }
+  const re = new RegExp(`(?<![а-яa-z0-9])${escapeRegExp(stem)}`, 'i');
+  return re.test(normalizedText);
 }
 
 function getStem(word: string): string {
@@ -255,7 +277,7 @@ function isOfferBlocked(offer: AffiliateOffer, forbiddenStems: string[]): boolea
   // Check explicit allergenTags directly first
   const allergenText = normalizeRu(offer.allergenTags);
   for (const stem of forbiddenStems) {
-    if (stem.length >= 3 && allergenText.includes(stem)) {
+    if (stem.length >= 3 && textHasStem(allergenText, stem)) {
       return true;
     }
   }
@@ -267,7 +289,7 @@ function isOfferBlocked(offer: AffiliateOffer, forbiddenStems: string[]): boolea
   );
 
   for (const stem of forbiddenStems) {
-    if (stem.length >= 3 && sanitizedProductText.includes(stem)) {
+    if (stem.length >= 3 && textHasStem(sanitizedProductText, stem)) {
       return true;
     }
   }
@@ -291,7 +313,8 @@ function buildSearchQueryForRecipient(recipient: RecipientProfileInput, surprise
   if (surprise) {
     return 'новогодний подарочный набор';
   }
-  const tokens = tokenizeRu(`${recipient.wishes} ${recipient.interests}`);
+  const wishTokens = tokenizeRu(recipient.wishes);
+  const tokens = wishTokens.length > 0 ? wishTokens : tokenizeRu(`${recipient.wishes} ${recipient.interests}`);
   return tokens.length > 0 ? tokens.slice(0, 4).join(' ') : 'новогодний подарочный набор';
 }
 
@@ -327,8 +350,8 @@ function buildSearchFallbackItems(
     return {
       id: 'fallback-wb-search',
       title: options?.surprise
-        ? 'Популярные новогодние подарки на WB (800–1000 ₽, высокий рейтинг)'
-        : `Подборка на WB по запросу «${queryWords}» (800–1000 ₽)`,
+        ? 'Популярные новогодние подарки на WB (800–1000 ₽)'
+        : `Подборка на WB: «${queryWords}»`,
       marketplace: 'wb',
       priceRub: 900,
       rating: 4.8,
@@ -346,8 +369,8 @@ function buildSearchFallbackItems(
     return {
       id: 'fallback-ozon-search',
       title: options?.surprise
-        ? 'Популярные новогодние подарки на Ozon (800–1000 ₽, высокий рейтинг)'
-        : `Подборка на Ozon по запросу «${queryWords}» (800–1000 ₽)`,
+        ? 'Популярные новогодние подарки на Ozon (800–1000 ₽)'
+        : `Подборка на Ozon: «${queryWords}»`,
       marketplace: 'ozon',
       priceRub: 900,
       rating: 4.8,
@@ -412,12 +435,17 @@ export function matchGiftOffersWithDiagnostics(
   const allRecipientTokens = Array.from(new Set([...wishTokens, ...interestTokens]));
   const recipientStems = allRecipientTokens.map((t) => getStem(t)).filter((s) => s.length >= 3);
 
-  // Detect active semantic clusters in recipient profile
-  const recipientClusterIds = new Set<string>();
-  const recipientNormalized = normalizeRu(`${recipient.interests} ${recipient.wishes}`);
+  // Detect active semantic clusters in wishes vs interests separately
+  const wishNormalized = normalizeRu(recipient.wishes);
+  const interestNormalized = normalizeRu(recipient.interests);
+  const wishClusterIds = new Set<string>();
+  const interestClusterIds = new Set<string>();
   for (const cluster of TOPIC_CLUSTERS) {
-    if (cluster.stems.some((st) => recipientNormalized.includes(st))) {
-      recipientClusterIds.add(cluster.id);
+    if (cluster.stems.some((st) => textHasStem(wishNormalized, st))) {
+      wishClusterIds.add(cluster.id);
+    }
+    if (cluster.stems.some((st) => textHasStem(interestNormalized, st))) {
+      interestClusterIds.add(cluster.id);
     }
   }
 
@@ -449,7 +477,9 @@ export function matchGiftOffersWithDiagnostics(
   interface ScoredOffer {
     offer: AffiliateOffer;
     score: number;
+    wishHits: number;
     relevanceHits: number;
+    inGiftCluster: boolean;
     reasonParts: string[];
   }
 
@@ -459,48 +489,53 @@ export function matchGiftOffersWithDiagnostics(
     const offerStems = offerWords.map((w) => getStem(w));
 
     let score = 0;
+    let wishHits = 0;
     let relevanceHits = 0;
     const matchedLabels: string[] = [];
 
-    // 1. Direct token / stem matches (wishes weighted slightly higher than interests)
+    // 1. Direct token / stem matches (strict word-start match to prevent substring false positives)
     const wishMatched = new Set<string>();
     for (const token of wishTokens) {
       const stem = getStem(token);
-      if (
-        stem.length >= 3 &&
-        (offerText.includes(stem) || offerStems.some((os) => os.startsWith(stem) || stem.startsWith(os)))
-      ) {
-        if (!wishMatched.has(stem)) {
-          wishMatched.add(stem);
-          score += 34;
-          relevanceHits += 2;
-          matchedLabels.push(token);
-        }
+      if (stem.length < 3) continue;
+      // Avoid matching generic "авто" against "автоматический" / "авторский"
+      const directWordMatch =
+        stem === 'авто'
+          ? offerWords.some((w) => w === 'авто' || w.startsWith('автомобил') || w.startsWith('автоаксесс') || w.startsWith('автощет') || w.startsWith('автоскреб'))
+          : textHasStem(offerText, stem) || offerStems.some((os) => os === stem || (os.length >= 4 && stem.length >= 4 && (os.startsWith(stem) || stem.startsWith(os))));
+      if (directWordMatch && !wishMatched.has(stem)) {
+        wishMatched.add(stem);
+        score += 48;
+        wishHits += 2;
+        relevanceHits += 2;
+        matchedLabels.push(token);
       }
     }
 
     const interestMatched = new Set<string>();
     for (const token of interestTokens) {
       const stem = getStem(token);
-      if (
-        stem.length >= 3 &&
-        !wishMatched.has(stem) &&
-        (offerText.includes(stem) || offerStems.some((os) => os.startsWith(stem) || stem.startsWith(os)))
-      ) {
-        if (!interestMatched.has(stem)) {
-          interestMatched.add(stem);
-          score += 24;
-          relevanceHits += 1;
-          matchedLabels.push(token);
-        }
+      if (stem.length < 3 || wishMatched.has(stem)) continue;
+      const directWordMatch =
+        stem === 'авто'
+          ? offerWords.some((w) => w === 'авто' || w.startsWith('автомобил') || w.startsWith('автоаксесс') || w.startsWith('автощет') || w.startsWith('автоскреб'))
+          : textHasStem(offerText, stem) || offerStems.some((os) => os === stem || (os.length >= 4 && stem.length >= 4 && (os.startsWith(stem) || stem.startsWith(os))));
+      if (directWordMatch && !interestMatched.has(stem)) {
+        interestMatched.add(stem);
+        score += 20;
+        relevanceHits += 1;
+        matchedLabels.push(token);
       }
     }
 
     // 2. Semantic topic cluster matches
     for (const cluster of TOPIC_CLUSTERS) {
-      if (!recipientClusterIds.has(cluster.id)) continue;
-      if (cluster.stems.some((st) => offerText.includes(st))) {
-        score += 18;
+      const inWishCluster = wishClusterIds.has(cluster.id);
+      const inInterestCluster = interestClusterIds.has(cluster.id);
+      if (!inWishCluster && !inInterestCluster) continue;
+      if (cluster.stems.some((st) => textHasStem(offerText, st))) {
+        score += inWishCluster ? 28 : 14;
+        if (inWishCluster) wishHits += 1;
         relevanceHits += 1;
         if (matchedLabels.length < 2 && !matchedLabels.includes(cluster.label)) {
           matchedLabels.push(cluster.label);
@@ -509,12 +544,12 @@ export function matchGiftOffersWithDiagnostics(
     }
 
     // 3. Universal / Surprise fit & popular gift clusters boost
-    const inGiftCluster = TOPIC_CLUSTERS.some((c) => c.stems.some((st) => offerText.includes(st)));
+    const inGiftCluster = TOPIC_CLUSTERS.some((c) => c.stems.some((st) => textHasStem(offerText, st)));
     if (offer.isUniversal || /сюрприз|универсал|подарочн.*набор/.test(offerText)) {
-      score += surprise || recipientStems.length === 0 ? 34 : 6;
+      score += surprise || recipientStems.length === 0 ? 34 : 4;
     }
     if (surprise && inGiftCluster) {
-      score += 18;
+      score += 20;
     }
 
     // 4. Budget fit (target 800-1000 RUB)
@@ -558,7 +593,9 @@ export function matchGiftOffersWithDiagnostics(
     return {
       offer,
       score,
+      wishHits,
       relevanceHits,
+      inGiftCluster,
       reasonParts,
     };
   });
@@ -628,8 +665,16 @@ export function matchGiftOffersWithDiagnostics(
   let recommendations: RecommendedGiftItem[] = [];
 
   if (!surprise) {
-    // Specific wish mode: take exact catalog matches first, then targeted search deeplinks if configured, then generic popular gifts
-    const exactPool = scored.filter((s) => s.relevanceHits > 0);
+    // Specific wish mode: STRICTLY match wishes (or interests if wishes didn't name a concrete category); NEVER pad with unrelated catalog items!
+    const wishMatchedPool = scored.filter((s) => s.wishHits > 0);
+    const interestMatchedPool = scored.filter((s) => s.relevanceHits > 0);
+    const exactPool =
+      wishMatchedPool.length > 0
+        ? wishMatchedPool
+        : wishClusterIds.size > 0
+          ? []
+          : interestMatchedPool;
+
     selectedScored = pickWithDiversity(exactPool, limit);
     recommendations = selectedScored.map(toRecItem);
 
@@ -644,17 +689,11 @@ export function matchGiftOffersWithDiagnostics(
         }
       }
     }
-
-    if (recommendations.length < limit) {
-      const selectedIds = new Set(selectedScored.map((s) => s.offer.id));
-      const genericPool = scored.filter((s) => !selectedIds.has(s.offer.id));
-      const padded = pickWithDiversity(genericPool, limit - (recommendations.length - selectedScored.length), selectedScored);
-      const extraFromGeneric = padded.slice(selectedScored.length).map(toRecItem);
-      recommendations.push(...extraFromGeneric);
-    }
   } else {
-    // Surprise mode: pick top popular / universal gift items across WB & Ozon
-    selectedScored = pickWithDiversity(scored, limit);
+    // Surprise mode: only pick genuine gift-friendly / universal items (never random non-gift household items)
+    const giftPool = scored.filter((s) => s.inGiftCluster || s.offer.isUniversal || s.relevanceHits > 0);
+    const surprisePool = giftPool.length > 0 ? giftPool : scored;
+    selectedScored = pickWithDiversity(surprisePool, limit);
     recommendations = selectedScored.map(toRecItem);
 
     if (recommendations.length < limit && hasSearchFallbacksConfigured) {

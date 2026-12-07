@@ -201,6 +201,7 @@ export function AffiliateCatalogView({
       label: string;
       title: string;
       body: string;
+      recommendations?: RecommendedGiftItem[];
       recommendationsCount: number;
       wbCount: number;
       ozonCount: number;
@@ -679,19 +680,57 @@ export function AffiliateCatalogView({
             {tgPreviewItems.map((item) => (
               <div
                 key={item.scenario}
-                className="p-3.5 rounded-xl bg-[#F8F6F1] border border-stone-200 space-y-2"
+                className="p-3.5 rounded-xl bg-[#F8F6F1] border border-stone-200 space-y-2.5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <span className="font-bold text-slate-900">
                     Превью ({item.label}): {item.title}
                   </span>
                   <span className="text-slate-600">
-                    Ссылок в подборке: {item.recommendationsCount} (WB: {item.wbCount} · Ozon: {item.ozonCount})
+                    Отдельных карточек: {item.recommendationsCount} (WB: {item.wbCount} · Ozon: {item.ozonCount})
                   </span>
                 </div>
-                <pre className="whitespace-pre-wrap font-sans text-xs text-slate-800 bg-white p-3 rounded-lg border border-stone-200/80 max-h-64 overflow-y-auto leading-relaxed">
+                <pre className="whitespace-pre-wrap font-sans text-xs text-slate-800 bg-white p-3 rounded-lg border border-stone-200/80 max-h-56 overflow-y-auto leading-relaxed">
                   {item.body}
                 </pre>
+                {item.recommendations && item.recommendations.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {item.recommendations.map((rec) => (
+                      <a
+                        key={rec.id}
+                        href={rec.affiliateUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-2.5 p-2.5 rounded-lg bg-white border border-stone-200 hover:border-[#E54B5E]/40 transition-colors"
+                      >
+                        {rec.imageUrl ? (
+                          <img
+                            src={rec.imageUrl}
+                            alt={rec.title}
+                            className="w-12 h-12 rounded-md object-cover shrink-0 bg-slate-100"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-md bg-slate-100 flex items-center justify-center text-slate-400 shrink-0">
+                            <ShoppingBag className="w-5 h-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-slate-900 line-clamp-2 leading-snug">
+                            {rec.title}
+                          </div>
+                          <div className="text-[11px] font-semibold text-slate-600 mt-0.5">
+                            {rec.marketplace === 'wb' ? 'Wildberries' : 'Ozon'} ·{' '}
+                            {rec.isSearchFallback ? '800–1000 ₽' : `${rec.priceRub} ₽`}
+                          </div>
+                        </div>
+                      </a>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                    Точных совпадений под этот запрос в каталоге сейчас нет (лишние товары вроде геля или краски больше не подмешиваются). После синхронизации подходящих категорий или добавления WB/Ozon товаров карточки появятся здесь автоматически.
+                  </div>
+                )}
               </div>
             ))}
           </div>

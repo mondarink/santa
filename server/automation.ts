@@ -31,10 +31,7 @@ import {
   notifyAdminTelegram,
   notifyParticipant,
 } from './messengers.ts';
-import {
-  formatRecommendationsForBot,
-  matchGiftOffersForRecipient,
-} from './gifts.ts';
+import { matchGiftOffersForRecipient } from './gifts.ts';
 
 export interface SpliceResult {
   excludedCount: number;
@@ -321,10 +318,6 @@ export async function excludeAndSpliceBatch(
           activeOffers,
           { limit: 3, affiliateSettings: currentSettings.affiliate },
         );
-        const recsBlock = formatRecommendationsForBot(
-          recs,
-          currentSettings.affiliate?.disclosureNote,
-        );
         pendingNotifications.push(() =>
           notifyParticipant({
             participantId: santaA.id,
@@ -336,15 +329,16 @@ export async function excludeAndSpliceBatch(
               `✅ Ваш новый получатель (${getDistrictMeta(district).shortName}):\n` +
               `• Сосед: ${recipientB!.nick} (${bHouse}, подъезд ${recipientB!.entrance})\n` +
               `• Интересы: ${recipientB!.interests}\n` +
-              `• Пожелания: ${recipientB!.wishes}\n` +
-              (recsBlock ? `${recsBlock}\n` : '\n') +
-              `Закажите подарок (800–1000 ₽) на WB (${wbSummary}) или Ozon (${ozonSummary}) туда, где нет ваших личных заказов, и отметьте кнопкой ниже:`,
+              `• Пожелания: ${recipientB!.wishes}\n\n` +
+              `Закажите подарок (800–1000 ₽) на WB (${wbSummary}) или Ozon (${ozonSummary}) туда, где нет ваших личных заказов, и отметьте кнопкой ниже:` +
+              (recs.length > 0 ? `\n\n👇 Подходящие варианты подарка — отдельными карточками ниже:` : ''),
             buttons: [
               [
                 { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
                 { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
               ],
             ],
+            recommendations: recs,
           }),
         );
 

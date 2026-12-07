@@ -43,7 +43,6 @@ import {
   type ParticipantRow,
 } from './db.ts';
 import {
-  formatRecommendationsForBot,
   matchGiftOffersWithDiagnostics,
   matchGiftOffersForRecipient,
 } from './gifts.ts';
@@ -66,7 +65,12 @@ import {
   normalizeDistrictId,
   ORDER_DEADLINE_LABEL,
 } from '../src/lib/houses.ts';
-import type { MarketplaceType, WaveStatusSummary, WaveVoteChoice } from '../src/types.ts';
+import type {
+  MarketplaceType,
+  RecommendedGiftItem,
+  WaveStatusSummary,
+  WaveVoteChoice,
+} from '../src/types.ts';
 
 const TG_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
 export const TELEGRAM_BOT_USERNAME = process.env.TELEGRAM_BOT_USERNAME?.trim() || null;
@@ -293,13 +297,20 @@ export function isMaxEnabled(): boolean {
 
 export interface BotActionButton {
   text: string;
-  action: string;
+  action?: string;
+  url?: string;
 }
 
 type ButtonRows = BotActionButton[][];
 
+interface TgInlineKeyboardButton {
+  text: string;
+  callback_data?: string;
+  url?: string;
+}
+
 interface TgInlineKeyboard {
-  inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
+  inline_keyboard: TgInlineKeyboardButton[][];
 }
 
 const MAIN_MENU_BUTTONS: ButtonRows = [
@@ -312,7 +323,11 @@ const MAIN_MENU_BUTTONS: ButtonRows = [
 function toTgKeyboard(rows: ButtonRows): TgInlineKeyboard {
   return {
     inline_keyboard: rows.map((row) =>
-      row.map((btn) => ({ text: btn.text, callback_data: btn.action })),
+      row.map((btn) =>
+        btn.url
+          ? { text: btn.text, url: btn.url }
+          : { text: btn.text, callback_data: btn.action || '' },
+      ),
     ),
   };
 }
@@ -323,7 +338,11 @@ function toMaxAttachments(rows: ButtonRows) {
       type: 'inline_keyboard',
       payload: {
         buttons: rows.map((row) =>
-          row.map((btn) => ({ type: 'callback', text: btn.text, payload: btn.action })),
+          row.map((btn) =>
+            btn.url
+              ? { type: 'link', text: btn.text, url: btn.url }
+              : { type: 'callback', text: btn.text, payload: btn.action || '' },
+          ),
         ),
       },
     },
@@ -383,6 +402,12 @@ export async function sendTelegramText(
   text: string,
   replyMarkup?: TgInlineKeyboard,
   parseMode?: 'HTML' | 'MarkdownV2',
+  linkPreviewOptions?: {
+    is_disabled?: boolean;
+    url?: string;
+    prefer_large_media?: boolean;
+    show_above_text?: boolean;
+  },
 ): Promise<boolean> {
   if (!isTelegramEnabled()) return false;
   try {
@@ -393,6 +418,7 @@ export async function sendTelegramText(
         text,
         ...(parseMode ? { parse_mode: parseMode } : {}),
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+        ...(linkPreviewOptions ? { link_preview_options: linkPreviewOptions } : {}),
       },
       15,
     );
@@ -681,11 +707,146 @@ function prefixButtonsForParticipant(
   rows: ButtonRows,
 ): ButtonRows {
   return rows.map((row) =>
-    row.map((btn) => ({
-      text: btn.text,
-      action: btn.action.includes('|') ? btn.action : `${participantId}|${btn.action}`,
-    })),
+    row.map((btn) => {
+      if (btn.url) return btn;
+      const act = btn.action || '';
+      return {
+        text: btn.text,
+        action: act.includes('|') ? act : `${participantId}|${act}`,
+      };
+    }),
   );
+}
+
+async function fetchRemoteImageAsDataUrl(imageUrl: string): Promise<string | null> {
+  try {
+    const parsed = new URL(imageUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return null;
+    }
+    const res = await fetch(imageUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; SantaCuddleBot/1.0)',
+        Accept: 'image/avif,image/webp,image/png,image/jpeg,*/*',
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return null;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ct.startsWith('image/')) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0 || buf.length > 5 * 1024 * 1024) return null;
+    const mime = ct.split(';')[0].trim();
+    return `data:${mime === 'image/jpg' ? 'image/jpeg' : mime};base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
+async function sendTelegramProductCard(
+  chatId: string,
+  item: RecommendedGiftItem,
+): Promise<boolean> {
+  if (!isTelegramEnabled()) return false;
+  const mpName = item.marketplace === 'wb' ? 'Wildberries' : 'Ozon';
+  const pricePart = item.isSearchFallback ? '800–1000 ₽' : `${item.priceRub} ₽`;
+  const caption = `🎁 ${item.title}\n${mpName} · ${pricePart}`.slice(0, 950);
+  const replyMarkup = toTgKeyboard([
+    [
+      {
+        text: `🛒 Открыть на ${mpName}${item.isSearchFallback ? '' : ` · ${item.priceRub} ₽`}`,
+        url: item.affiliateUrl,
+      },
+    ],
+  ]);
+
+  const imgUrl = item.imageUrl?.trim() || '';
+  if (imgUrl && /^https?:\/\/\S+/i.test(imgUrl)) {
+    try {
+      const directRes = await tgApiRequest(
+        'sendPhoto',
+        {
+          chat_id: chatId,
+          photo: imgUrl,
+          caption,
+          reply_markup: replyMarkup,
+        },
+        15,
+      );
+      if (directRes.ok) return true;
+    } catch {
+      // Fallback to server-side download
+    }
+
+    const dataUrl = await fetchRemoteImageAsDataUrl(imgUrl);
+    if (dataUrl) {
+      const uploadedOk = await sendTelegramPhotoDataUrl(chatId, dataUrl, caption, replyMarkup);
+      if (uploadedOk) return true;
+    }
+  }
+
+  return sendTelegramText(chatId, caption, replyMarkup, undefined, {
+    is_disabled: false,
+    url: item.affiliateUrl,
+    prefer_large_media: true,
+    show_above_text: false,
+  });
+}
+
+async function sendMaxProductCard(
+  chatId: string,
+  item: RecommendedGiftItem,
+): Promise<boolean> {
+  if (!isMaxEnabled()) return false;
+  const mpName = item.marketplace === 'wb' ? 'Wildberries' : 'Ozon';
+  const pricePart = item.isSearchFallback ? '800–1000 ₽' : `${item.priceRub} ₽`;
+  const text = `🎁 ${item.title}\n${mpName} · ${pricePart}`;
+  const buttons: ButtonRows = [
+    [
+      {
+        text: `🛒 Открыть на ${mpName}${item.isSearchFallback ? '' : ` · ${item.priceRub} ₽`}`,
+        url: item.affiliateUrl,
+      },
+    ],
+  ];
+
+  const imgUrl = item.imageUrl?.trim() || '';
+  if (imgUrl && /^https?:\/\/\S+/i.test(imgUrl)) {
+    const dataUrl = await fetchRemoteImageAsDataUrl(imgUrl);
+    if (dataUrl) {
+      const ok = await sendMaxPhotoDataUrl(chatId, dataUrl, text, buttons);
+      if (ok) return true;
+    }
+  }
+
+  return sendMaxText(chatId, text, buttons);
+}
+
+export async function sendGiftRecommendationCards(
+  channel: 'telegram' | 'max',
+  chatId: string,
+  recommendations: RecommendedGiftItem[],
+): Promise<number> {
+  if (!chatId || !recommendations || recommendations.length === 0) return 0;
+  let sent = 0;
+  for (const item of recommendations.slice(0, 3)) {
+    const ok =
+      channel === 'telegram'
+        ? await sendTelegramProductCard(chatId, item)
+        : await sendMaxProductCard(chatId, item);
+    if (ok) sent += 1;
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  return sent;
 }
 
 export async function notifyParticipant(params: {
@@ -694,6 +855,7 @@ export async function notifyParticipant(params: {
   body: string;
   buttons?: ButtonRows;
   qrImageDataUrl?: string | null;
+  recommendations?: RecommendedGiftItem[];
 }): Promise<{ deliveredTelegram: boolean; deliveredMax: boolean }> {
   const row = await getParticipantRowById(params.participantId);
   if (!row) {
@@ -753,6 +915,9 @@ export async function notifyParticipant(params: {
 
   if (preferMax && row.max_chat_id && isMaxEnabled()) {
     deliveredMax = await tryMax();
+    if (deliveredMax && params.recommendations?.length) {
+      await sendGiftRecommendationCards('max', row.max_chat_id, params.recommendations);
+    }
     await createNotificationRecord({
       participantId: params.participantId,
       channel: 'max',
@@ -762,6 +927,9 @@ export async function notifyParticipant(params: {
     });
   } else if (row.telegram_chat_id && isTelegramEnabled()) {
     deliveredTelegram = await tryTelegram();
+    if (deliveredTelegram && params.recommendations?.length) {
+      await sendGiftRecommendationCards('telegram', row.telegram_chat_id, params.recommendations);
+    }
     await createNotificationRecord({
       participantId: params.participantId,
       channel: 'telegram',
@@ -771,6 +939,9 @@ export async function notifyParticipant(params: {
     });
   } else if (row.max_chat_id && isMaxEnabled()) {
     deliveredMax = await tryMax();
+    if (deliveredMax && params.recommendations?.length) {
+      await sendGiftRecommendationCards('max', row.max_chat_id, params.recommendations);
+    }
     await createNotificationRecord({
       participantId: params.participantId,
       channel: 'max',
@@ -2353,6 +2524,7 @@ export async function buildDrawNotificationBody(params: {
   title: string;
   body: string;
   buttons: ButtonRows;
+  recommendations: RecommendedGiftItem[];
   recommendationsCount: number;
   wbCount: number;
   ozonCount: number;
@@ -2371,10 +2543,6 @@ export async function buildDrawNotificationBody(params: {
     activeOffers,
     { limit: 3, affiliateSettings: settings.affiliate },
   );
-  const recsBlock = formatRecommendationsForBot(
-    diag.recommendations,
-    settings.affiliate?.disclosureNote,
-  );
 
   const title = `Жеребьёвка «Тайного Санты» (${meta.shortName}) состоялась!`;
   const testPrefix = params.isTestPreview
@@ -2384,8 +2552,7 @@ export async function buildDrawNotificationBody(params: {
     testPrefix +
     `🎄 Вы дарите подарок соседу: ${params.recipientNick} (${recHouse}, подъезд ${params.entrance})\n` +
     `• Интересы: ${params.interests}\n` +
-    `• Пожелания: ${params.wishes}\n` +
-    (recsBlock ? `${recsBlock}\n` : '\n') +
+    `• Пожелания: ${params.wishes}\n\n` +
     `Как всё пройдёт (бюджет 800–1000 ₽, район ${meta.shortName}):\n` +
     `1. До ${ORDER_DEADLINE_LABEL} закажите подарок с БЫСТРОЙ доставкой по РФ (до 27 декабря, не из-за границы):\n` +
     `   • WB: ${wbSummary}\n` +
@@ -2395,7 +2562,10 @@ export async function buildDrawNotificationBody(params: {
     `   (Если не сможете забрать в тот же день — просто спокойно дома на следующее утро нажмёте «Нужен свежий код».)\n\n` +
     `━━━━━━━━━━━━━━\n` +
     `⚠️ Сразу после заказа нажмите «Я заказал на WB / Ozon» (без этого выдача не откроется, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков).\n` +
-    `━━━━━━━━━━━━━━`;
+    `━━━━━━━━━━━━━━` +
+    (diag.recommendations.length > 0
+      ? `\n\n👇 Подходящие варианты подарка — отдельными карточками ниже:`
+      : '');
 
   const buttons: ButtonRows = [
     [
@@ -2409,6 +2579,7 @@ export async function buildDrawNotificationBody(params: {
     title,
     body,
     buttons,
+    recommendations: diag.recommendations,
     recommendationsCount: diag.recommendations.length,
     wbCount: diag.recommendations.filter((r) => r.marketplace === 'wb').length,
     ozonCount: diag.recommendations.filter((r) => r.marketplace === 'ozon').length,
@@ -2475,6 +2646,7 @@ export async function sendDrawPreviewToTelegram(params: {
     label: string;
     title: string;
     body: string;
+    recommendations: RecommendedGiftItem[];
     recommendationsCount: number;
     wbCount: number;
     ozonCount: number;
@@ -2490,6 +2662,7 @@ export async function sendDrawPreviewToTelegram(params: {
     label: string;
     title: string;
     body: string;
+    recommendations: RecommendedGiftItem[];
     recommendationsCount: number;
     wbCount: number;
     ozonCount: number;
@@ -2523,6 +2696,7 @@ export async function sendDrawPreviewToTelegram(params: {
       label: sc === 'custom' ? 'Свой запрос' : preset.label,
       title: payload.title,
       body: payload.body,
+      recommendations: payload.recommendations,
       recommendationsCount: payload.recommendationsCount,
       wbCount: payload.wbCount,
       ozonCount: payload.ozonCount,
@@ -2530,7 +2704,16 @@ export async function sendDrawPreviewToTelegram(params: {
 
     if (params.chatId) {
       const ok = await sendTelegramText(params.chatId, fullText, toTgKeyboard(payload.buttons));
-      if (ok) sentCount += 1;
+      if (ok) {
+        sentCount += 1;
+        if (payload.recommendations.length > 0) {
+          sentCount += await sendGiftRecommendationCards(
+            'telegram',
+            params.chatId,
+            payload.recommendations,
+          );
+        }
+      }
     }
   }
 
@@ -2544,6 +2727,7 @@ export async function sendDrawPreviewToTelegram(params: {
 async function renderSantaTargetView(me: ParticipantRow): Promise<{
   text: string;
   buttons: ButtonRows;
+  recommendations?: RecommendedGiftItem[];
 }> {
   if (me.is_excluded) {
     return {
@@ -2584,12 +2768,10 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
       activeOffers,
       { limit: 3, affiliateSettings: settings.affiliate },
     );
-    const recsBlock = formatRecommendationsForBot(recs, settings.affiliate?.disclosureNote);
 
     return {
       text:
         baseCard +
-        (recsBlock ? `${recsBlock}\n` : '') +
         `Что нужно сделать до ${ORDER_DEADLINE_LABEL}:\n` +
         `1. Выберите подарок (800–1000 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров).\n` +
         `2. Оформите на один из ПВЗ (${districtShort}):\n` +
@@ -2599,7 +2781,8 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         `⚠️ ВАЖНО ПРО ПВЗ И СРОКИ\n` +
         `• Выбирайте ПВЗ, где нет ваших личных заказов — иначе сотрудник выдаст всё сразу по одному коду, и получатель может забрать ваши покупки.\n` +
         `• После оформления обязательно нажмите кнопку ниже! Без отметки «Я заказал» получение вашего собственного подарка закрыто, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков.\n` +
-        `━━━━━━━━━━━━━━`,
+        `━━━━━━━━━━━━━━` +
+        (recs.length > 0 ? `\n\n👇 Подходящие варианты подарка — отдельными карточками ниже:` : ''),
       buttons: [
         [
           { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
@@ -2607,6 +2790,7 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         ],
         [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
       ],
+      recommendations: recs,
     };
   }
 
@@ -2968,7 +3152,10 @@ async function handleBotAction(
 
   if (action === 'santa_target') {
     const view = await renderSantaTargetView(me);
-    await sendForMe(view.text, view.buttons);
+    const sentOk = await sendForMe(view.text, view.buttons);
+    if (sentOk && view.recommendations?.length) {
+      await sendGiftRecommendationCards(channel, chatId, view.recommendations);
+    }
     return;
   }
 
@@ -3124,7 +3311,10 @@ async function handleBotAction(
     }
     if (rec.gift_status === 'pickup_day_chosen' || rec.gift_status === 'code_sent') {
       const view = await renderSantaTargetView(me);
-      await sendForMe(view.text, view.buttons);
+      const sentOk = await sendForMe(view.text, view.buttons);
+      if (sentOk && view.recommendations?.length) {
+        await sendGiftRecommendationCards(channel, chatId, view.recommendations);
+      }
       return;
     }
     if (rec.gift_status === 'picked_up') {

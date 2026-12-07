@@ -115,7 +115,6 @@ import {
 } from './server/automation.ts';
 import {
   analyzeCatalogCoverage,
-  formatRecommendationsForBot,
   matchGiftOffersForRecipient,
   matchGiftOffersWithDiagnostics,
   parseQuickOfferText,
@@ -1140,7 +1139,6 @@ async function startServer() {
         activeOffers,
         { limit: 3, affiliateSettings: settings.affiliate },
       );
-      const recsBlock = formatRecommendationsForBot(recs, settings.affiliate?.disclosureNote);
 
       await notifyParticipant({
         participantId: santa.id,
@@ -1148,8 +1146,7 @@ async function startServer() {
         body:
           `🎄 Вы дарите подарок соседу: ${rec.nick} (${recHouse}, подъезд ${rec.entrance})\n` +
           `• Интересы: ${rec.interests}\n` +
-          `• Пожелания: ${rec.wishes}\n` +
-          (recsBlock ? `${recsBlock}\n` : '\n') +
+          `• Пожелания: ${rec.wishes}\n\n` +
           `Как всё пройдёт (бюджет 800–1000 ₽, район ${meta.shortName}):\n` +
           `1. До ${ORDER_DEADLINE_LABEL} закажите подарок с БЫСТРОЙ доставкой по РФ (до 27 декабря, не из-за границы):\n` +
           `   • WB: ${wbSummary}\n` +
@@ -1159,7 +1156,8 @@ async function startServer() {
           `   (Если не сможете забрать в тот же день — просто спокойно дома на следующее утро нажмёте «Нужен свежий код».)\n\n` +
           `━━━━━━━━━━━━━━\n` +
           `⚠️ Сразу после заказа нажмите «Я заказал на WB / Ozon» (без этого выдача не откроется, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков).\n` +
-          `━━━━━━━━━━━━━━`,
+          `━━━━━━━━━━━━━━` +
+          (recs.length > 0 ? `\n\n👇 Подходящие варианты подарка — отдельными карточками ниже:` : ''),
         buttons: [
           [
             { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
@@ -1167,6 +1165,7 @@ async function startServer() {
           ],
           [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
         ],
+        recommendations: recs,
       });
     });
 
@@ -1220,9 +1219,6 @@ async function startServer() {
             { limit: 3, affiliateSettings: settings.affiliate },
           )
         : [];
-      const recsBlock = targetRec
-        ? formatRecommendationsForBot(recs, settings.affiliate?.disclosureNote)
-        : '';
 
       const body =
         `Напоминание от «Тайного Санты» · ${meta.shortName} (santa.cuddle.su):\n` +
@@ -1230,16 +1226,17 @@ async function startServer() {
         `• WB: ${wbSummary}\n` +
         `• Ozon: ${ozonSummary}\n` +
         `Совет: выбирайте ПВЗ, где нет ваших личных покупок, чтобы сотрудник не выдал всё сразу.\n` +
-        (recsBlock ? `${recsBlock}` : '') +
         (customNote ? `\n${customNote}\n` : '') +
         `\n━━━━━━━━━━━━━━\n` +
         `⚠️ После заказа обязательно нажмите «Я заказал» в боте или на сайте (без этого выбор дня закрыт, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков).\n` +
-        `━━━━━━━━━━━━━━`;
+        `━━━━━━━━━━━━━━` +
+        (recs.length > 0 ? `\n\n👇 Подходящие варианты подарка — отдельными карточками ниже:` : '');
 
       return notifyParticipant({
         participantId: p.id,
         title: `Напоминание (${meta.shortName}): закажите подарок до ${ORDER_DEADLINE_LABEL}!`,
         body,
+        recommendations: recs,
       });
     });
 
@@ -1611,16 +1608,15 @@ async function startServer() {
         activeOffers,
         { limit: 3, affiliateSettings: settings.affiliate },
       );
-      const recsBlock = formatRecommendationsForBot(recs, settings.affiliate?.disclosureNote);
       await notifyParticipant({
         participantId: santa.id,
         title: `Тестовая жеребьёвка (${meta.shortName}) состоялась!`,
         body:
           `🎄 Вы дарите подарок: ${rec.nick} (${getHouseName(rec.building)}, под. ${rec.entrance})\n` +
           `• Интересы: ${rec.interests}\n` +
-          `• Пожелания: ${rec.wishes}\n` +
-          (recsBlock ? `${recsBlock}\n` : '\n') +
-          `Нажимайте реальные кнопки ниже или в веб-разделе «Тест» для проверки всей волны!`,
+          `• Пожелания: ${rec.wishes}\n\n` +
+          `Нажимайте реальные кнопки ниже или в веб-разделе «Тест» для проверки всей волны!` +
+          (recs.length > 0 ? `\n\n👇 Подходящие варианты подарка — отдельными карточками ниже:` : ''),
         buttons: [
           [
             { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
@@ -1628,6 +1624,7 @@ async function startServer() {
           ],
           [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
         ],
+        recommendations: recs,
       });
     });
 
@@ -1812,25 +1809,22 @@ async function startServer() {
         activeOffers,
         { limit: 3, affiliateSettings: currentSettings.affiliate },
       );
-      const recsBlock = formatRecommendationsForBot(
-        recs,
-        currentSettings.affiliate?.disclosureNote,
-      );
       await notifyParticipant({
         participantId: coveredByReserveId,
         title: `Подстраховка соседа: ${existing.nick}`,
         body:
           `Организатор попросил вас выручить соседа ${existing.nick} (${recHouse}, подъезд ${existing.entrance}).\n` +
           `Интересы: ${existing.interests}\n` +
-          `Пожелания: ${existing.wishes}\n` +
-          (recsBlock ? `${recsBlock}\n` : '\n') +
-          `Закажите подарок (800–1000 ₽) с быстрой доставкой на WB (${getDistrictPvzSummary('wb', recDistrict)}) или Ozon (${getDistrictPvzSummary('ozon', recDistrict)}), где нет ваших личных покупок, и отметьте кнопкой ниже:`,
+          `Пожелания: ${existing.wishes}\n\n` +
+          `Закажите подарок (800–1000 ₽) с быстрой доставкой на WB (${getDistrictPvzSummary('wb', recDistrict)}) или Ozon (${getDistrictPvzSummary('ozon', recDistrict)}), где нет ваших личных покупок, и отметьте кнопкой ниже:` +
+          (recs.length > 0 ? `\n\n👇 Подходящие варианты подарка — отдельными карточками ниже:` : ''),
         buttons: [
           [
             { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
             { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
           ],
         ],
+        recommendations: recs,
       });
     }
 

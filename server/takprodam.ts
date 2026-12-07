@@ -12,20 +12,13 @@ import {
 import {
   analyzeProductTextMetadata,
   isGiftAppropriateTitleAndCategory,
+  isGiftFriendlyCategoryTitle,
 } from './gifts.ts';
 
 const TAKPRODAM_API_BASE = 'https://api.takprodam.ru/v2/publisher';
 
-// Top-level & sub-categories that yield good Secret Santa gifts (400-1350 RUB)
-// Excludes Ремонт/строительство, Спецодежда, Товары для взрослых, Услуги, Лекарства/etc.
-const GIFT_FRIENDLY_CATEGORY_IDS = [
-  18, // Продукты (чай, кофе, сладости, специи, мёд)
-  6, // Все для дома и сада (пледы, кружки, свечи, декор, кухня)
-  16, // Книги и канцелярия (книги, блокноты, скетчинг)
-  8, // Красота и здоровье (соль для ванны, уход, арома)
-  5, // Хобби (настолки, творчество, пазлы)
-  3, // Товары для животных (игрушки/лакомства)
-];
+// Fallback category IDs if /product-category/ tree is unavailable
+const FALLBACK_GIFT_CATEGORY_IDS = [18, 6, 16, 8, 5, 3];
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -379,6 +372,24 @@ export async function syncTakprodamCatalog(options?: {
   const subid = getTakprodamSubid();
   const categories = await fetchTakprodamCategories();
 
+  const prioritizedCategoryIds: number[] = [];
+  const secondaryCategoryIds: number[] = [];
+  for (const [idStr, catTitle] of categories.entries()) {
+    const numId = Number(idStr);
+    if (!Number.isInteger(numId) || numId <= 0) continue;
+    if (!isGiftFriendlyCategoryTitle(catTitle)) continue;
+    if (/кофе|чай|подар|сувенир|сладост|шоколад|авто|свеч|плед|круж/i.test(catTitle)) {
+      prioritizedCategoryIds.push(numId);
+    } else {
+      secondaryCategoryIds.push(numId);
+    }
+  }
+  const discoveredCategoryIds = Array.from(
+    new Set([...prioritizedCategoryIds, ...secondaryCategoryIds]),
+  ).slice(0, 12);
+  const categoryIdsToFetch =
+    discoveredCategoryIds.length > 0 ? discoveredCategoryIds : FALLBACK_GIFT_CATEGORY_IDS;
+
   const seenMap = new Map<
     string,
     { raw: RawTakprodamProduct; fallbackMarket: 'ozon' | 'wildberries'; isPromo: boolean }
@@ -425,8 +436,8 @@ export async function syncTakprodamCatalog(options?: {
         }
       } else {
         let fetchedForMp = 0;
-        for (const catId of GIFT_FRIENDLY_CATEGORY_IDS) {
-          await sleepMs(250);
+        for (const catId of categoryIdsToFetch) {
+          await sleepMs(220);
           try {
             const catItems = await fetchPaginatedProductFeed('/product/', {
               sourceId,
@@ -532,7 +543,7 @@ export async function syncTakprodamCatalog(options?: {
       categoryTitle = categories.get(catKey) || (Number.isNaN(Number(catKey)) ? catKey : '');
     }
 
-    if (!raw.favorite && !isGiftAppropriateTitleAndCategory(title, categoryTitle)) {
+    if (!isGiftAppropriateTitleAndCategory(title, categoryTitle)) {
       skippedInvalidCount += 1;
       continue;
     }
