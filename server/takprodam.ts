@@ -202,7 +202,9 @@ export function resolveApprovedSourceId(sources: TakprodamSource[]): string | nu
   const explicit = getConfiguredSourceId();
   if (explicit) return explicit;
 
-  const approved = sources.filter((s) => s.status.toLowerCase() === 'approved' && s.id);
+  const approved = sources.filter(
+    (s) => ['approved', 'active', 'verified'].includes(s.status.toLowerCase()) && s.id,
+  );
   if (approved.length === 0) return null;
 
   const matchingDomain = approved.find((s) =>
@@ -390,8 +392,8 @@ export async function syncTakprodamCatalog(options?: {
             subid,
             marketplace: mp,
             favoritesOnly: true,
-            maxPages: 2,
-            limit: 300,
+            maxPages: 3,
+            limit: 100,
           });
           for (const item of favItems) {
             const key = `${mp}:${String(item.id ?? item.product_id ?? '')}`;
@@ -403,6 +405,7 @@ export async function syncTakprodamCatalog(options?: {
           console.warn(`[Takprodam] Favorite fetch failed for ${mp}:`, err);
         }
       } else {
+        let fetchedForMp = 0;
         for (const catId of GIFT_FRIENDLY_CATEGORY_IDS) {
           await sleepMs(250);
           try {
@@ -418,10 +421,32 @@ export async function syncTakprodamCatalog(options?: {
               const key = `${mp}:${String(item.id ?? item.product_id ?? '')}`;
               if (key && !seenMap.has(key)) {
                 seenMap.set(key, { raw: item, fallbackMarket: mp, isPromo: false });
+                fetchedForMp += 1;
               }
             }
           } catch (err) {
             console.warn(`[Takprodam] Category ${catId} fetch failed for ${mp}:`, err);
+          }
+        }
+
+        if (fetchedForMp === 0) {
+          await sleepMs(250);
+          try {
+            const generalItems = await fetchPaginatedProductFeed('/product/', {
+              sourceId,
+              subid,
+              marketplace: mp,
+              maxPages: 2,
+              limit: 100,
+            });
+            for (const item of generalItems) {
+              const key = `${mp}:${String(item.id ?? item.product_id ?? '')}`;
+              if (key && !seenMap.has(key)) {
+                seenMap.set(key, { raw: item, fallbackMarket: mp, isPromo: false });
+              }
+            }
+          } catch (err) {
+            console.warn(`[Takprodam] General fallback fetch failed for ${mp}:`, err);
           }
         }
       }
@@ -435,8 +460,8 @@ export async function syncTakprodamCatalog(options?: {
           subid,
           marketplace: mp,
           favoritesOnly,
-          maxPages: 1,
-          limit: 200,
+          maxPages: 2,
+          limit: 100,
         });
         promoFetchedCount += promoItems.length;
         for (const item of promoItems) {
