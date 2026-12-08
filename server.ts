@@ -74,7 +74,6 @@ import {
   updatePreferredMessenger,
   upsertAffiliateOffer,
   wipeAllData,
-  deleteTakprodamOffers,
   wipeDistrictData,
   wipeTestParticipants,
 } from './server/db.ts';
@@ -121,17 +120,6 @@ import {
   matchGiftOffersWithDiagnostics,
   parseQuickOfferText,
 } from './server/gifts.ts';
-import {
-  cleanupNonGiftTakprodamOffers,
-  fetchTakprodamCommissionSummary,
-  fetchTakprodamSources,
-  getConfiguredSourceId,
-  getTakprodamSubid,
-  isTakprodamConfigured,
-  resolveApprovedSourceId,
-  startTakprodamAutoSyncLoop,
-  syncTakprodamCatalog,
-} from './server/takprodam.ts';
 import { importOffersFromTelegramChannel } from './server/telegramImport.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -401,9 +389,6 @@ async function buildAdminState(): Promise<AdminStateResponse & { dbEngine: 'post
     maxBotUsername: getEffectiveMaxBotUsername(),
     usingDefaultPassword: USING_DEFAULT_PASSWORD,
     dbEngine: DB_ENGINE,
-    takprodamConfigured: isTakprodamConfigured(),
-    takprodamSourceId: getConfiguredSourceId(),
-    takprodamSubid: getTakprodamSubid(),
     adminTelegramConfigured: Boolean(process.env.TELEGRAM_ADMIN_CHAT_ID?.trim()),
   };
 }
@@ -484,7 +469,6 @@ async function startServer() {
   }
   startPickupDayReminderLoop();
   startAutoExcludeLoop();
-  startTakprodamAutoSyncLoop();
 
   // ---- PUBLIC RESIDENT ENDPOINTS ----
 
@@ -2037,7 +2021,6 @@ async function startServer() {
       disclosureNote: 'Реклама · Партнёрская подборка организатора',
       ozonSearchDeeplinkTemplate: '',
       wbSearchDeeplinkTemplate: '',
-      takprodamAutoSyncEnabled: false,
     };
     if (patch.affiliate && typeof patch.affiliate === 'object') {
       const ap = patch.affiliate as Record<string, unknown>;
@@ -2060,10 +2043,6 @@ async function startServer() {
           ap.wbSearchDeeplinkTemplate !== undefined
             ? sanitizeTpl(ap.wbSearchDeeplinkTemplate)
             : nextAffiliate.wbSearchDeeplinkTemplate,
-        takprodamAutoSyncEnabled:
-          typeof ap.takprodamAutoSyncEnabled === 'boolean'
-            ? ap.takprodamAutoSyncEnabled
-            : Boolean(nextAffiliate.takprodamAutoSyncEnabled),
       };
     }
 
@@ -2269,7 +2248,7 @@ async function startServer() {
       affiliateUrl,
       imageUrl: explicitImageUrl,
       legalText: typeof body.legalText === 'string' ? body.legalText : undefined,
-      sourceProvider: body.sourceProvider === 'takprodam' ? 'takprodam' : 'manual',
+      sourceProvider: 'manual',
       commissionLabel: typeof body.commissionLabel === 'string' ? body.commissionLabel : undefined,
       isUniversal: Boolean(body.isUniversal),
       isActive: body.isActive !== false,
@@ -2393,6 +2372,7 @@ async function startServer() {
         state: await buildAdminState(),
       });
     } catch (err) {
+      console.warn('[Telegram Channel Import] Failed:', err instanceof Error ? err.message : err);
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Не удалось загрузить посты из Telegram-канала.',
       });
@@ -2442,88 +2422,6 @@ async function startServer() {
   app.delete('/api/admin/offers/:id', requireAdmin, async (req, res) => {
     await deleteAffiliateOffer(req.params.id);
     res.json(await buildAdminState());
-  });
-
-  // ---- TAKPRODAM PUBLISHER API v2 (/admin) ----
-
-  app.get('/api/admin/takprodam/status', requireAdmin, async (_req, res) => {
-    if (!isTakprodamConfigured()) {
-      res.json({
-        configured: false,
-        sourceId: null,
-        subid: getTakprodamSubid(),
-        sources: [],
-        commissions: null,
-      });
-      return;
-    }
-
-    try {
-      const [sources, commissions] = await Promise.all([
-        fetchTakprodamSources(),
-        fetchTakprodamCommissionSummary().catch(() => null),
-      ]);
-      res.json({
-        configured: true,
-        sourceId: resolveApprovedSourceId(sources),
-        subid: getTakprodamSubid(),
-        sources,
-        commissions,
-      });
-    } catch (err) {
-      res.status(502).json({
-        configured: true,
-        sourceId: getConfiguredSourceId(),
-        subid: getTakprodamSubid(),
-        sources: [],
-        commissions: null,
-        error: err instanceof Error ? err.message : 'Не удалось подключиться к API Такпродам.',
-      });
-    }
-  });
-
-  app.post('/api/admin/takprodam/sync', requireAdmin, async (req, res) => {
-    const body = req.body ?? {};
-    const minPrice = Number(body.minPrice) || 400;
-    const maxPrice = Number(body.maxPrice) || 1350;
-    const includePromotions = body.includePromotions !== false;
-    const favoritesOnly = Boolean(body.favoritesOnly);
-    const rawMps = Array.isArray(body.marketplaces) ? body.marketplaces : [];
-    const marketplaces: Array<'Ozon' | 'Wildberries'> = [];
-    if (rawMps.includes('Ozon')) marketplaces.push('Ozon');
-    if (rawMps.includes('Wildberries')) marketplaces.push('Wildberries');
-
-    try {
-      const sync = await syncTakprodamCatalog({
-        minPrice,
-        maxPrice,
-        includePromotions,
-        favoritesOnly,
-        marketplaces: marketplaces.length > 0 ? marketplaces : ['Ozon', 'Wildberries'],
-      });
-      res.json({
-        sync,
-        state: await buildAdminState(),
-      });
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Ошибка синхронизации с API Такпродам.',
-      });
-    }
-  });
-
-  app.post('/api/admin/takprodam/cleanup', requireAdmin, async (req, res) => {
-    const mode = req.body?.mode === 'all' ? 'all' : 'junk';
-    const deletedCount =
-      mode === 'all'
-        ? await deleteTakprodamOffers()
-        : await cleanupNonGiftTakprodamOffers();
-    res.json({
-      ok: true,
-      mode,
-      deletedCount,
-      state: await buildAdminState(),
-    });
   });
 
   app.post('/api/admin/test/send-draw-preview', requireAdmin, async (req, res) => {

@@ -13,7 +13,6 @@ import {
   Image as ImageIcon,
   Pencil,
   Plus,
-  RefreshCw,
   Search,
   Send,
   ShoppingBag,
@@ -29,9 +28,6 @@ import type {
   MarketplaceType,
   Participant,
   RecommendedGiftItem,
-  TakprodamCommissionSummary,
-  TakprodamSource,
-  TakprodamSyncResult,
 } from '../types';
 
 interface AffiliateCatalogViewProps {
@@ -39,7 +35,6 @@ interface AffiliateCatalogViewProps {
   offers: AffiliateOffer[];
   participants: Participant[];
   adminToken: string;
-  takprodamConfigured: boolean;
   onStateUpdated: (nextState: AdminStateResponse) => void;
   onUpdateSettings: (patch: Partial<EventSettings>) => Promise<void>;
 }
@@ -77,7 +72,6 @@ const DEFAULT_AFFILIATE_SETTINGS: AffiliateSettings = {
   disclosureNote: 'Реклама · Партнёрская подборка организатора',
   ozonSearchDeeplinkTemplate: '',
   wbSearchDeeplinkTemplate: '',
-  takprodamAutoSyncEnabled: false,
 };
 
 const QUICK_TAG_SUGGESTIONS = [
@@ -103,7 +97,6 @@ export function AffiliateCatalogView({
   offers,
   participants,
   adminToken,
-  takprodamConfigured,
   onStateUpdated,
   onUpdateSettings,
 }: AffiliateCatalogViewProps) {
@@ -114,13 +107,9 @@ export function AffiliateCatalogView({
   const [disclosureNote, setDisclosureNote] = useState(affiliateCfg.disclosureNote);
   const [ozonTpl, setOzonTpl] = useState(affiliateCfg.ozonSearchDeeplinkTemplate);
   const [wbTpl, setWbTpl] = useState(affiliateCfg.wbSearchDeeplinkTemplate);
-  const [takprodamAutoSyncEnabled, setTakprodamAutoSyncEnabled] = useState(
-    Boolean(affiliateCfg.takprodamAutoSyncEnabled),
-  );
   const [showAdvancedTpl, setShowAdvancedTpl] = useState(
     Boolean(affiliateCfg.ozonSearchDeeplinkTemplate || affiliateCfg.wbSearchDeeplinkTemplate),
   );
-  const [showTakprodam, setShowTakprodam] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
 
@@ -188,21 +177,6 @@ export function AffiliateCatalogView({
   // Coverage report
   const [coverage, setCoverage] = useState<CoverageReport | null>(null);
 
-  // Takprodam Publisher API v2 sync state (optional / collapsed)
-  const [tpSources, setTpSources] = useState<TakprodamSource[]>([]);
-  const [tpSourceId, setTpSourceId] = useState<string | null>(null);
-  const [tpCommissions, setTpCommissions] = useState<TakprodamCommissionSummary | null>(null);
-  const [tpStatusError, setTpStatusError] = useState<string | null>(null);
-  const [tpStatusBusy, setTpStatusBusy] = useState(false);
-  const [tpSyncBusy, setTpSyncBusy] = useState(false);
-  const [tpSyncResult, setTpSyncResult] = useState<TakprodamSyncResult | null>(null);
-  const [tpCleanBusy, setTpCleanBusy] = useState(false);
-  const [tpCleanMsg, setTpCleanMsg] = useState<string | null>(null);
-  const [tpMinPrice, setTpMinPrice] = useState('400');
-  const [tpMaxPrice, setTpMaxPrice] = useState('1350');
-  const [tpIncludePromos, setTpIncludePromos] = useState(true);
-  const [tpFavoritesOnly, setTpFavoritesOnly] = useState(false);
-
   // @mondarink Dec 11 TG draw notification test
   const [tgPreviewScenario, setTgPreviewScenario] = useState<
     'coffee' | 'car_brush' | 'surprise' | 'all'
@@ -237,110 +211,13 @@ export function AffiliateCatalogView({
     }
   }, [adminToken]);
 
-  const loadTakprodamStatus = useCallback(async () => {
-    if (!takprodamConfigured) return;
-    setTpStatusBusy(true);
-    setTpStatusError(null);
-    try {
-      const res = await fetch('/api/admin/takprodam/status', {
-        headers: { Authorization: `Bearer ${adminToken}` },
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setTpStatusError(data.error || 'Не удалось проверить Такпродам API.');
-        return;
-      }
-      setTpSources(data.sources || []);
-      setTpSourceId(data.sourceId || null);
-      setTpCommissions(data.commissions || null);
-      if (data.error) setTpStatusError(data.error);
-    } catch {
-      setTpStatusError('Ошибка соединения с сервером при проверке Такпродам.');
-    } finally {
-      setTpStatusBusy(false);
-    }
-  }, [adminToken, takprodamConfigured]);
-
   useEffect(() => {
     void loadCoverage();
   }, [loadCoverage, offers.length, participants.length]);
 
-  useEffect(() => {
-    if (showTakprodam && takprodamConfigured && tpSources.length === 0) {
-      void loadTakprodamStatus();
-    }
-  }, [showTakprodam, takprodamConfigured, tpSources.length, loadTakprodamStatus]);
-
   const authHeaders = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${adminToken}`,
-  };
-
-  const handleSyncTakprodam = async () => {
-    setTpSyncBusy(true);
-    setTpSyncResult(null);
-    setTpStatusError(null);
-    try {
-      const res = await fetch('/api/admin/takprodam/sync', {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({
-          minPrice: Number(tpMinPrice) || 400,
-          maxPrice: Number(tpMaxPrice) || 1350,
-          includePromotions: tpIncludePromos,
-          favoritesOnly: tpFavoritesOnly,
-          marketplaces: ['Ozon', 'Wildberries'],
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setTpStatusError(data.error || 'Не удалось синхронизировать товары из Такпродам.');
-        return;
-      }
-      if (data.sync) {
-        setTpSyncResult(data.sync as TakprodamSyncResult);
-        setTpSources(data.sync.sources || []);
-        setTpSourceId(data.sync.sourceId || null);
-      }
-      if (data.state) {
-        onStateUpdated(data.state as AdminStateResponse);
-      }
-      void loadTakprodamStatus();
-    } catch {
-      setTpStatusError('Ошибка сети при синхронизации с Такпродам.');
-    } finally {
-      setTpSyncBusy(false);
-    }
-  };
-
-  const handleCleanupTakprodam = async (mode: 'junk' | 'all') => {
-    setTpCleanBusy(true);
-    setTpCleanMsg(null);
-    setTpStatusError(null);
-    try {
-      const res = await fetch('/api/admin/takprodam/cleanup', {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({ mode }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setTpStatusError(data.error || 'Не удалось очистить товары Такпродам.');
-        return;
-      }
-      if (data.state) {
-        onStateUpdated(data.state as AdminStateResponse);
-      }
-      setTpCleanMsg(
-        mode === 'all'
-          ? `Удалены все товары Такпродам (${data.deletedCount ?? 0} шт.).`
-          : `Удалено неподарочных товаров (краски/БАДы/стройка): ${data.deletedCount ?? 0} шт.`,
-      );
-    } catch {
-      setTpStatusError('Ошибка сети при очистке каталога.');
-    } finally {
-      setTpCleanBusy(false);
-    }
   };
 
   const handleDrawPreview = async (
@@ -414,7 +291,6 @@ export function AffiliateCatalogView({
           disclosureNote: disclosureNote.trim() || DEFAULT_AFFILIATE_SETTINGS.disclosureNote,
           ozonSearchDeeplinkTemplate: ozonTpl.trim(),
           wbSearchDeeplinkTemplate: wbTpl.trim(),
-          takprodamAutoSyncEnabled,
         },
       });
       setSettingsSaved(true);
@@ -422,20 +298,6 @@ export function AffiliateCatalogView({
     } finally {
       setSettingsSaving(false);
     }
-  };
-
-  const handleToggleTakprodamAutoSync = async (nextVal: boolean) => {
-    setTakprodamAutoSyncEnabled(nextVal);
-    await onUpdateSettings({
-      affiliate: {
-        ...affiliateCfg,
-        enabled,
-        disclosureNote: disclosureNote.trim() || DEFAULT_AFFILIATE_SETTINGS.disclosureNote,
-        ozonSearchDeeplinkTemplate: ozonTpl.trim(),
-        wbSearchDeeplinkTemplate: wbTpl.trim(),
-        takprodamAutoSyncEnabled: nextVal,
-      },
-    });
   };
 
   const handleSaveOffer = async (e: React.FormEvent) => {
@@ -599,23 +461,39 @@ export function AffiliateCatalogView({
         headers: authHeaders,
         body: JSON.stringify({ channel: tgChannelInput }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+      } catch {
+        setTgImportError(
+          `Сервер вернул неожиданный ответ (HTTP ${res.status}). Проверьте, что канал публичный (@channel), либо отправьте /import вашему Telegram-боту и перешлите посты из канала туда.`,
+        );
+        return;
+      }
       if (!res.ok) {
-        setTgImportError(data.error || 'Не удалось импортировать канал.');
+        setTgImportError(
+          typeof data.error === 'string' && data.error
+            ? data.error
+            : `Не удалось импортировать канал (HTTP ${res.status}).`,
+        );
         return;
       }
       setTgImportResult({
-        channel: data.channel,
-        postsScanned: data.postsScanned,
-        importedCount: data.importedCount,
-        skippedCount: data.skippedCount,
-        errors: data.errors || [],
+        channel: String(data.channel || ''),
+        postsScanned: Number(data.postsScanned || 0),
+        importedCount: Number(data.importedCount || 0),
+        skippedCount: Number(data.skippedCount || 0),
+        errors: Array.isArray(data.errors) ? data.errors.map(String) : [],
       });
       if (data.state) {
         onStateUpdated(data.state as AdminStateResponse);
       }
-    } catch {
-      setTgImportError('Ошибка сети при чтении Telegram-канала.');
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : '';
+      setTgImportError(
+        `Ошибка сети при чтении Telegram-канала${reason ? ` (${reason})` : ''}. Либо используйте команду /import в Telegram-боте — перешлите туда посты из канала.`,
+      );
     } finally {
       setTgImportBusy(false);
     }
@@ -653,7 +531,6 @@ export function AffiliateCatalogView({
   const filteredOffers = offers.filter((o) => mpFilter === 'all' || o.marketplace === mpFilter);
   const ozonOffersCount = offers.filter((o) => o.isActive && o.marketplace === 'ozon').length;
   const wbOffersCount = offers.filter((o) => o.isActive && o.marketplace === 'wb').length;
-  const tpOffersCount = offers.filter((o) => o.sourceProvider === 'takprodam').length;
   const activeCount = offers.filter((o) => o.isActive).length;
   const totalClicks = offers.reduce((acc, o) => acc + (o.clickCount || 0), 0);
   const universalCount = offers.filter((o) => o.isActive && o.isUniversal).length;
@@ -850,10 +727,10 @@ export function AffiliateCatalogView({
             Откуда брать рабочие реф-ссылки на WB и Ozon (займёт ~5–10 минут):
           </div>
           <div>
-            1. <strong>Для Wildberries:</strong> официальная программа — <strong>WB Wibes / WB Инфлюенс</strong> (обычные CPA-сети вроде Admitad/Такпродам WB-каталог почти не отдают). Выбираете товар в наличии за 800–1000 ₽ и берёте вашу ссылку.
+            1. <strong>Для Wildberries:</strong> официальная программа — <strong>WB Wibes / WB Инфлюенс</strong> (выбираете товар в наличии за 800–1000 ₽ и берёте вашу партнёрскую ссылку).
           </div>
           <div>
-            2. <strong>Для Ozon:</strong> официальный кабинет <strong>Ozon Тренды / Ozon Тренды Pro</strong> (оплата за заказы баллами или рублями на карту самозанятого) — ссылки там живут стабильно и не ведут на распроданный хлам.
+            2. <strong>Для Ozon:</strong> официальный кабинет <strong>Ozon Тренды / Ozon Тренды Pro</strong> (оплата за заказы баллами или рублями на карту самозанятого) — ссылки там живут стабильно и ведут на живой товар.
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <span>
@@ -868,33 +745,6 @@ export function AffiliateCatalogView({
             </button>
           </div>
         </div>
-
-        {tpOffersCount > 0 && (
-          <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-950 flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-0.5 max-w-2xl">
-              <div className="font-bold">
-                В каталоге осталось {tpOffersCount} товаров из Такпродам (без WB и часто «товар закончился»)
-              </div>
-              <div className="text-[11px] text-red-900/80">
-                Автосинхронизация Такпродам отключена — удалите их одной кнопкой, чтобы не засоряли подборки участникам.
-              </div>
-            </div>
-            <button
-              type="button"
-              disabled={tpCleanBusy}
-              onClick={() => void handleCleanupTakprodam('all')}
-              className="px-3.5 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-xl shrink-0 transition-colors"
-            >
-              {tpCleanBusy ? 'Удаляем...' : `Удалить весь Такпродам (${tpOffersCount})`}
-            </button>
-          </div>
-        )}
-
-        {tpCleanMsg && (
-          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900">
-            {tpCleanMsg}
-          </div>
-        )}
       </div>
 
       {/* Add Offer / Bulk Import */}
@@ -949,8 +799,14 @@ export function AffiliateCatalogView({
         {inputMode === 'telegram' ? (
           <div className="space-y-3">
             <p className="text-xs text-slate-600 leading-relaxed">
-              Если вы уже выложили товары в открытый Telegram-канал — просто вставьте адрес канала (например, <code className="px-1 bg-slate-100 rounded">@my_gifts</code> или <code className="px-1 bg-slate-100 rounded">https://t.me/my_gifts</code>). Сервер сам прочитает все посты, заберёт названия, цены, ссылки, фото и <code className="px-1 bg-slate-100 rounded">erid</code> и разложит теги по интересам участников:
+              Если вы уже выложили товары в открытый Telegram-канал — вставьте его адрес (например,{' '}
+              <code className="px-1 bg-slate-100 rounded">@my_gifts</code> или{' '}
+              <code className="px-1 bg-slate-100 rounded">https://t.me/my_gifts</code>) и нажмите кнопку загрузки.
             </p>
+            <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-[11px] text-sky-950 leading-relaxed">
+              <strong>Если канал закрытый (ссылка вида t.me/+...)</strong> — откройте вашего Telegram-бота, отправьте ему команду{' '}
+              <code className="px-1 py-0.5 bg-white rounded font-mono">/import</code> и перешлите туда посты с товарами прямо из канала (можно выделить сразу все 87 постов пачкой). Бот мгновенно добавит их в каталог с тегами и <code className="px-1 py-0.5 bg-white rounded font-mono">erid</code>!
+            </div>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
@@ -970,7 +826,7 @@ export function AffiliateCatalogView({
               </button>
             </div>
             {tgImportError && (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950">
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
                 {tgImportError}
               </div>
             )}
@@ -1322,16 +1178,6 @@ export function AffiliateCatalogView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {tpOffersCount > 0 && (
-              <button
-                type="button"
-                disabled={tpCleanBusy}
-                onClick={() => void handleCleanupTakprodam('all')}
-                className="px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 rounded-xl transition-colors"
-              >
-                Удалить Такпродам ({tpOffersCount})
-              </button>
-            )}
             <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs">
               {(
                 [
@@ -1403,11 +1249,6 @@ export function AffiliateCatalogView({
                       <span className="text-xs font-extrabold text-slate-900 truncate">
                         {offer.title}
                       </span>
-                      {offer.sourceProvider === 'takprodam' && (
-                        <span className="px-2 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-800 rounded-md">
-                          Такпродам
-                        </span>
-                      )}
                       {offer.isUniversal && (
                         <span className="px-2 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 rounded-md">
                           Сюрприз
@@ -1822,233 +1663,6 @@ export function AffiliateCatalogView({
             )}
           </button>
         </div>
-      </div>
-
-      {/* Collapsed Optional Takprodam API v2 Section */}
-      <div className="bg-white border border-black/5 rounded-2xl p-5 sm:p-6 space-y-4">
-        <button
-          type="button"
-          onClick={() => setShowTakprodam((v) => !v)}
-          className="w-full flex flex-wrap items-center justify-between gap-3 text-left"
-        >
-          <div className="space-y-0.5">
-            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600">
-              <RefreshCw className="w-3.5 h-3.5" />
-              Такпродам API v2 (опционально / архив — без WB, товары часто не в наличии)
-            </div>
-            <h3 className="text-sm font-extrabold text-slate-900">
-              Управление автозагрузкой Такпродам ({tpOffersCount} в каталоге)
-            </h3>
-          </div>
-          <div className="flex items-center gap-2">
-            <span
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
-                takprodamAutoSyncEnabled
-                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                  : 'bg-slate-100 text-slate-600 border border-slate-200'
-              }`}
-            >
-              {takprodamAutoSyncEnabled ? 'Автосинк: ВКЛ' : 'Автосинк: ВЫКЛ'}
-            </span>
-            {showTakprodam ? (
-              <ChevronUp className="w-4 h-4 text-slate-500" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-slate-500" />
-            )}
-          </div>
-        </button>
-
-        {showTakprodam && (
-          <div className="pt-2 border-t border-slate-100 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
-              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={takprodamAutoSyncEnabled}
-                  onChange={(e) => void handleToggleTakprodamAutoSync(e.target.checked)}
-                  className="rounded border-slate-300 text-[#E54B5E] focus:ring-[#E54B5E]"
-                />
-                <span>Автосинхронизация Такпродам каждые 6 часов (по умолчанию выключена)</span>
-              </label>
-              <span
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
-                  takprodamConfigured
-                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                    : 'bg-amber-50 text-amber-800 border border-amber-200'
-                }`}
-              >
-                {takprodamConfigured ? 'API токен подключён в .env' : 'Токен не задан'}
-              </span>
-            </div>
-
-            {!takprodamConfigured ? (
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed">
-                Если в будущем захотите подключить Такпродам, добавьте <code className="px-1 bg-white rounded">TAKPRODAM_API_TOKEN</code> в <code className="px-1 bg-white rounded">.env</code> на сервере. Для WB и живого каталога он не нужен.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {tpSources.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="text-slate-500 font-medium">Площадки в Такпродам:</span>
-                    {tpSources.map((src) => {
-                      const isApproved = src.status.toLowerCase() === 'approved';
-                      const isSelected = tpSourceId === src.id;
-                      return (
-                        <span
-                          key={src.id}
-                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
-                            isApproved
-                              ? isSelected
-                                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                                : 'bg-emerald-50/60 border-emerald-200 text-emerald-800'
-                              : 'bg-amber-50 border-amber-200 text-amber-800'
-                          }`}
-                        >
-                          {src.title} (#{src.id}) · {src.status}
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      Цена от, ₽
-                    </label>
-                    <input
-                      type="number"
-                      min={100}
-                      max={10000}
-                      value={tpMinPrice}
-                      onChange={(e) => setTpMinPrice(e.target.value)}
-                      className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-xl"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      Цена до, ₽
-                    </label>
-                    <input
-                      type="number"
-                      min={200}
-                      max={20000}
-                      value={tpMaxPrice}
-                      onChange={(e) => setTpMaxPrice(e.target.value)}
-                      className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-xl"
-                    />
-                  </div>
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pb-1.5">
-                    <input
-                      type="checkbox"
-                      checked={tpIncludePromos}
-                      onChange={(e) => setTpIncludePromos(e.target.checked)}
-                      className="rounded border-slate-300 text-[#E54B5E] focus:ring-[#E54B5E]"
-                    />
-                    <span>Плюс акции</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pb-1.5">
-                    <input
-                      type="checkbox"
-                      checked={tpFavoritesOnly}
-                      onChange={(e) => setTpFavoritesOnly(e.target.checked)}
-                      className="rounded border-slate-300 text-[#E54B5E] focus:ring-[#E54B5E]"
-                    />
-                    <span>Только «Избранное»</span>
-                  </label>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={tpStatusBusy}
-                      onClick={() => void loadTakprodamStatus()}
-                      className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-xl transition-colors"
-                    >
-                      {tpStatusBusy ? 'Проверяем...' : 'Статус и комиссии'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={tpCleanBusy}
-                      onClick={() => void handleCleanupTakprodam('junk')}
-                      className="px-3 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 disabled:opacity-50 rounded-xl transition-colors"
-                    >
-                      Убрать краски / БАДы
-                    </button>
-                    <button
-                      type="button"
-                      disabled={tpCleanBusy}
-                      onClick={() => void handleCleanupTakprodam('all')}
-                      className="px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 rounded-xl transition-colors"
-                    >
-                      Очистить весь Такпродам
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={tpSyncBusy}
-                    onClick={() => void handleSyncTakprodam()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-slate-800 hover:bg-slate-900 disabled:opacity-50 rounded-xl transition-colors"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${tpSyncBusy ? 'animate-spin' : ''}`} />
-                    {tpSyncBusy ? 'Загружаем...' : 'Разово подтянуть из Такпродам'}
-                  </button>
-                </div>
-
-                {tpStatusError && (
-                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                    {tpStatusError}
-                  </div>
-                )}
-
-                {tpSyncResult && (
-                  <div
-                    className={`p-3 rounded-xl border text-xs space-y-1 ${
-                      tpSyncResult.ok
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                        : 'bg-amber-50 border-amber-200 text-amber-950'
-                    }`}
-                  >
-                    {tpSyncResult.ok ? (
-                      <>
-                        <div className="font-bold">
-                          Загружено: {tpSyncResult.importedCount} (Ozon:{' '}
-                          {tpSyncResult.ozonCount ?? tpSyncResult.importedCount}, WB:{' '}
-                          {tpSyncResult.wbCount ?? 0} · из API: {tpSyncResult.fetchedCount})
-                        </div>
-                        <div className="text-[11px] opacity-85">
-                          Отфильтровано по цене: {tpSyncResult.skippedByPriceCount} · Отсеяно не-подарков/без ссылки:{' '}
-                          {tpSyncResult.skippedInvalidCount}
-                        </div>
-                      </>
-                    ) : (
-                      <div>{tpSyncResult.error || 'Синхронизация не выполнена.'}</div>
-                    )}
-                  </div>
-                )}
-
-                {tpCommissions && tpCommissions.totalCount > 0 && (
-                  <div className="p-3 rounded-xl bg-[#F8F6F1] border border-stone-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-bold text-slate-900">
-                      Начисления Такпродам (последние {tpCommissions.totalCount}):
-                    </span>
-                    <div className="flex flex-wrap items-center gap-3">
-                      <span className="text-amber-800 font-semibold">
-                        В ожидании: {tpCommissions.pendingCount} ({tpCommissions.pendingRub} ₽)
-                      </span>
-                      <span className="text-emerald-700 font-bold">
-                        Подтверждено: {tpCommissions.approvedCount} ({tpCommissions.approvedRub} ₽)
-                      </span>
-                      <span className="text-slate-500">Отклонено: {tpCommissions.declinedCount}</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
       </div>
     </div>
   );

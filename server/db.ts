@@ -123,7 +123,6 @@ function defaultSettings(): EventSettings {
       disclosureNote: 'Реклама · Партнёрская подборка организатора',
       ozonSearchDeeplinkTemplate: '',
       wbSearchDeeplinkTemplate: '',
-      takprodamAutoSyncEnabled: false,
     },
   };
 }
@@ -359,6 +358,7 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE affiliate_offers ADD COLUMN IF NOT EXISTS image_url TEXT NOT NULL DEFAULT '';
       ALTER TABLE affiliate_offers ADD COLUMN IF NOT EXISTS source_provider TEXT NOT NULL DEFAULT 'manual';
       ALTER TABLE affiliate_offers ADD COLUMN IF NOT EXISTS commission_label TEXT NOT NULL DEFAULT '';
+      DELETE FROM affiliate_offers WHERE source_provider = 'takprodam';
     `);
   } else {
     const sdb = getSqlite();
@@ -525,6 +525,7 @@ export async function initDatabase(): Promise<void> {
         sdb.exec(`ALTER TABLE affiliate_offers ADD COLUMN ${colDef}`);
       }
     }
+    sdb.exec("DELETE FROM affiliate_offers WHERE source_provider = 'takprodam'");
   }
 
   await seedDemoParticipants();
@@ -662,8 +663,8 @@ export async function getSettings(): Promise<EventSettings> {
   if (!parsed.affiliate) {
     parsed.affiliate = defaults.affiliate;
     changed = true;
-  } else if (parsed.affiliate.takprodamAutoSyncEnabled === undefined) {
-    parsed.affiliate.takprodamAutoSyncEnabled = false;
+  } else if ('takprodamAutoSyncEnabled' in (parsed.affiliate as unknown as Record<string, unknown>)) {
+    delete (parsed.affiliate as unknown as Record<string, unknown>).takprodamAutoSyncEnabled;
     changed = true;
   }
   if (changed) {
@@ -2612,7 +2613,7 @@ function mapAffiliateOffer(row: AffiliateOfferRow): AffiliateOffer {
     clickCount: Number(row.click_count || 0),
     legalText: row.legal_text?.trim() || '',
     imageUrl: row.image_url?.trim() || '',
-    sourceProvider: row.source_provider === 'takprodam' ? 'takprodam' : 'manual',
+    sourceProvider: 'manual',
     commissionLabel: row.commission_label?.trim() || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -2665,7 +2666,7 @@ export async function upsertAffiliateOffer(input: {
   isActive: boolean;
   legalText?: string;
   imageUrl?: string;
-  sourceProvider?: 'manual' | 'takprodam';
+  sourceProvider?: 'manual';
   commissionLabel?: string;
 }): Promise<AffiliateOffer> {
   const now = new Date().toISOString();
@@ -2685,7 +2686,7 @@ export async function upsertAffiliateOffer(input: {
   const legalText = String(input.legalText ?? '').trim().slice(0, 400);
   const rawImg = String(input.imageUrl ?? '').trim().slice(0, 1000);
   const imageUrl = /^https?:\/\/\S+/i.test(rawImg) ? rawImg : '';
-  const sourceProvider = input.sourceProvider === 'takprodam' ? 'takprodam' : 'manual';
+  const sourceProvider = 'manual';
   const commissionLabel = String(input.commissionLabel ?? '').trim().slice(0, 80);
 
   if (DB_ENGINE === 'postgres') {
@@ -2837,19 +2838,6 @@ export async function deleteAffiliateOffersByIds(ids: string[]): Promise<number>
     deleted += Number(info.changes ?? 0);
   }
   return deleted;
-}
-
-export async function deleteTakprodamOffers(): Promise<number> {
-  if (DB_ENGINE === 'postgres') {
-    const res = await getPg().query(
-      "DELETE FROM affiliate_offers WHERE source_provider = 'takprodam'",
-    );
-    return Number(res.rowCount ?? 0);
-  }
-  const info = getSqlite()
-    .prepare("DELETE FROM affiliate_offers WHERE source_provider = 'takprodam'")
-    .run();
-  return Number(info.changes ?? 0);
 }
 
 export async function saveTelegramUsernameChatId(

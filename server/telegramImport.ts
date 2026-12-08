@@ -1,4 +1,5 @@
-import crypto from 'crypto';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import { upsertAffiliateOffer } from './db.ts';
 import { parseQuickOfferText, type ParsedQuickOffer } from './gifts.ts';
 
@@ -17,13 +18,22 @@ export interface ParsedTelegramPostBlock {
   buttonLinks: Array<{ label: string; url: string }>;
 }
 
+const PRIVATE_TG_HINT =
+  'Похоже, это ссылка на приватный канал или закрытый чат (t.me/+... / joinchat / c/...). Веб-просмотр Telegram открывает только публичные каналы с @именем. ' +
+  'Самый быстрый способ для приватного канала: откройте вашего Telegram-бота, отправьте ему команду /import и просто перешлите посты с товарами (можно сразу пачкой) — бот сам загрузит все ссылки, цены и erid!';
+
 export function normalizeTelegramChannelSlug(input: string): string | null {
   const raw = String(input ?? '').trim();
   if (!raw) return null;
 
-  let candidate = raw.replace(/^@/, '');
+  // Reject private invite or internal /c/<id> links cleanly (callers can inspect via classifyTelegramChannelInput)
+  if (/(?:t\.me|telegram\.me)\/(?:\+|joinchat\/|c\/)/i.test(raw)) {
+    return null;
+  }
+
+  let candidate = raw.replace(/^@/, '').replace(/\/+$/, '');
   const urlMatch = candidate.match(
-    /^https?:\/\/(?:t\.me|telegram\.me)\/(?:s\/)?([a-zA-Z0-9_]{4,64})(?:\/\d+)?(?:[?#].*)?$/i,
+    /^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/(?:s\/)?([a-zA-Z0-9_]{4,64})(?:\/\d+)?\/?(?:[?#].*)?$/i,
   );
   if (urlMatch?.[1]) {
     candidate = urlMatch[1];
@@ -33,6 +43,18 @@ export function normalizeTelegramChannelSlug(input: string): string | null {
     return null;
   }
   return candidate;
+}
+
+export function classifyTelegramChannelInput(input: string): {
+  slug: string | null;
+  isPrivateInvite: boolean;
+} {
+  const raw = String(input ?? '').trim();
+  const isPrivateInvite = /(?:t\.me|telegram\.me)\/(?:\+|joinchat\/|c\/)/i.test(raw);
+  if (isPrivateInvite) {
+    return { slug: null, isPrivateInvite: true };
+  }
+  return { slug: normalizeTelegramChannelSlug(raw), isPrivateInvite: false };
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -53,6 +75,30 @@ function decodeHtmlEntities(input: string): string {
     });
 }
 
+function extractBalancedDivInnerHtml(chunk: string, openTagRegex: RegExp): string {
+  const match = openTagRegex.exec(chunk);
+  if (!match) return '';
+
+  const contentStart = match.index + match[0].length;
+  const tagRegex = /<\/?div\b[^>]*>/gi;
+  tagRegex.lastIndex = contentStart;
+
+  let depth = 1;
+  let tagMatch: RegExpExecArray | null;
+  while ((tagMatch = tagRegex.exec(chunk)) !== null) {
+    if (tagMatch[0].toLowerCase().startsWith('</div')) {
+      depth -= 1;
+      if (depth === 0) {
+        return chunk.slice(contentStart, tagMatch.index);
+      }
+    } else {
+      depth += 1;
+    }
+  }
+
+  return chunk.slice(contentStart);
+}
+
 function htmlFragmentToOfferText(fragmentHtml: string): string {
   const withBreaks = fragmentHtml.replace(/<br\s*\/?>/gi, '\n');
   const withLinks = withBreaks.replace(
@@ -63,7 +109,6 @@ function htmlFragmentToOfferText(fragmentHtml: string): string {
         .replace(/\s+/g, ' ')
         .trim();
       if (!/^https?:\/\//i.test(href)) return innerText;
-      // Ignore internal telegram channel/post self-links when collecting product links
       if (/^https?:\/\/(?:t\.me|telegram\.me)\//i.test(href)) return innerText;
       if (/^https?:\/\//i.test(innerText)) return ` ${href} `;
       return innerText ? `${innerText} ${href}` : ` ${href} `;
@@ -89,21 +134,12 @@ export function extractPostsFromTelegramWebHtml(html: string): ParsedTelegramPos
     const postId = Number(postMatch[1]);
     if (!Number.isFinite(postId) || postId <= 0) continue;
 
-    // Extract text block inside js-message_text
-    let text = '';
-    const textMatch = chunk.match(
-      /<div class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>\s*(?:<div class="tgme_widget_message_(?:footer|inline_keyboard|link_preview|media|poll|reply|grouped))/i,
+    // Extract text block inside .tgme_widget_message_text using balanced div matching
+    const rawTextHtml = extractBalancedDivInnerHtml(
+      chunk,
+      /<div class="tgme_widget_message_text[^"]*"[^>]*>/i,
     );
-    if (textMatch?.[1]) {
-      text = htmlFragmentToOfferText(textMatch[1]);
-    } else {
-      const fallbackTextMatch = chunk.match(
-        /<div class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/i,
-      );
-      if (fallbackTextMatch?.[1]) {
-        text = htmlFragmentToOfferText(fallbackTextMatch[1]);
-      }
-    }
+    let text = rawTextHtml ? htmlFragmentToOfferText(rawTextHtml) : '';
 
     // Extract link preview title/url if present
     const previewTitleMatch = chunk.match(
@@ -195,58 +231,162 @@ export function extractOffersFromTelegramPosts(posts: ParsedTelegramPostBlock[])
   return { items: allItems, errors };
 }
 
-function deterministicTelegramOfferId(affiliateUrl: string): string {
+export function deterministicTelegramOfferId(affiliateUrl: string): string {
   const hash = crypto.createHash('sha1').update(affiliateUrl.trim()).digest('hex').slice(0, 14);
   return `tg-${hash}`;
+}
+
+function escapeCurlConfigValue(val: string): string {
+  return val.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+async function fetchTelegramWebPage(
+  targetUrl: string,
+  timeoutMs = 5500,
+): Promise<{ ok: boolean; status: number; finalUrl: string; html: string }> {
+  const iface = process.env.TELEGRAM_INTERFACE?.trim() || '';
+  const ua =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  if (iface) {
+    return new Promise((resolve, reject) => {
+      const timeoutSec = Math.max(2, Math.ceil(timeoutMs / 1000));
+      const args = [
+        '-sS',
+        '-4',
+        '-L',
+        '--max-redirs',
+        '3',
+        '--interface',
+        iface,
+        '-K',
+        '-',
+        '-w',
+        '\n__TG_META__%{http_code}__%{url_effective}',
+      ];
+      const child = spawn('curl', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString();
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString();
+      });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code !== 0) {
+          reject(new Error(`curl (${iface}) error ${code}: ${stderr.trim() || 'network error'}`));
+          return;
+        }
+        const markerIdx = stdout.lastIndexOf('\n__TG_META__');
+        const html = markerIdx >= 0 ? stdout.slice(0, markerIdx) : stdout;
+        const meta = markerIdx >= 0 ? stdout.slice(markerIdx + '\n__TG_META__'.length).trim() : '';
+        const [statusStr, effectiveUrl] = meta.split('__');
+        const status = Number(statusStr) || 0;
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          finalUrl: effectiveUrl || targetUrl,
+          html,
+        });
+      });
+
+      const cfg = [
+        `url = "${escapeCurlConfigValue(targetUrl)}"`,
+        `user-agent = "${escapeCurlConfigValue(ua)}"`,
+        'header = "Accept: text/html,application/xhtml+xml,*/*;q=0.8"',
+        'header = "Accept-Language: ru-RU,ru;q=0.9"',
+        `max-time = "${timeoutSec}"`,
+      ].join('\n');
+      child.stdin.write(`${cfg}\n`);
+      child.stdin.end();
+    });
+  }
+
+  const res = await fetch(targetUrl, {
+    method: 'GET',
+    redirect: 'follow',
+    headers: {
+      'User-Agent': ua,
+      Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+      'Accept-Language': 'ru-RU,ru;q=0.9',
+    },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const html = await res.text();
+  return {
+    ok: res.ok,
+    status: res.status,
+    finalUrl: res.url || targetUrl,
+    html,
+  };
 }
 
 export async function importOffersFromTelegramChannel(
   channelInput: string,
 ): Promise<TelegramChannelImportResult> {
-  const slug = normalizeTelegramChannelSlug(channelInput);
+  const { slug, isPrivateInvite } = classifyTelegramChannelInput(channelInput);
+  if (isPrivateInvite) {
+    throw new Error(PRIVATE_TG_HINT);
+  }
   if (!slug) {
     throw new Error(
-      'Укажите публичный адрес канала в виде @channel_name или https://t.me/channel_name (минимум 4 латинских символа/цифры/_).',
+      'Укажите адрес публичного канала в формате @channel_name, t.me/channel_name или https://t.me/channel_name (минимум 4 латинских символа, цифры или _). Если канал закрытый/приватный — откройте бота и отправьте команду /import, чтобы переслать посты прямо в чат.',
     );
   }
 
   const collectedPosts: ParsedTelegramPostBlock[] = [];
   const seenPostIds = new Set<number>();
   let beforeId: number | null = null;
-  const maxPages = 10;
+  const maxPages = 8;
+  const startedAt = Date.now();
+  const totalBudgetMs = 22_000;
 
   for (let page = 0; page < maxPages; page += 1) {
+    if (page > 0 && Date.now() - startedAt >= totalBudgetMs) {
+      break;
+    }
+
     const targetUrl = beforeId
       ? `https://t.me/s/${slug}?before=${beforeId}`
       : `https://t.me/s/${slug}`;
 
-    const res = await fetch(targetUrl, {
-      method: 'GET',
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
-        'Accept-Language': 'ru-RU,ru;q=0.9',
-      },
-      signal: AbortSignal.timeout(8000),
-    });
-
-    if (!res.ok) {
+    let pageRes: { ok: boolean; status: number; finalUrl: string; html: string };
+    try {
+      pageRes = await fetchTelegramWebPage(targetUrl, 5500);
+    } catch (fetchErr) {
       if (page === 0) {
-        throw new Error(`Telegram вернул статус ${res.status} для @${slug}. Проверьте адрес канала.`);
+        const reason = fetchErr instanceof Error ? fetchErr.message : 'таймаут или нет соединения';
+        throw new Error(
+          `Сервер не смог подключиться к t.me/s/${slug} (${reason}). Самый надёжный способ без ограничений сети — откройте вашего Telegram-бота, отправьте ему команду /import и перешлите посты из канала прямо в чат бота.`,
+        );
       }
       break;
     }
 
-    const html = await res.text();
-    if (
-      page === 0 &&
-      (/tgme_page_icon_private|You can contact @/i.test(html) ||
-        !/tgme_widget_message_wrap/i.test(html))
-    ) {
-      throw new Error(
-        `Не удалось прочитать посты канала @${slug} через веб-просмотр Telegram. Убедитесь, что канал публичный (не приватный по инвайт-ссылке) и в нём есть опубликованные посты — либо просто скопируйте текст постов во вкладку «Вставить списком (авто)».`,
-      );
+    if (!pageRes.ok) {
+      if (page === 0) {
+        throw new Error(
+          `Telegram вернул HTTP ${pageRes.status} для @${slug}. Проверьте адрес канала или воспользуйтесь командой /import в боте (перешлите посты туда).`,
+        );
+      }
+      break;
+    }
+
+    const html = pageRes.html;
+    if (page === 0) {
+      const redirectedOffWebPreview =
+        pageRes.finalUrl && !pageRes.finalUrl.toLowerCase().includes(`/s/${slug.toLowerCase()}`);
+      if (
+        redirectedOffWebPreview ||
+        /tgme_page_icon_private|You can contact @/i.test(html) ||
+        !/tgme_widget_message_wrap/i.test(html)
+      ) {
+        throw new Error(
+          `Веб-просмотр постов для @${slug} недоступен (канал приватный, пустой или у него отключён предпросмотр в браузере). Откройте вашего Telegram-бота, напишите /import и перешлите посты из канала туда — бот импортирует всё мгновенно.`,
+        );
+      }
     }
 
     const pagePosts = extractPostsFromTelegramWebHtml(html);
@@ -271,32 +411,38 @@ export async function importOffersFromTelegramChannel(
   }
 
   const { items, errors } = extractOffersFromTelegramPosts(collectedPosts);
+  const toSave = items.slice(0, 250);
 
-  for (const item of items.slice(0, 250)) {
-    await upsertAffiliateOffer({
-      id: deterministicTelegramOfferId(item.affiliateUrl),
-      title: item.title,
-      marketplace: item.marketplace,
-      priceRub: item.priceRub,
-      rating: item.rating,
-      reviewsCount: item.reviewsCount,
-      deliveryDaysMax: item.deliveryDaysMax,
-      deliveryLabel: item.deliveryLabel,
-      keywords: item.keywords,
-      allergenTags: item.allergenTags,
-      affiliateUrl: item.affiliateUrl,
-      legalText: item.legalText,
-      imageUrl: item.imageUrl,
-      sourceProvider: 'manual',
-      isUniversal: item.isUniversal,
-      isActive: true,
-    });
+  for (let i = 0; i < toSave.length; i += 10) {
+    const chunk = toSave.slice(i, i + 10);
+    await Promise.all(
+      chunk.map((item) =>
+        upsertAffiliateOffer({
+          id: deterministicTelegramOfferId(item.affiliateUrl),
+          title: item.title,
+          marketplace: item.marketplace,
+          priceRub: item.priceRub,
+          rating: item.rating,
+          reviewsCount: item.reviewsCount,
+          deliveryDaysMax: item.deliveryDaysMax,
+          deliveryLabel: item.deliveryLabel,
+          keywords: item.keywords,
+          allergenTags: item.allergenTags,
+          affiliateUrl: item.affiliateUrl,
+          legalText: item.legalText,
+          imageUrl: item.imageUrl,
+          sourceProvider: 'manual',
+          isUniversal: item.isUniversal,
+          isActive: true,
+        }),
+      ),
+    );
   }
 
   return {
     channel: slug,
     postsScanned: collectedPosts.length,
-    importedCount: Math.min(items.length, 250),
+    importedCount: toSave.length,
     skippedCount: errors.length,
     errors: errors.slice(0, 15),
   };

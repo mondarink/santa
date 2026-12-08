@@ -734,7 +734,6 @@ export default function App() {
               offers={adminState.offers || []}
               participants={realParticipants}
               adminToken={adminToken}
-              takprodamConfigured={Boolean(adminState.takprodamConfigured)}
               onStateUpdated={(next) => setAdminState(next)}
               onUpdateSettings={handleUpdateSettings}
             />

@@ -40,12 +40,15 @@ import {
   setWaveVoteWindow,
   unlockWaveMembers,
   updateParticipantMessengerProfile,
+  upsertAffiliateOffer,
   type ParticipantRow,
 } from './db.ts';
 import {
   matchGiftOffersWithDiagnostics,
   matchGiftOffersForRecipient,
+  parseQuickOfferText,
 } from './gifts.ts';
+import { deterministicTelegramOfferId } from './telegramImport.ts';
 import {
   addDaysToIso,
   AUTO_EXCLUDE_DEADLINE_LABEL,
@@ -3535,6 +3538,141 @@ async function handlePendingBotCodeInput(
 }
 
 // ============================================================================
+// TELEGRAM BOT FORWARDED OFFER IMPORT (/import)
+// ============================================================================
+
+interface TelegramMessageEntityLike {
+  type: string;
+  offset: number;
+  length: number;
+  url?: string;
+}
+
+export interface TelegramImportMessageLike {
+  text?: string;
+  caption?: string;
+  entities?: TelegramMessageEntityLike[];
+  caption_entities?: TelegramMessageEntityLike[];
+  forward_origin?: {
+    type?: string;
+    chat?: { id?: number; type?: string; title?: string; username?: string };
+  };
+  forward_from_chat?: { id?: number; type?: string; title?: string; username?: string };
+  reply_markup?: {
+    inline_keyboard?: Array<Array<{ text?: string; url?: string }>>;
+  };
+}
+
+export function extractOfferTextFromTelegramMessage(msg: TelegramImportMessageLike): string {
+  const baseText = (msg.text || msg.caption || '').trim();
+  const entities = msg.entities ?? msg.caption_entities ?? [];
+  const extraParts: string[] = [];
+
+  for (const ent of entities) {
+    if (ent.type !== 'text_link' || !ent.url) continue;
+    const url = ent.url.trim();
+    if (!/^https?:\/\//i.test(url)) continue;
+    if (/^https?:\/\/(?:t\.me|telegram\.me)\//i.test(url)) continue;
+    if (!baseText.includes(url)) {
+      extraParts.push(url);
+    }
+  }
+
+  for (const row of msg.reply_markup?.inline_keyboard ?? []) {
+    for (const btn of row) {
+      const url = btn.url?.trim() || '';
+      if (!/^https?:\/\//i.test(url)) continue;
+      if (/^https?:\/\/(?:t\.me|telegram\.me)\//i.test(url)) continue;
+      if (!baseText.includes(url) && !extraParts.includes(url)) {
+        const label = (btn.text || '').trim();
+        const usefulLabel =
+          label && !/купить|открыть|перейти|ссылка|ozon|wb|заказать/i.test(label) ? label : '';
+        extraParts.push([usefulLabel, url].filter(Boolean).join(' '));
+      }
+    }
+  }
+
+  return [baseText, ...extraParts].filter(Boolean).join('\n');
+}
+
+const telegramAdminImportUntil = new Map<string, number>();
+
+interface PendingTelegramImportBatch {
+  importedCount: number;
+  skippedCount: number;
+  sampleTitles: string[];
+  sampleErrors: string[];
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+const telegramImportBatchByChat = new Map<string, PendingTelegramImportBatch>();
+
+function queueTelegramImportBatchSummary(
+  chatId: string,
+  importedTitles: string[],
+  errors: string[],
+): void {
+  const existing = telegramImportBatchByChat.get(chatId) ?? {
+    importedCount: 0,
+    skippedCount: 0,
+    sampleTitles: [],
+    sampleErrors: [],
+    timer: null,
+  };
+
+  if (existing.timer) {
+    clearTimeout(existing.timer);
+  }
+
+  existing.importedCount += importedTitles.length;
+  existing.skippedCount += errors.length;
+  for (const t of importedTitles) {
+    if (existing.sampleTitles.length < 5 && !existing.sampleTitles.includes(t)) {
+      existing.sampleTitles.push(t);
+    }
+  }
+  for (const e of errors) {
+    if (existing.sampleErrors.length < 3) {
+      existing.sampleErrors.push(e);
+    }
+  }
+
+  existing.timer = setTimeout(async () => {
+    const snap = telegramImportBatchByChat.get(chatId);
+    telegramImportBatchByChat.delete(chatId);
+    if (!snap) return;
+
+    try {
+      const activeTotal = (await getActiveAffiliateOffers()).length;
+      const lines: string[] = [
+        `✅ Импорт в каталог завершён: сохранено ${snap.importedCount} шт. (всего активных в каталоге: ${activeTotal}).`,
+      ];
+      if (snap.sampleTitles.length > 0) {
+        lines.push(
+          `Примеры: ${snap.sampleTitles.join(' · ')}${
+            snap.importedCount > snap.sampleTitles.length
+              ? ` и ещё ${snap.importedCount - snap.sampleTitles.length}`
+              : ''
+          }`,
+        );
+      }
+      if (snap.skippedCount > 0) {
+        lines.push(`Пропущено строк/постов без ссылки или названия: ${snap.skippedCount}`);
+        for (const err of snap.sampleErrors) {
+          lines.push(`• ${err}`);
+        }
+      }
+      lines.push('Можете переслать ещё посты или завершить режим командой /import_stop.');
+      await sendTelegramText(chatId, lines.join('\n'));
+    } catch (err) {
+      console.error('[Telegram Bot] Failed to send import batch summary:', err);
+    }
+  }, 1600);
+
+  telegramImportBatchByChat.set(chatId, existing);
+}
+
+// ============================================================================
 // TELEGRAM POLLING LOOP
 // ============================================================================
 
@@ -3558,6 +3696,7 @@ export function startTelegramPolling(): void {
             { command: 'give', description: 'Кому я дарю и управление заказом' },
             { command: 'gift', description: 'Статус моего подарка от Санты' },
             { command: 'pin', description: 'Напомнить PIN от сайта' },
+            { command: 'import', description: 'Импорт товаров из постов (организатор)' },
             { command: 'test_draw', description: 'Тест жеребьёвки 11 дек (организатор)' },
             { command: 'stats', description: 'Статистика (для организатора)' },
           ],
@@ -3590,6 +3729,16 @@ export function startTelegramPolling(): void {
               from?: { username?: string };
               text?: string;
               caption?: string;
+              entities?: TelegramMessageEntityLike[];
+              caption_entities?: TelegramMessageEntityLike[];
+              forward_origin?: {
+                type?: string;
+                chat?: { id?: number; type?: string; title?: string; username?: string };
+              };
+              forward_from_chat?: { id?: number; type?: string; title?: string; username?: string };
+              reply_markup?: {
+                inline_keyboard?: Array<Array<{ text?: string; url?: string }>>;
+              };
               photo?: Array<{ file_id: string; file_size?: number }>;
               document?: { file_id: string; mime_type?: string };
             };
@@ -3663,6 +3812,29 @@ export function startTelegramPolling(): void {
               continue;
             }
 
+            if (
+              (lower === '/import' || lower === '/import_offers') &&
+              (await isAuthorizedTelegramAdmin(chatId, tgFromUsername))
+            ) {
+              telegramAdminImportUntil.set(chatId, Date.now() + 30 * 60 * 1000);
+              await sendTelegramText(
+                chatId,
+                '📥 Режим импорта товаров включён на 30 минут.\n\n' +
+                  'Просто перешлите сюда посты из вашего канала (можно выделить и переслать сразу все 87 постов пачкой) или отправьте текст со ссылками — я автоматически вытащу названия, цены, площадки WB/Ozon, erid и разложу теги под анкеты участников.\n\n' +
+                  'Когда закончите — можно отправить /import_stop.',
+              );
+              continue;
+            }
+
+            if (
+              (lower === '/import_stop' || lower === '/stop_import') &&
+              (await isAuthorizedTelegramAdmin(chatId, tgFromUsername))
+            ) {
+              telegramAdminImportUntil.delete(chatId);
+              await sendTelegramText(chatId, '✅ Режим импорта товаров выключен.');
+              continue;
+            }
+
             const tgCandidates = await getParticipantsByTelegramChatId(chatId);
             const me = tgCandidates[0];
             if (me && tgFromUsername && me.telegram_username !== tgFromUsername) {
@@ -3682,8 +3854,61 @@ export function startTelegramPolling(): void {
               lower === '/gift' ||
               lower === '/code' ||
               lower === '/pin' ||
+              lower === '/import' ||
+              lower === '/import_offers' ||
+              lower === '/import_stop' ||
+              lower === '/stop_import' ||
               lower === '/test_draw' ||
               lower === '/testdraw';
+
+            const isForwardedFromChannel = Boolean(
+              msg.forward_from_chat?.type === 'channel' ||
+                msg.forward_origin?.type === 'channel' ||
+                msg.forward_origin?.chat?.type === 'channel',
+            );
+            const isAdminImportActive =
+              (telegramAdminImportUntil.get(chatId) ?? 0) > Date.now();
+
+            if (
+              !isCommand &&
+              (isForwardedFromChannel || isAdminImportActive) &&
+              (await isAuthorizedTelegramAdmin(chatId, tgFromUsername))
+            ) {
+              const extractedOfferText = extractOfferTextFromTelegramMessage(msg);
+              if (/https?:\/\/\S+/i.test(extractedOfferText)) {
+                const parsed = parseQuickOfferText(extractedOfferText);
+                const savedTitles: string[] = [];
+                for (const item of parsed.items) {
+                  await upsertAffiliateOffer({
+                    id: deterministicTelegramOfferId(item.affiliateUrl),
+                    title: item.title,
+                    marketplace: item.marketplace,
+                    priceRub: item.priceRub,
+                    rating: item.rating,
+                    reviewsCount: item.reviewsCount,
+                    deliveryDaysMax: item.deliveryDaysMax,
+                    deliveryLabel: item.deliveryLabel,
+                    keywords: item.keywords,
+                    allergenTags: item.allergenTags,
+                    affiliateUrl: item.affiliateUrl,
+                    legalText: item.legalText,
+                    sourceProvider: 'manual',
+                    isUniversal: item.isUniversal,
+                    isActive: true,
+                  });
+                  savedTitles.push(item.title);
+                }
+                if (savedTitles.length > 0 || parsed.errors.length > 0) {
+                  queueTelegramImportBatchSummary(chatId, savedTitles, parsed.errors);
+                  continue;
+                }
+              } else if (isAdminImportActive && extractedOfferText) {
+                queueTelegramImportBatchSummary(chatId, [], [
+                  `Не найдена ссылка (http/https) в сообщении: «${extractedOfferText.slice(0, 60)}»`,
+                ]);
+                continue;
+              }
+            }
 
             const awaitingMe = tgCandidates.find(
               (c) => c.awaiting_bot_input === 'awaiting_wb_code',

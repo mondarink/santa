@@ -408,10 +408,7 @@ export function matchGiftOffersWithDiagnostics(
 ): GiftMatchDiagnostics {
   const limit = options?.limit ?? 3;
   const activeOffers = allOffers.filter(
-    (o) =>
-      o.isActive &&
-      Boolean(o.affiliateUrl?.trim()) &&
-      (o.sourceProvider !== 'takprodam' || isGiftAppropriateTitleAndCategory(o.title)),
+    (o) => o.isActive && Boolean(o.affiliateUrl?.trim()),
   );
   const { rawExclusions, forbiddenStems } = extractForbiddenTerms(
     recipient.interests,

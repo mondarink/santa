@@ -115,7 +115,7 @@ export interface AffiliateOffer {
   clickCount: number;
   legalText?: string;
   imageUrl?: string;
-  sourceProvider?: 'manual' | 'takprodam';
+  sourceProvider?: 'manual';
   commissionLabel?: string;
   createdAt: string;
   updatedAt: string;
@@ -142,7 +142,6 @@ export interface AffiliateSettings {
   disclosureNote: string;
   ozonSearchDeeplinkTemplate: string;
   wbSearchDeeplinkTemplate: string;
-  takprodamAutoSyncEnabled?: boolean;
 }
 
 export interface EventSettings {
@@ -293,50 +292,6 @@ export interface NeighborLookupResponse {
   };
 }
 
-export interface TakprodamSource {
-  id: string;
-  title: string;
-  status: string;
-  sourceType: string;
-  sourceUrl: string;
-  createdAt: string;
-}
-
-export interface TakprodamSyncResult {
-  ok: boolean;
-  sourceId: string | null;
-  sources: TakprodamSource[];
-  fetchedCount: number;
-  importedCount: number;
-  skippedByPriceCount: number;
-  skippedInvalidCount: number;
-  promoFetchedCount: number;
-  ozonCount?: number;
-  wbCount?: number;
-  cleanedJunkCount?: number;
-  syncedAt: string;
-  error?: string;
-}
-
-export interface TakprodamCommissionSummary {
-  totalCount: number;
-  pendingCount: number;
-  approvedCount: number;
-  declinedCount: number;
-  pendingRub: number;
-  approvedRub: number;
-  recent: Array<{
-    id: string;
-    status: string;
-    paymentType: string;
-    marketplace: string;
-    commissionAmount: number;
-    cartAmount: number;
-    subid: string;
-    createdAt: string;
-  }>;
-}
-
 export interface AdminStateResponse {
   settings: EventSettings;
   participants: Participant[];
@@ -349,8 +304,5 @@ export interface AdminStateResponse {
   maxBotUsername: string | null;
   usingDefaultPassword: boolean;
   dbEngine?: 'postgres' | 'sqlite';
-  takprodamConfigured?: boolean;
-  takprodamSourceId?: string | null;
-  takprodamSubid?: string;
   adminTelegramConfigured?: boolean;
 }
