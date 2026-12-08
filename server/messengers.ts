@@ -44,6 +44,7 @@ import {
   type ParticipantRow,
 } from './db.ts';
 import {
+  describeGiftOfferForSanta,
   matchGiftOffersWithDiagnostics,
   matchGiftOffersForRecipient,
   parseQuickOfferText,
@@ -413,8 +414,10 @@ export async function sendTelegramText(
     is_disabled?: boolean;
     url?: string;
     prefer_large_media?: boolean;
+    prefer_small_media?: boolean;
     show_above_text?: boolean;
   },
+  disableNotification?: boolean,
 ): Promise<boolean> {
   if (!isTelegramEnabled()) return false;
   try {
@@ -426,6 +429,7 @@ export async function sendTelegramText(
         ...(parseMode ? { parse_mode: parseMode } : {}),
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
         ...(linkPreviewOptions ? { link_preview_options: linkPreviewOptions } : {}),
+        ...(disableNotification ? { disable_notification: true } : {}),
       },
       15,
     );
@@ -729,12 +733,16 @@ function escapeTgHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function shortenGiftLabel(title: string, maxLen = 28): string {
+function escapeTgAttr(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function shortenGiftLabel(title: string, maxLen = 62): string {
   const clean = title.replace(/\s+/g, ' ').trim();
   if (clean.length <= maxLen) return clean;
   const cut = clean.slice(0, maxLen - 1);
   const lastSpace = cut.lastIndexOf(' ');
-  return `${lastSpace > 12 ? cut.slice(0, lastSpace) : cut}…`;
+  return `${lastSpace > 18 ? cut.slice(0, lastSpace) : cut}…`;
 }
 
 export async function sendGiftRecommendationCards(
@@ -750,46 +758,70 @@ export async function sendGiftRecommendationCards(
   if (top.length === 0) return 0;
 
   const numEmojis = ['1️⃣', '2️⃣', '3️⃣'];
+
+  if (channel === 'telegram') {
+    let sent = 0;
+    for (let idx = 0; idx < top.length; idx += 1) {
+      const item = top[idx];
+      const num = numEmojis[idx] ?? `${idx + 1}.`;
+      const mpName = item.marketplace === 'wb' ? 'Wildberries' : 'Ozon';
+      const { hook, description } = describeGiftOfferForSanta(item);
+      const shortDesc = item.shortDescription?.trim() || description;
+      const safeTitle = escapeTgHtml(shortenGiftLabel(item.title, 62));
+      const priceText = item.isSearchFallback ? '800–1000 ₽' : `${item.priceRub} ₽`;
+      const safeHref = escapeTgAttr(item.affiliateUrl.trim());
+      const legalLine = item.legalText?.trim()
+        ? `\n<i>${escapeTgHtml(item.legalText.trim())}</i>`
+        : '';
+
+      const cardHtml =
+        `${num} <b>${safeTitle}</b> — <b>${escapeTgHtml(priceText)}</b>\n` +
+        `<blockquote><b>${escapeTgHtml(hook)}.</b> ${escapeTgHtml(shortDesc)}</blockquote>\n` +
+        `👉 <a href="${safeHref}">Смотреть на ${mpName}</a>` +
+        legalLine;
+
+      const ok = await sendTelegramText(
+        chatId,
+        cardHtml,
+        undefined,
+        'HTML',
+        {
+          is_disabled: false,
+          url: item.affiliateUrl.trim(),
+          prefer_small_media: true,
+          show_above_text: false,
+        },
+        true,
+      );
+      if (ok) sent += 1;
+      if (idx < top.length - 1) {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    }
+    return sent;
+  }
+
   const buttons: ButtonRows = top.map((item, idx) => {
     const mpShort = item.marketplace === 'wb' ? 'WB' : 'Ozon';
+    const priceLabel = item.isSearchFallback ? '' : ` · ${item.priceRub} ₽`;
     return [
       {
-        text: `🛒 ${idx + 1}. ${shortenGiftLabel(item.title, 28)} · ${mpShort}`,
+        text: `🛒 ${idx + 1}. ${shortenGiftLabel(item.title, 26)} (${mpShort}${priceLabel})`,
         url: item.affiliateUrl.trim(),
       },
     ];
   });
 
-  if (channel === 'telegram') {
-    const lines = top.map((item, idx) => {
-      const num = numEmojis[idx] ?? `${idx + 1}.`;
-      const mpShort = item.marketplace === 'wb' ? 'WB' : 'Ozon';
-      const titleSafe = escapeTgHtml(item.title.trim());
-      const legalLine = item.legalText?.trim()
-        ? `\n    <i>${escapeTgHtml(item.legalText.trim())}</i>`
-        : '';
-      return `${num} <b>${titleSafe}</b> · <i>${mpShort}</i>${legalLine}`;
-    });
-
-    const htmlText =
-      `🎁 <b>Идеи подарка под анкету</b>\n\n` +
-      lines.join('\n\n') +
-      `\n\n<i>Нажмите на нужный вариант ниже, чтобы открыть товар:</i>`;
-
-    const ok = await sendTelegramText(chatId, htmlText, toTgKeyboard(buttons), 'HTML', {
-      is_disabled: true,
-    });
-    return ok ? 1 : 0;
-  }
-
   const plainLines = top.map((item, idx) => {
     const num = numEmojis[idx] ?? `${idx + 1}.`;
-    const mpShort = item.marketplace === 'wb' ? 'WB' : 'Ozon';
+    const { hook, description } = describeGiftOfferForSanta(item);
+    const shortDesc = item.shortDescription?.trim() || description;
+    const priceText = item.isSearchFallback ? '800–1000 ₽' : `${item.priceRub} ₽`;
     const legalLine = item.legalText?.trim() ? `\n    (${item.legalText.trim()})` : '';
-    return `${num} ${item.title.trim()} · ${mpShort}${legalLine}`;
+    return `${num} ${shortenGiftLabel(item.title, 62)} — ${priceText}\n    ${hook}. ${shortDesc}${legalLine}`;
   });
   const plainText =
-    `🎁 Идеи подарка под анкету\n\n` +
+    `🎁 Подходящие варианты подарка\n\n` +
     plainLines.join('\n\n') +
     `\n\nНажмите на нужный вариант ниже, чтобы открыть товар:`;
 
@@ -801,6 +833,7 @@ export async function notifyParticipant(params: {
   participantId: string;
   title: string;
   body: string;
+  telegramHtml?: string;
   buttons?: ButtonRows;
   qrImageDataUrl?: string | null;
   recommendations?: RecommendedGiftItem[];
@@ -840,6 +873,18 @@ export async function notifyParticipant(params: {
         toTgKeyboard(buttons),
       );
       if (photoOk) return true;
+    }
+    if (params.telegramHtml) {
+      const prefix = isSharedChat
+        ? `<b>[${row.is_test ? '🧪 ' : '👤 '}${escapeTgHtml(row.nick)}]</b> `
+        : '';
+      return sendTelegramText(
+        row.telegram_chat_id,
+        `${prefix}${params.telegramHtml}`,
+        toTgKeyboard(buttons),
+        'HTML',
+        { is_disabled: true },
+      );
     }
     return sendTelegramText(row.telegram_chat_id, fullText, toTgKeyboard(buttons));
   };
@@ -2460,6 +2505,67 @@ export const DRAW_PREVIEW_PRESETS: Record<
   },
 };
 
+export function formatDrawAssignmentTexts(params: {
+  recipientNick: string;
+  building: number;
+  entrance: number;
+  district: DistrictId;
+  interests: string;
+  wishes: string;
+  recommendationsCount: number;
+  isTestPreview?: boolean;
+}): { title: string; body: string; telegramHtml: string } {
+  const meta = getDistrictMeta(params.district);
+  const wbSummary = getDistrictPvzSummary('wb', params.district);
+  const ozonSummary = getDistrictPvzSummary('ozon', params.district);
+  const recHouse = getHouseName(params.building);
+
+  const title = `Жеребьёвка «Тайного Санты» (${meta.shortName}) состоялась!`;
+  const testPrefix = params.isTestPreview
+    ? '🧪 [ТЕСТ-ПРЕВЬЮ УВЕДОМЛЕНИЯ 11 ДЕКАБРЯ]\n\n'
+    : '';
+
+  const body =
+    testPrefix +
+    `🎄 Ваш получатель — ${params.recipientNick} (${recHouse}, подъезд ${params.entrance})\n` +
+    `🤍 Интересы: ${params.interests}\n` +
+    `🎁 Пожелания: ${params.wishes}\n\n` +
+    `━━━━━━━━━━━━━━━━━━\n` +
+    `📌 ВАЖНЫЕ ПРАВИЛА (800–1000 ₽, район ${meta.shortName}):\n` +
+    `• До ${ORDER_DEADLINE_LABEL} закажите подарок с быстрой доставкой по РФ (до 27 декабря, не из-за границы):\n` +
+    `  — WB: ${wbSummary}\n` +
+    `  — Ozon: ${ozonSummary}\n` +
+    `• ПВЗ: выберите пункт, где НЕТ ваших личных заказов — иначе сотрудник выдаст всё по одному коду.\n` +
+    `• Получение: когда посылки волны приедут, вы выберете удобный день (из 2 вариантов), а утром до 14:00 коды откроются всей волне. Если не успеете — на следующее утро нажмите «Нужен свежий код».\n` +
+    `━━━━━━━━━━━━━━━━━━\n\n` +
+    `⚠️ Сразу после заказа нажмите кнопку «Я заказал на WB / Ozon» (без этого выдача не откроется, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков).` +
+    (params.recommendationsCount > 0
+      ? `\n\n👇 Варианты подарка под анкету — ниже:`
+      : '');
+
+  const testHtmlPrefix = params.isTestPreview
+    ? `\n🧪 <i>Тест-превью уведомления 11 декабря</i>`
+    : '';
+  const telegramHtml =
+    `🎄 <b>Жеребьёвка «Тайного Санты» (${escapeTgHtml(meta.shortName)}) состоялась!</b>` +
+    testHtmlPrefix +
+    `\n\nВаш получатель — <b>${escapeTgHtml(params.recipientNick)}</b> (${escapeTgHtml(recHouse)}, подъезд ${params.entrance})\n` +
+    `🤍 <b>Интересы:</b> ${escapeTgHtml(params.interests)}\n` +
+    `🎁 <b>Пожелания:</b> ${escapeTgHtml(params.wishes)}\n\n` +
+    `<blockquote>📌 <b>Важные правила (800–1000 ₽, район ${escapeTgHtml(meta.shortName)}):</b>\n` +
+    `• <b>Заказ до ${escapeTgHtml(ORDER_DEADLINE_LABEL)}:</b> быстрая доставка по РФ (до 27 декабря, не из-за границы)\n` +
+    `  — <b>WB:</b> ${escapeTgHtml(wbSummary)}\n` +
+    `  — <b>Ozon:</b> ${escapeTgHtml(ozonSummary)}\n` +
+    `• <b>ПВЗ:</b> выберите пункт, где НЕТ ваших личных заказов — иначе сотрудник выдаст всё по одному коду.\n` +
+    `• <b>Получение:</b> когда посылки волны приедут, вы выберете день (из 2 вариантов), а утром до 14:00 коды откроются всей волне. Не успеваете — на следующее утро нажмите «Нужен свежий код».</blockquote>\n\n` +
+    `⚠️ <i>Сразу после заказа отметьтесь кнопкой ниже — без этого выдача не откроется, а ${escapeTgHtml(AUTO_EXCLUDE_DEADLINE_LABEL)} не заказавшие исключаются с переносом подарков.</i>` +
+    (params.recommendationsCount > 0
+      ? `\n\n👇 <b>Варианты подарка под анкету — ниже:</b>`
+      : '');
+
+  return { title, body, telegramHtml };
+}
+
 export async function buildDrawNotificationBody(params: {
   recipientId?: string;
   recipientNick: string;
@@ -2472,6 +2578,7 @@ export async function buildDrawNotificationBody(params: {
 }): Promise<{
   title: string;
   body: string;
+  telegramHtml: string;
   buttons: ButtonRows;
   recommendations: RecommendedGiftItem[];
   recommendationsCount: number;
@@ -2482,10 +2589,6 @@ export async function buildDrawNotificationBody(params: {
     getActiveAffiliateOffers(),
     getSettings(),
   ]);
-  const meta = getDistrictMeta(params.district);
-  const wbSummary = getDistrictPvzSummary('wb', params.district);
-  const ozonSummary = getDistrictPvzSummary('ozon', params.district);
-  const recHouse = getHouseName(params.building);
 
   const diag = matchGiftOffersWithDiagnostics(
     { id: params.recipientId, nick: params.recipientNick, interests: params.interests, wishes: params.wishes },
@@ -2493,28 +2596,16 @@ export async function buildDrawNotificationBody(params: {
     { limit: 3, affiliateSettings: settings.affiliate },
   );
 
-  const title = `Жеребьёвка «Тайного Санты» (${meta.shortName}) состоялась!`;
-  const testPrefix = params.isTestPreview
-    ? '🧪 [ТЕСТ-ПРЕВЬЮ УВЕДОМЛЕНИЯ 11 ДЕКАБРЯ]\n\n'
-    : '';
-  const body =
-    testPrefix +
-    `🎄 Вы дарите подарок соседу: ${params.recipientNick} (${recHouse}, подъезд ${params.entrance})\n` +
-    `• Интересы: ${params.interests}\n` +
-    `• Пожелания: ${params.wishes}\n\n` +
-    `Как всё пройдёт (бюджет 800–1000 ₽, район ${meta.shortName}):\n` +
-    `1. До ${ORDER_DEADLINE_LABEL} закажите подарок с БЫСТРОЙ доставкой по РФ (до 27 декабря, не из-за границы):\n` +
-    `   • WB: ${wbSummary}\n` +
-    `   • Ozon: ${ozonSummary}\n` +
-    `2. Выбирайте ПВЗ, где нет ваших личных заказов — иначе сотрудник выдаст все посылки по одному коду сразу.\n` +
-    `3. Когда все посылки вашей волны выдачи приедут в ПВЗ, вы выберете удобный день (из 2 вариантов, побеждает большинство), а утром до 14:00 коды откроются всем участникам волны одновременно.\n` +
-    `   (Если не сможете забрать в тот же день — просто спокойно дома на следующее утро нажмёте «Нужен свежий код».)\n\n` +
-    `━━━━━━━━━━━━━━\n` +
-    `⚠️ Сразу после заказа нажмите «Я заказал на WB / Ozon» (без этого выдача не откроется, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков).\n` +
-    `━━━━━━━━━━━━━━` +
-    (diag.recommendations.length > 0
-      ? `\n\n👇 Подходящие варианты подарка — в подборке ниже:`
-      : '');
+  const { title, body, telegramHtml } = formatDrawAssignmentTexts({
+    recipientNick: params.recipientNick,
+    building: params.building,
+    entrance: params.entrance,
+    district: params.district,
+    interests: params.interests,
+    wishes: params.wishes,
+    recommendationsCount: diag.recommendations.length,
+    isTestPreview: params.isTestPreview,
+  });
 
   const buttons: ButtonRows = [
     [
@@ -2527,6 +2618,7 @@ export async function buildDrawNotificationBody(params: {
   return {
     title,
     body,
+    telegramHtml,
     buttons,
     recommendations: diag.recommendations,
     recommendationsCount: diag.recommendations.length,
@@ -2652,7 +2744,13 @@ export async function sendDrawPreviewToTelegram(params: {
     });
 
     if (params.chatId) {
-      const ok = await sendTelegramText(params.chatId, fullText, toTgKeyboard(payload.buttons));
+      const ok = await sendTelegramText(
+        params.chatId,
+        payload.telegramHtml,
+        toTgKeyboard(payload.buttons),
+        'HTML',
+        { is_disabled: true },
+      );
       if (ok) {
         sentCount += 1;
         if (payload.recommendations.length > 0) {
@@ -2675,6 +2773,7 @@ export async function sendDrawPreviewToTelegram(params: {
 
 async function renderSantaTargetView(me: ParticipantRow): Promise<{
   text: string;
+  telegramHtml?: string;
   buttons: ButtonRows;
   recommendations?: RecommendedGiftItem[];
 }> {
@@ -2697,10 +2796,11 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
 
   const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
   const districtShort = getDistrictMeta(recDistrict).shortName;
+  const recHouse = getHouseName(Number(rec.building));
   const baseCard =
-    `🎁 Ваш получатель (${districtShort}): ${rec.nick} (${getHouseName(Number(rec.building))}, подъезд ${rec.entrance})\n` +
-    `• Интересы: ${rec.interests}\n` +
-    `• Пожелания: ${rec.wishes}\n\n`;
+    `🎁 Ваш получатель (${districtShort}): ${rec.nick} (${recHouse}, подъезд ${rec.entrance})\n` +
+    `🤍 Интересы: ${rec.interests}\n` +
+    `🎁 Пожелания: ${rec.wishes}\n\n`;
 
   const mpLabel = formatMarketplaceLabel(rec.order_marketplace);
   const pvz = rec.order_pvz_address ? getShortPvzLabel(rec.order_pvz_address, recDistrict) : '—';
@@ -2718,20 +2818,31 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
       { limit: 3, affiliateSettings: settings.affiliate },
     );
 
+    const telegramHtml =
+      `🎁 <b>Ваш получатель (${escapeTgHtml(districtShort)}):</b> <b>${escapeTgHtml(rec.nick)}</b> (${escapeTgHtml(recHouse)}, подъезд ${rec.entrance})\n` +
+      `🤍 <b>Интересы:</b> ${escapeTgHtml(rec.interests)}\n` +
+      `🎁 <b>Пожелания:</b> ${escapeTgHtml(rec.wishes)}\n\n` +
+      `<blockquote>📌 <b>Что нужно сделать до ${escapeTgHtml(ORDER_DEADLINE_LABEL)} (800–1000 ₽):</b>\n` +
+      `• Закажите подарок с быстрой доставкой по РФ (до 27 дек, не из-за границы):\n` +
+      `  — <b>WB:</b> ${escapeTgHtml(wbSummary)}\n` +
+      `  — <b>Ozon:</b> ${escapeTgHtml(ozonSummary)}\n` +
+      `• <b>ПВЗ:</b> выберите пункт без ваших личных заказов — иначе сотрудник выдаст всё по одному коду.</blockquote>\n\n` +
+      `⚠️ <i>Сразу после заказа нажмите кнопку ниже — без отметки «Я заказал» получение вашего подарка закрыто, а ${escapeTgHtml(AUTO_EXCLUDE_DEADLINE_LABEL)} не заказавшие исключаются.</i>` +
+      (recs.length > 0 ? `\n\n👇 <b>Варианты подарка под анкету — ниже:</b>` : '');
+
     return {
       text:
         baseCard +
-        `Что нужно сделать до ${ORDER_DEADLINE_LABEL}:\n` +
-        `1. Выберите подарок (800–1000 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров).\n` +
-        `2. Оформите на один из ПВЗ (${districtShort}):\n` +
-        `   • Wildberries: ${wbSummary}\n` +
-        `   • Ozon: ${ozonSummary}\n\n` +
-        `━━━━━━━━━━━━━━\n` +
-        `⚠️ ВАЖНО ПРО ПВЗ И СРОКИ\n` +
-        `• Выбирайте ПВЗ, где нет ваших личных заказов — иначе сотрудник выдаст всё сразу по одному коду, и получатель может забрать ваши покупки.\n` +
-        `• После оформления обязательно нажмите кнопку ниже! Без отметки «Я заказал» получение вашего собственного подарка закрыто, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков.\n` +
-        `━━━━━━━━━━━━━━` +
-        (recs.length > 0 ? `\n\n👇 Подходящие варианты подарка — в подборке ниже:` : ''),
+        `━━━━━━━━━━━━━━━━━━\n` +
+        `📌 ЧТО НУЖНО СДЕЛАТЬ ДО ${ORDER_DEADLINE_LABEL} (800–1000 ₽):\n` +
+        `• Закажите подарок с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров):\n` +
+        `  — WB: ${wbSummary}\n` +
+        `  — Ozon: ${ozonSummary}\n` +
+        `• Выбирайте ПВЗ, где нет ваших личных заказов — иначе сотрудник выдаст всё сразу по одному коду.\n` +
+        `━━━━━━━━━━━━━━━━━━\n\n` +
+        `⚠️ После оформления обязательно нажмите кнопку ниже — без отметки «Я заказал» получение вашего подарка закрыто, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются.` +
+        (recs.length > 0 ? `\n\n👇 Варианты подарка под анкету — ниже:` : ''),
+      telegramHtml,
       buttons: [
         [
           { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
@@ -3101,7 +3212,13 @@ async function handleBotAction(
 
   if (action === 'santa_target') {
     const view = await renderSantaTargetView(me);
-    const sentOk = await sendForMe(view.text, view.buttons);
+    const outButtons = isMultiAccount ? prefixButtonsForParticipant(me.id, view.buttons) : view.buttons;
+    const sentOk =
+      channel === 'telegram' && view.telegramHtml
+        ? await sendTelegramText(chatId, view.telegramHtml, toTgKeyboard(outButtons), 'HTML', {
+            is_disabled: true,
+          })
+        : await sendForMe(view.text, view.buttons);
     if (sentOk && view.recommendations?.length) {
       await sendGiftRecommendationCards(channel, chatId, view.recommendations);
     }
@@ -3260,7 +3377,13 @@ async function handleBotAction(
     }
     if (rec.gift_status === 'pickup_day_chosen' || rec.gift_status === 'code_sent') {
       const view = await renderSantaTargetView(me);
-      const sentOk = await sendForMe(view.text, view.buttons);
+      const outButtons = isMultiAccount ? prefixButtonsForParticipant(me.id, view.buttons) : view.buttons;
+      const sentOk =
+        channel === 'telegram' && view.telegramHtml
+          ? await sendTelegramText(chatId, view.telegramHtml, toTgKeyboard(outButtons), 'HTML', {
+              is_disabled: true,
+            })
+          : await sendForMe(view.text, view.buttons);
       if (sentOk && view.recommendations?.length) {
         await sendGiftRecommendationCards(channel, chatId, view.recommendations);
       }

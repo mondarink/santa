@@ -87,6 +87,7 @@ import {
   isTelegramEnabled,
   notifyParticipant,
   processConfirmPickedUp,
+  formatDrawAssignmentTexts,
   processRecipientBadCode,
   processRecipientChooseDay,
   processRecipientFakeCode,
@@ -1234,39 +1235,33 @@ async function startServer() {
     }
     await saveSettings(settings);
 
-    const wbSummary = getDistrictPvzSummary('wb', district);
-    const ozonSummary = getDistrictPvzSummary('ozon', district);
     const activeOffers = await getActiveAffiliateOffers();
     const byId = new Map(mainParticipants.map((p) => [p.id, p]));
     await runInBatches(mainParticipants, 8, async (santa) => {
       const recId = assignment.get(santa.id);
       const rec = recId ? byId.get(recId) : undefined;
       if (!rec) return;
-      const recHouse = getHouseName(rec.building);
       const recs = matchGiftOffersForRecipient(
         { id: rec.id, nick: rec.nick, interests: rec.interests, wishes: rec.wishes },
         activeOffers,
         { limit: 3, affiliateSettings: settings.affiliate },
       );
 
+      const drawMsg = formatDrawAssignmentTexts({
+        recipientNick: rec.nick,
+        building: rec.building,
+        entrance: rec.entrance,
+        district,
+        interests: rec.interests,
+        wishes: rec.wishes,
+        recommendationsCount: recs.length,
+      });
+
       await notifyParticipant({
         participantId: santa.id,
-        title: `Жеребьёвка «Тайного Санты» (${meta.shortName}) состоялась!`,
-        body:
-          `🎄 Вы дарите подарок соседу: ${rec.nick} (${recHouse}, подъезд ${rec.entrance})\n` +
-          `• Интересы: ${rec.interests}\n` +
-          `• Пожелания: ${rec.wishes}\n\n` +
-          `Как всё пройдёт (бюджет 800–1000 ₽, район ${meta.shortName}):\n` +
-          `1. До ${ORDER_DEADLINE_LABEL} закажите подарок с БЫСТРОЙ доставкой по РФ (до 27 декабря, не из-за границы):\n` +
-          `   • WB: ${wbSummary}\n` +
-          `   • Ozon: ${ozonSummary}\n` +
-          `2. Выбирайте ПВЗ, где нет ваших личных заказов — иначе сотрудник выдаст все посылки по одному коду сразу.\n` +
-          `3. Когда все посылки вашей волны выдачи приедут в ПВЗ, вы выберете удобный день (из 2 вариантов, побеждает большинство), а утром до 14:00 коды откроются всем участникам волны одновременно.\n` +
-          `   (Если не сможете забрать в тот же день — просто спокойно дома на следующее утро нажмёте «Нужен свежий код».)\n\n` +
-          `━━━━━━━━━━━━━━\n` +
-          `⚠️ Сразу после заказа нажмите «Я заказал на WB / Ozon» (без этого выдача не откроется, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков).\n` +
-          `━━━━━━━━━━━━━━` +
-          (recs.length > 0 ? `\n\n👇 Подходящие варианты подарка — в подборке ниже:` : ''),
+        title: drawMsg.title,
+        body: drawMsg.body,
+        telegramHtml: drawMsg.telegramHtml,
         buttons: [
           [
             { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },

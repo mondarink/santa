@@ -208,6 +208,151 @@ export function isNewYearThemedOffer(offer: Pick<AffiliateOffer, 'title' | 'keyw
   );
 }
 
+export function describeGiftOfferForSanta(
+  offer: Pick<AffiliateOffer, 'title' | 'priceRub'>,
+): { hook: string; description: string } {
+  const t = normalizeRu(offer.title);
+
+  if (/дрип/.test(t)) {
+    return {
+      hook: 'Кофе за минуту',
+      description: 'Удобные дрип-пакеты: ароматный свежезаваренный фильтр-кофе прямо в кружке.',
+    };
+  }
+  if (/кофе|bushido|бушидо|mehmet|арабик|мокко/.test(t) && !/специ|пряност/.test(t)) {
+    return {
+      hook: 'Ароматный кофе',
+      description: /зерн/.test(t)
+        ? 'Насыщенный зерновой кофе с мягким вкусом для бодрого утра и уютных вечеров.'
+        : 'Натуральный молотый кофе с ярким ароматом для турки, френч-пресса или чашки.',
+    };
+  }
+  if (/матча/.test(t)) {
+    return {
+      hook: 'Необычный чай',
+      description: 'Яркий порошковый чай с мягким сливочным послевкусием для тёплой паузы.',
+    };
+  }
+  if (/чай|улун|бергамот/.test(t) && !/чайная пара|специ|пряност/.test(t)) {
+    return {
+      hook: 'Уютное чаепитие',
+      description: 'Ароматный чай с богатым вкусом — приятно заварить холодным зимним вечером.',
+    };
+  }
+  if (/чайная пара|блюд.*закус|блюдо сервировоч|фарфор/.test(t)) {
+    return {
+      hook: 'Красивая посуда',
+      description: 'Аккуратный фарфор, который украсит стол и сделает каждое чаепитие уютнее.',
+    };
+  }
+  if (/щетк.*авто|скребк/.test(t)) {
+    return {
+      hook: 'Зимний автопомощник',
+      description: 'Удобная автощётка со скребком — быстро очистит стёкла и кузов от снега и льда.',
+    };
+  }
+  if (/ароматизатор.*авто|замш.*авто|чистк.*салон|подвеск.*зеркал/.test(t)) {
+    return {
+      hook: 'Свежесть в авто',
+      description: 'Практичный аксессуар для ухода за салоном и комфорта в каждой поездке.',
+    };
+  }
+  if (/достоевск|преступлен.*наказан|игрок/.test(t)) {
+    return {
+      hook: 'Классика в подарок',
+      description: 'Вечная русская классика в красивом издании для спокойных вечеров с книгой.',
+    };
+  }
+  if (/маск.*лиц|маск.*ше|маска косметич|гидрогел/.test(t)) {
+    return {
+      hook: 'Домашнее бьюти-спа',
+      description: 'Увлажняющий уход для лица и свежести кожи — приятный вечер заботы о себе.',
+    };
+  }
+  if (/гель для душа|средство для душа|крем для рук/.test(t)) {
+    return {
+      hook: 'Нежный уход',
+      description: 'Парфюмированный уход за кожей с приятным ароматом и мягкой текстурой.',
+    };
+  }
+  if (/соль для ванн/.test(t)) {
+    return {
+      hook: 'Тёплое расслабление',
+      description: 'Ароматная соль для тёплой ванны — помогает отдохнуть и снять усталость зимой.',
+    };
+  }
+  if (/диффузор|эфирн.*масел/.test(t)) {
+    return {
+      hook: 'Уютный аромат дома',
+      description: 'Наполнит комнату мягким, ненавязчивым ароматом и создаст тёплую атмосферу.',
+    };
+  }
+  if (/свеч/.test(t)) {
+    return {
+      hook: 'Новогодний свет',
+      description: 'Красивые свечи для уютного вечернего освещения и праздничного настроения.',
+    };
+  }
+  if (/плед/.test(t)) {
+    return {
+      hook: 'Тепло и уют',
+      description: 'Мягкий флисовый плед — приятно укутаться зимним вечером с горячим напитком.',
+    };
+  }
+  if (/носк/.test(t)) {
+    return {
+      hook: 'Зимний уют',
+      description: 'Практичный набор мягких тёплых носков — всегда нужный и душевный подарок.',
+    };
+  }
+  if (/специ|приправ|пряност|соли с приправ/.test(t)) {
+    return {
+      hook: 'Вкусные пряности',
+      description: 'Ароматный набор специй для любимых домашних блюд, выпечки и кофе.',
+    };
+  }
+  if (/протеин|брауни|zero\/зеро/.test(t)) {
+    return {
+      hook: 'Сладкое с пользой',
+      description: 'Вкусный ПП-перекус без лишнего сахара — порадует любителей сладостей.',
+    };
+  }
+  if (/бисер|resin|эпоксид|аппликац/.test(t)) {
+    return {
+      hook: 'Набор для творчества',
+      description: 'Увлекательное занятие для вдохновения и создания красивых вещей своими руками.',
+    };
+  }
+  if (/прорезыват|кубик.*ванн|сортер|монтессори|робот|трансформер/.test(t)) {
+    return {
+      hook: 'Радость ребёнку',
+      description: 'Яркая и полезная игрушка, которая точно подарит ребёнку море эмоций.',
+    };
+  }
+  if (/миск.*животн/.test(t)) {
+    return {
+      hook: 'Для любимого питомца',
+      description: 'Аккуратная и практичная керамическая миска — порадует и питомца, и хозяина.',
+    };
+  }
+  if (/стикер|наклейк|статуэт|сова|филин/.test(t)) {
+    return {
+      hook: 'Оригинальный сувенир',
+      description: 'Необычный акцент для настроения, рабочего стола или любимых вещей.',
+    };
+  }
+  if (/елочн|фонарь.*санта|под елк/.test(t)) {
+    return {
+      hook: 'Атмосфера праздника',
+      description: 'Красивое новогоднее украшение для ёлки и по-настоящему сказочного уюта.',
+    };
+  }
+  return {
+    hook: 'Отличный выбор',
+    description: 'Удачный подарок с хорошими отзывами и быстрой доставкой по РФ.',
+  };
+}
+
 export function normalizeRu(text: string): string {
   return text.toLowerCase().replace(/ё/g, 'е').trim();
 }
@@ -749,20 +894,24 @@ export function matchGiftOffersWithDiagnostics(
     return picked;
   };
 
-  const toRecItem = ({ offer, reasonParts }: ScoredOffer): RecommendedGiftItem => ({
-    id: offer.id,
-    title: offer.title,
-    marketplace: offer.marketplace,
-    priceRub: offer.priceRub,
-    rating: offer.rating,
-    reviewsCount: offer.reviewsCount,
-    deliveryDaysMax: offer.deliveryDaysMax,
-    deliveryLabel: offer.deliveryLabel,
-    affiliateUrl: offer.affiliateUrl,
-    matchReason: reasonParts.join(' · '),
-    legalText: offer.legalText || undefined,
-    imageUrl: offer.imageUrl || undefined,
-  });
+  const toRecItem = ({ offer, reasonParts }: ScoredOffer): RecommendedGiftItem => {
+    const desc = describeGiftOfferForSanta(offer);
+    return {
+      id: offer.id,
+      title: offer.title,
+      marketplace: offer.marketplace,
+      priceRub: offer.priceRub,
+      rating: offer.rating,
+      reviewsCount: offer.reviewsCount,
+      deliveryDaysMax: offer.deliveryDaysMax,
+      deliveryLabel: offer.deliveryLabel,
+      affiliateUrl: offer.affiliateUrl,
+      matchReason: reasonParts.join(' · '),
+      shortDescription: desc.description,
+      legalText: offer.legalText || undefined,
+      imageUrl: offer.imageUrl || undefined,
+    };
+  };
 
   const hasSearchFallbacksConfigured = Boolean(
     options?.affiliateSettings?.enabled &&

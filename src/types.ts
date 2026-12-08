@@ -132,6 +132,7 @@ export interface RecommendedGiftItem {
   deliveryLabel: string;
   affiliateUrl: string;
   matchReason: string;
+  shortDescription?: string;
   legalText?: string;
   imageUrl?: string;
   isSearchFallback?: boolean;
