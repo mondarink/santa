@@ -48,7 +48,11 @@ import {
   matchGiftOffersForRecipient,
   parseQuickOfferText,
 } from './gifts.ts';
-import { deterministicTelegramOfferId } from './telegramImport.ts';
+import {
+  deterministicTelegramOfferId,
+  extractOffersFromTelegramPosts,
+  fetchTelegramPostPreview,
+} from './telegramImport.ts';
 import {
   addDaysToIso,
   AUTO_EXCLUDE_DEADLINE_LABEL,
@@ -3555,9 +3559,11 @@ export interface TelegramImportMessageLike {
   caption_entities?: TelegramMessageEntityLike[];
   forward_origin?: {
     type?: string;
+    message_id?: number;
     chat?: { id?: number; type?: string; title?: string; username?: string };
   };
   forward_from_chat?: { id?: number; type?: string; title?: string; username?: string };
+  forward_from_message_id?: number;
   reply_markup?: {
     inline_keyboard?: Array<Array<{ text?: string; url?: string }>>;
   };
@@ -3733,9 +3739,11 @@ export function startTelegramPolling(): void {
               caption_entities?: TelegramMessageEntityLike[];
               forward_origin?: {
                 type?: string;
+                message_id?: number;
                 chat?: { id?: number; type?: string; title?: string; username?: string };
               };
               forward_from_chat?: { id?: number; type?: string; title?: string; username?: string };
+              forward_from_message_id?: number;
               reply_markup?: {
                 inline_keyboard?: Array<Array<{ text?: string; url?: string }>>;
               };
@@ -3876,9 +3884,35 @@ export function startTelegramPolling(): void {
             ) {
               const extractedOfferText = extractOfferTextFromTelegramMessage(msg);
               if (/https?:\/\/\S+/i.test(extractedOfferText)) {
-                const parsed = parseQuickOfferText(extractedOfferText);
+                let parsed = parseQuickOfferText(extractedOfferText);
+                let resolvedPhotoUrl = '';
+
+                if (parsed.items.length === 0) {
+                  const fwdUsername =
+                    msg.forward_origin?.chat?.username || msg.forward_from_chat?.username;
+                  const fwdMsgId =
+                    msg.forward_origin?.message_id || msg.forward_from_message_id;
+                  if (fwdUsername && fwdMsgId) {
+                    const previewPost = await fetchTelegramPostPreview(fwdUsername, fwdMsgId);
+                    if (previewPost) {
+                      const extractedPreview = extractOffersFromTelegramPosts([previewPost]);
+                      if (extractedPreview.items.length > 0) {
+                        parsed = {
+                          items: extractedPreview.items,
+                          errors: extractedPreview.errors,
+                        };
+                        resolvedPhotoUrl = extractedPreview.items[0]?.imageUrl || '';
+                      }
+                    }
+                  }
+                }
+
                 const savedTitles: string[] = [];
                 for (const item of parsed.items) {
+                  const itemImage =
+                    'imageUrl' in item && typeof item.imageUrl === 'string' && item.imageUrl
+                      ? item.imageUrl
+                      : resolvedPhotoUrl;
                   await upsertAffiliateOffer({
                     id: deterministicTelegramOfferId(item.affiliateUrl),
                     title: item.title,
@@ -3892,6 +3926,7 @@ export function startTelegramPolling(): void {
                     allergenTags: item.allergenTags,
                     affiliateUrl: item.affiliateUrl,
                     legalText: item.legalText,
+                    imageUrl: itemImage,
                     sourceProvider: 'manual',
                     isUniversal: item.isUniversal,
                     isActive: true,

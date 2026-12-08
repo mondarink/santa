@@ -141,29 +141,52 @@ export function extractPostsFromTelegramWebHtml(html: string): ParsedTelegramPos
     );
     let text = rawTextHtml ? htmlFragmentToOfferText(rawTextHtml) : '';
 
-    // Extract link preview title/url if present
-    const previewTitleMatch = chunk.match(
-      /<div class="tgme_widget_message_link_preview_title"[^>]*>([\s\S]*?)<\/div>/i,
-    );
+    // Extract link preview title/description/url/image if present
     const previewHrefMatch = chunk.match(
       /<a class="tgme_widget_message_link_preview"[^>]*\bhref=["']([^"']+)["']/i,
     );
+    const previewTitleMatch = chunk.match(
+      /<div class="(?:tgme_widget_message_)?link_preview_title"[^>]*>([\s\S]*?)<\/div>/i,
+    );
+    const previewDescMatch = chunk.match(
+      /<div class="(?:tgme_widget_message_)?link_preview_description"[^>]*>([\s\S]*?)<\/div>/i,
+    );
+    const pTitleRaw = previewTitleMatch?.[1]
+      ? decodeHtmlEntities(previewTitleMatch[1].replace(/<[^>]+>/g, ' '))
+          .replace(/\s+/g, ' ')
+          .trim()
+      : '';
+    const pTitle = /^(?:ozon|ozon\.ru|wildberries|wb|telegram)$/i.test(pTitleRaw) ? '' : pTitleRaw;
+    const pDesc = previewDescMatch?.[1]
+      ? decodeHtmlEntities(previewDescMatch[1].replace(/<[^>]+>/g, ' '))
+          .replace(/\s+/g, ' ')
+          .trim()
+      : '';
+    const pDescHasPrice = Boolean(pDesc && /\d[\d\s]*\s*(?:₽|руб)/i.test(pDesc));
+
     if (previewHrefMatch?.[1]) {
       const pHref = decodeHtmlEntities(previewHrefMatch[1]).trim();
-      const pTitle = previewTitleMatch?.[1]
-        ? decodeHtmlEntities(previewTitleMatch[1].replace(/<[^>]+>/g, ' ')).trim()
-        : '';
       if (/^https?:\/\//i.test(pHref) && !/^https?:\/\/(?:t\.me|telegram\.me)\//i.test(pHref)) {
+        const extraHeading = [
+          pTitle && !text.includes(pTitle) ? pTitle : '',
+          pDescHasPrice && !text.includes(pDesc) ? pDesc : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
         if (!text.includes(pHref)) {
-          text = [text, pTitle, pHref].filter(Boolean).join('\n');
+          text = [extraHeading, text, pHref].filter(Boolean).join('\n');
+        } else if (extraHeading) {
+          text = [extraHeading, text].filter(Boolean).join('\n');
         }
       }
+    } else if (pTitle && !text.includes(pTitle)) {
+      text = [pTitle, text].filter(Boolean).join('\n');
     }
 
     // Extract first photo URL (message photo or link preview photo)
     let photoUrl = '';
     const photoMatch = chunk.match(
-      /tgme_widget_message_(?:photo_wrap|link_preview_image)[^>]*style="[^"]*background-image:url\(['"]?(https?:\/\/[^'")]+)['"]?\)/i,
+      /(?:tgme_widget_message_photo_wrap|tgme_widget_message_link_preview_image|link_preview_right_image|link_preview_image)[^>]*style="[^"]*background-image:url\(['"]?(https?:\/\/[^'")]+)['"]?\)/i,
     );
     if (photoMatch?.[1]) {
       photoUrl = decodeHtmlEntities(photoMatch[1]).trim();
@@ -321,6 +344,28 @@ async function fetchTelegramWebPage(
     finalUrl: res.url || targetUrl,
     html,
   };
+}
+
+export async function fetchTelegramPostPreview(
+  channelUsername: string,
+  postId: number,
+): Promise<ParsedTelegramPostBlock | null> {
+  const cleanSlug = normalizeTelegramChannelSlug(channelUsername);
+  if (!cleanSlug || !Number.isFinite(postId) || postId <= 0) return null;
+  try {
+    const res = await fetchTelegramWebPage(
+      `https://t.me/${cleanSlug}/${Math.floor(postId)}?embed=1`,
+      4500,
+    );
+    if (!res.ok || !res.html) return null;
+    const wrappedHtml = res.html.includes('tgme_widget_message_wrap')
+      ? res.html
+      : `<div class="tgme_widget_message_wrap">${res.html}</div>`;
+    const posts = extractPostsFromTelegramWebHtml(wrappedHtml);
+    return posts[0] ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function importOffersFromTelegramChannel(
