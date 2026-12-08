@@ -331,7 +331,7 @@ export async function excludeAndSpliceBatch(
               `• Интересы: ${recipientB!.interests}\n` +
               `• Пожелания: ${recipientB!.wishes}\n\n` +
               `Закажите подарок (800–1000 ₽) на WB (${wbSummary}) или Ozon (${ozonSummary}) туда, где нет ваших личных заказов, и отметьте кнопкой ниже:` +
-              (recs.length > 0 ? `\n\n👇 Подходящие варианты подарка — отдельными карточками ниже:` : ''),
+              (recs.length > 0 ? `\n\n👇 Подходящие варианты подарка — в подборке ниже:` : ''),
             buttons: [
               [
                 { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },

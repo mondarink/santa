@@ -725,117 +725,16 @@ function prefixButtonsForParticipant(
   );
 }
 
-async function fetchRemoteImageAsDataUrl(imageUrl: string): Promise<string | null> {
-  try {
-    const parsed = new URL(imageUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host.startsWith('127.') ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-    ) {
-      return null;
-    }
-    const res = await fetch(imageUrl, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; SantaCuddleBot/1.0)',
-        Accept: 'image/avif,image/webp,image/png,image/jpeg,*/*',
-      },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) return null;
-    const ct = (res.headers.get('content-type') || '').toLowerCase();
-    if (!ct.startsWith('image/')) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length === 0 || buf.length > 5 * 1024 * 1024) return null;
-    const mime = ct.split(';')[0].trim();
-    return `data:${mime === 'image/jpg' ? 'image/jpeg' : mime};base64,${buf.toString('base64')}`;
-  } catch {
-    return null;
-  }
+function escapeTgHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-async function sendTelegramProductCard(
-  chatId: string,
-  item: RecommendedGiftItem,
-): Promise<boolean> {
-  if (!isTelegramEnabled()) return false;
-  const mpName = item.marketplace === 'wb' ? 'Wildberries' : 'Ozon';
-  const pricePart = item.isSearchFallback ? '800–1000 ₽' : `${item.priceRub} ₽`;
-  const caption = `🎁 ${item.title}\n${mpName} · ${pricePart}`.slice(0, 950);
-  const replyMarkup = toTgKeyboard([
-    [
-      {
-        text: `🛒 Открыть на ${mpName}${item.isSearchFallback ? '' : ` · ${item.priceRub} ₽`}`,
-        url: item.affiliateUrl,
-      },
-    ],
-  ]);
-
-  const imgUrl = item.imageUrl?.trim() || '';
-  if (imgUrl && /^https?:\/\/\S+/i.test(imgUrl)) {
-    try {
-      const directRes = await tgApiRequest(
-        'sendPhoto',
-        {
-          chat_id: chatId,
-          photo: imgUrl,
-          caption,
-          reply_markup: replyMarkup,
-        },
-        15,
-      );
-      if (directRes.ok) return true;
-    } catch {
-      // Fallback to server-side download
-    }
-
-    const dataUrl = await fetchRemoteImageAsDataUrl(imgUrl);
-    if (dataUrl) {
-      const uploadedOk = await sendTelegramPhotoDataUrl(chatId, dataUrl, caption, replyMarkup);
-      if (uploadedOk) return true;
-    }
-  }
-
-  return sendTelegramText(chatId, caption, replyMarkup, undefined, {
-    is_disabled: false,
-    url: item.affiliateUrl,
-    prefer_large_media: true,
-    show_above_text: false,
-  });
-}
-
-async function sendMaxProductCard(
-  chatId: string,
-  item: RecommendedGiftItem,
-): Promise<boolean> {
-  if (!isMaxEnabled()) return false;
-  const mpName = item.marketplace === 'wb' ? 'Wildberries' : 'Ozon';
-  const pricePart = item.isSearchFallback ? '800–1000 ₽' : `${item.priceRub} ₽`;
-  const text = `🎁 ${item.title}\n${mpName} · ${pricePart}`;
-  const buttons: ButtonRows = [
-    [
-      {
-        text: `🛒 Открыть на ${mpName}${item.isSearchFallback ? '' : ` · ${item.priceRub} ₽`}`,
-        url: item.affiliateUrl,
-      },
-    ],
-  ];
-
-  const imgUrl = item.imageUrl?.trim() || '';
-  if (imgUrl && /^https?:\/\/\S+/i.test(imgUrl)) {
-    const dataUrl = await fetchRemoteImageAsDataUrl(imgUrl);
-    if (dataUrl) {
-      const ok = await sendMaxPhotoDataUrl(chatId, dataUrl, text, buttons);
-      if (ok) return true;
-    }
-  }
-
-  return sendMaxText(chatId, text, buttons);
+function shortenGiftLabel(title: string, maxLen = 28): string {
+  const clean = title.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  const cut = clean.slice(0, maxLen - 1);
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${lastSpace > 12 ? cut.slice(0, lastSpace) : cut}…`;
 }
 
 export async function sendGiftRecommendationCards(
@@ -844,16 +743,58 @@ export async function sendGiftRecommendationCards(
   recommendations: RecommendedGiftItem[],
 ): Promise<number> {
   if (!chatId || !recommendations || recommendations.length === 0) return 0;
-  let sent = 0;
-  for (const item of recommendations.slice(0, 3)) {
-    const ok =
-      channel === 'telegram'
-        ? await sendTelegramProductCard(chatId, item)
-        : await sendMaxProductCard(chatId, item);
-    if (ok) sent += 1;
-    await new Promise((r) => setTimeout(r, 80));
+
+  const top = recommendations
+    .slice(0, 3)
+    .filter((item) => /^https?:\/\//i.test(item.affiliateUrl?.trim() || ''));
+  if (top.length === 0) return 0;
+
+  const numEmojis = ['1️⃣', '2️⃣', '3️⃣'];
+  const buttons: ButtonRows = top.map((item, idx) => {
+    const mpShort = item.marketplace === 'wb' ? 'WB' : 'Ozon';
+    return [
+      {
+        text: `🛒 ${idx + 1}. ${shortenGiftLabel(item.title, 28)} · ${mpShort}`,
+        url: item.affiliateUrl.trim(),
+      },
+    ];
+  });
+
+  if (channel === 'telegram') {
+    const lines = top.map((item, idx) => {
+      const num = numEmojis[idx] ?? `${idx + 1}.`;
+      const mpShort = item.marketplace === 'wb' ? 'WB' : 'Ozon';
+      const titleSafe = escapeTgHtml(item.title.trim());
+      const legalLine = item.legalText?.trim()
+        ? `\n    <i>${escapeTgHtml(item.legalText.trim())}</i>`
+        : '';
+      return `${num} <b>${titleSafe}</b> · <i>${mpShort}</i>${legalLine}`;
+    });
+
+    const htmlText =
+      `🎁 <b>Идеи подарка под анкету</b>\n\n` +
+      lines.join('\n\n') +
+      `\n\n<i>Нажмите на нужный вариант ниже, чтобы открыть товар:</i>`;
+
+    const ok = await sendTelegramText(chatId, htmlText, toTgKeyboard(buttons), 'HTML', {
+      is_disabled: true,
+    });
+    return ok ? 1 : 0;
   }
-  return sent;
+
+  const plainLines = top.map((item, idx) => {
+    const num = numEmojis[idx] ?? `${idx + 1}.`;
+    const mpShort = item.marketplace === 'wb' ? 'WB' : 'Ozon';
+    const legalLine = item.legalText?.trim() ? `\n    (${item.legalText.trim()})` : '';
+    return `${num} ${item.title.trim()} · ${mpShort}${legalLine}`;
+  });
+  const plainText =
+    `🎁 Идеи подарка под анкету\n\n` +
+    plainLines.join('\n\n') +
+    `\n\nНажмите на нужный вариант ниже, чтобы открыть товар:`;
+
+  const ok = await sendMaxText(chatId, plainText, buttons);
+  return ok ? 1 : 0;
 }
 
 export async function notifyParticipant(params: {
@@ -2572,7 +2513,7 @@ export async function buildDrawNotificationBody(params: {
     `⚠️ Сразу после заказа нажмите «Я заказал на WB / Ozon» (без этого выдача не откроется, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков).\n` +
     `━━━━━━━━━━━━━━` +
     (diag.recommendations.length > 0
-      ? `\n\n👇 Подходящие варианты подарка — отдельными карточками ниже:`
+      ? `\n\n👇 Подходящие варианты подарка — в подборке ниже:`
       : '');
 
   const buttons: ButtonRows = [
@@ -2790,7 +2731,7 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         `• Выбирайте ПВЗ, где нет ваших личных заказов — иначе сотрудник выдаст всё сразу по одному коду, и получатель может забрать ваши покупки.\n` +
         `• После оформления обязательно нажмите кнопку ниже! Без отметки «Я заказал» получение вашего собственного подарка закрыто, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие исключаются с переносом подарков.\n` +
         `━━━━━━━━━━━━━━` +
-        (recs.length > 0 ? `\n\n👇 Подходящие варианты подарка — отдельными карточками ниже:` : ''),
+        (recs.length > 0 ? `\n\n👇 Подходящие варианты подарка — в подборке ниже:` : ''),
       buttons: [
         [
           { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
