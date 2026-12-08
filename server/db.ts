@@ -123,6 +123,7 @@ function defaultSettings(): EventSettings {
       disclosureNote: 'Реклама · Партнёрская подборка организатора',
       ozonSearchDeeplinkTemplate: '',
       wbSearchDeeplinkTemplate: '',
+      takprodamAutoSyncEnabled: false,
     },
   };
 }
@@ -660,6 +661,9 @@ export async function getSettings(): Promise<EventSettings> {
   }
   if (!parsed.affiliate) {
     parsed.affiliate = defaults.affiliate;
+    changed = true;
+  } else if (parsed.affiliate.takprodamAutoSyncEnabled === undefined) {
+    parsed.affiliate.takprodamAutoSyncEnabled = false;
     changed = true;
   }
   if (changed) {

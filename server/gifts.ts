@@ -862,6 +862,7 @@ export interface ParsedQuickOffer {
   keywords: string;
   allergenTags: string;
   affiliateUrl: string;
+  legalText?: string;
   isUniversal: boolean;
 }
 
@@ -924,13 +925,44 @@ export function parseQuickOfferText(rawText: string): {
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith('#'));
 
-  const chunks: string[] = [];
+  const chunks: Array<{ text: string; legalText: string }> = [];
   let pendingText = '';
+
+  const isLegalLine = (line: string): boolean =>
+    /^(?:\(?\s*реклама\b|инн\b|erid[:\s=]|токен\b|маркировка\b)/i.test(line) ||
+    (/^реклама\./i.test(line) && /erid/i.test(line));
 
   for (const line of rawLines) {
     if (/https?:\/\/\S+/i.test(line)) {
-      chunks.push(pendingText ? `${pendingText} ${line}` : line);
-      pendingText = '';
+      const urls = line.match(/https?:\/\/[^\s"'<>]+/gi) ?? [];
+      if (urls.length <= 1) {
+        chunks.push({ text: pendingText ? `${pendingText} ${line}` : line, legalText: '' });
+        pendingText = '';
+      } else {
+        // Multiple links on one line: split segment-by-segment before each URL
+        let rest = line;
+        for (const u of urls) {
+          const idx = rest.indexOf(u);
+          const before = rest.slice(0, idx).trim();
+          const segmentText = [pendingText, before, u].filter(Boolean).join(' ');
+          chunks.push({ text: segmentText, legalText: '' });
+          pendingText = '';
+          rest = rest.slice(idx + u.length).trim();
+        }
+        if (rest) {
+          if (isLegalLine(rest) && chunks.length > 0) {
+            chunks[chunks.length - 1].legalText = [chunks[chunks.length - 1].legalText, rest]
+              .filter(Boolean)
+              .join(' ')
+              .slice(0, 350);
+          } else {
+            pendingText = rest;
+          }
+        }
+      }
+    } else if (isLegalLine(line) && chunks.length > 0 && !pendingText) {
+      const last = chunks[chunks.length - 1];
+      last.legalText = [last.legalText, line].filter(Boolean).join(' ').slice(0, 350);
     } else {
       pendingText = pendingText ? `${pendingText} ${line}` : line;
     }
@@ -947,24 +979,31 @@ export function parseQuickOfferText(rawText: string): {
   const errors: string[] = [];
 
   for (let i = 0; i < chunks.length; i += 1) {
-    const chunk = chunks[i];
+    const chunk = chunks[i].text;
     const urlMatch = chunk.match(/https?:\/\/[^\s"'<>]+/i);
     if (!urlMatch) continue;
     const affiliateUrl = urlMatch[0].replace(/[),.;]+$/, '');
 
-    // Remove common share-text boilerplate and URL
-    let textPart = chunk
-      .replace(urlMatch[0], ' ')
+    // Extract inline legal / erid marker if embedded on same line
+    let legalText = chunks[i].legalText;
+    let textPart = chunk.replace(urlMatch[0], ' ');
+    const inlineErid = textPart.match(/\(?\s*реклама[^)]*erid[:\s=]*[a-z0-9_-]+\)?/i);
+    if (inlineErid) {
+      if (!legalText) legalText = inlineErid[0].trim().slice(0, 350);
+      textPart = textPart.replace(inlineErid[0], ' ');
+    }
+
+    textPart = textPart
       .replace(/посмотри,?\s*какой\s+товар\s+на\s+(ozon|wildberries|вб|озон):?/gi, ' ')
       .replace(/\|/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
 
-    // Extract price like "890 ₽", "890 руб", "890р"
+    // Extract price like "890 ₽", "890 руб", "890р", "1 050 ₽"
     let priceRub = 900;
-    const priceMatch = textPart.match(/(\d{3,5})\s*(?:₽|руб\.?|р(?:\b|(?=\s|$)))/i);
+    const priceMatch = textPart.match(/(\d[\d\s]{1,5})\s*(?:₽|руб\.?|р(?:\b|(?=\s|$)))/i);
     if (priceMatch) {
-      const parsedPrice = Number(priceMatch[1]);
+      const parsedPrice = Number(priceMatch[1].replace(/\s+/g, ''));
       if (parsedPrice >= 100 && parsedPrice <= 20000) {
         priceRub = parsedPrice;
       }
@@ -983,9 +1022,11 @@ export function parseQuickOfferText(rawText: string): {
     const marketplace: 'ozon' | 'wb' =
       /wildberries|wb\.ru|wibes|(^|\s)(wb|вб)(\s|$)/i.test(lowerChunk) ? 'wb' : 'ozon';
 
-    // Remove standalone marketplace marker words from title
+    // Remove standalone marketplace marker words & leading list bullets/numbers
     let title = textPart
       .replace(/\b(ozon|wildberries|wb|озон|вб)\b/gi, ' ')
+      .replace(/^(?:[\d]{1,3}[.)]\s*|[\p{Extended_Pictographic}\uFE0F\u200D•\-–—]+\s*)+/gu, '')
+      .replace(/(?:цена|стоимость|ссылка|купить|заказать)[:\s]*$/i, '')
       .replace(/\s+/g, ' ')
       .trim();
 
@@ -1013,6 +1054,7 @@ export function parseQuickOfferText(rawText: string): {
       keywords: meta.keywords,
       allergenTags: meta.allergenTags,
       affiliateUrl,
+      legalText: legalText || undefined,
       isUniversal: meta.isUniversal,
     });
   }

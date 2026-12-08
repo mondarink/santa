@@ -7,6 +7,7 @@ import type {
 import {
   deleteAffiliateOffersByIds,
   getAllAffiliateOffers,
+  getSettings,
   upsertAffiliateOffer,
 } from './db.ts';
 import {
@@ -666,6 +667,10 @@ export function startTakprodamAutoSyncLoop(): void {
 
   const runSafe = async () => {
     try {
+      const settings = await getSettings();
+      if (!settings.affiliate?.takprodamAutoSyncEnabled) {
+        return;
+      }
       const result = await syncTakprodamCatalog();
       if (result.ok) {
         console.log(

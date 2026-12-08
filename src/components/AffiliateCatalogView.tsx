@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -10,6 +10,7 @@ import {
   EyeOff,
   FileSpreadsheet,
   FlaskConical,
+  Image as ImageIcon,
   Pencil,
   Plus,
   RefreshCw,
@@ -76,6 +77,7 @@ const DEFAULT_AFFILIATE_SETTINGS: AffiliateSettings = {
   disclosureNote: 'Реклама · Партнёрская подборка организатора',
   ozonSearchDeeplinkTemplate: '',
   wbSearchDeeplinkTemplate: '',
+  takprodamAutoSyncEnabled: false,
 };
 
 const QUICK_TAG_SUGGESTIONS = [
@@ -112,18 +114,31 @@ export function AffiliateCatalogView({
   const [disclosureNote, setDisclosureNote] = useState(affiliateCfg.disclosureNote);
   const [ozonTpl, setOzonTpl] = useState(affiliateCfg.ozonSearchDeeplinkTemplate);
   const [wbTpl, setWbTpl] = useState(affiliateCfg.wbSearchDeeplinkTemplate);
-  const [showAdvancedTpl, setShowAdvancedTpl] = useState(
-    Boolean(
-      affiliateCfg.ozonSearchDeeplinkTemplate ||
-        affiliateCfg.wbSearchDeeplinkTemplate ||
-        !offers.some((o) => o.isActive && o.marketplace === 'wb'),
-    ),
+  const [takprodamAutoSyncEnabled, setTakprodamAutoSyncEnabled] = useState(
+    Boolean(affiliateCfg.takprodamAutoSyncEnabled),
   );
+  const [showAdvancedTpl, setShowAdvancedTpl] = useState(
+    Boolean(affiliateCfg.ozonSearchDeeplinkTemplate || affiliateCfg.wbSearchDeeplinkTemplate),
+  );
+  const [showTakprodam, setShowTakprodam] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
 
+  const addFormRef = useRef<HTMLDivElement | null>(null);
+  const coverageRef = useRef<HTMLDivElement | null>(null);
+
   // Add / edit offer form
-  const [inputMode, setInputMode] = useState<'quick' | 'single' | 'bulk'>('quick');
+  const [inputMode, setInputMode] = useState<'quick' | 'telegram' | 'single' | 'bulk'>('quick');
+  const [tgChannelInput, setTgChannelInput] = useState('');
+  const [tgImportBusy, setTgImportBusy] = useState(false);
+  const [tgImportError, setTgImportError] = useState<string | null>(null);
+  const [tgImportResult, setTgImportResult] = useState<{
+    channel: string;
+    postsScanned: number;
+    importedCount: number;
+    skippedCount: number;
+    errors: string[];
+  } | null>(null);
   const [quickText, setQuickText] = useState('');
   const [quickBusy, setQuickBusy] = useState(false);
   const [quickResult, setQuickResult] = useState<{
@@ -133,7 +148,7 @@ export function AffiliateCatalogView({
   } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
-  const [marketplace, setMarketplace] = useState<MarketplaceType>('ozon');
+  const [marketplace, setMarketplace] = useState<MarketplaceType>('wb');
   const [priceRub, setPriceRub] = useState('900');
   const [rating, setRating] = useState('4.9');
   const [reviewsCount, setReviewsCount] = useState('500');
@@ -142,6 +157,7 @@ export function AffiliateCatalogView({
   const [keywords, setKeywords] = useState('');
   const [allergenTags, setAllergenTags] = useState('');
   const [affiliateUrl, setAffiliateUrl] = useState('');
+  const [imageUrl, setImageUrl] = useState('');
   const [isUniversal, setIsUniversal] = useState(false);
   const [formBusy, setFormBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -172,7 +188,7 @@ export function AffiliateCatalogView({
   // Coverage report
   const [coverage, setCoverage] = useState<CoverageReport | null>(null);
 
-  // Takprodam Publisher API v2 sync state
+  // Takprodam Publisher API v2 sync state (optional / collapsed)
   const [tpSources, setTpSources] = useState<TakprodamSource[]>([]);
   const [tpSourceId, setTpSourceId] = useState<string | null>(null);
   const [tpCommissions, setTpCommissions] = useState<TakprodamCommissionSummary | null>(null);
@@ -250,8 +266,10 @@ export function AffiliateCatalogView({
   }, [loadCoverage, offers.length, participants.length]);
 
   useEffect(() => {
-    void loadTakprodamStatus();
-  }, [loadTakprodamStatus]);
+    if (showTakprodam && takprodamConfigured && tpSources.length === 0) {
+      void loadTakprodamStatus();
+    }
+  }, [showTakprodam, takprodamConfigured, tpSources.length, loadTakprodamStatus]);
 
   const authHeaders = {
     'Content-Type': 'application/json',
@@ -372,7 +390,7 @@ export function AffiliateCatalogView({
   const resetForm = () => {
     setEditingId(null);
     setTitle('');
-    setMarketplace('ozon');
+    setMarketplace('wb');
     setPriceRub('900');
     setRating('4.9');
     setReviewsCount('500');
@@ -381,6 +399,7 @@ export function AffiliateCatalogView({
     setKeywords('');
     setAllergenTags('');
     setAffiliateUrl('');
+    setImageUrl('');
     setIsUniversal(false);
     setFormError(null);
   };
@@ -395,6 +414,7 @@ export function AffiliateCatalogView({
           disclosureNote: disclosureNote.trim() || DEFAULT_AFFILIATE_SETTINGS.disclosureNote,
           ozonSearchDeeplinkTemplate: ozonTpl.trim(),
           wbSearchDeeplinkTemplate: wbTpl.trim(),
+          takprodamAutoSyncEnabled,
         },
       });
       setSettingsSaved(true);
@@ -402,6 +422,20 @@ export function AffiliateCatalogView({
     } finally {
       setSettingsSaving(false);
     }
+  };
+
+  const handleToggleTakprodamAutoSync = async (nextVal: boolean) => {
+    setTakprodamAutoSyncEnabled(nextVal);
+    await onUpdateSettings({
+      affiliate: {
+        ...affiliateCfg,
+        enabled,
+        disclosureNote: disclosureNote.trim() || DEFAULT_AFFILIATE_SETTINGS.disclosureNote,
+        ozonSearchDeeplinkTemplate: ozonTpl.trim(),
+        wbSearchDeeplinkTemplate: wbTpl.trim(),
+        takprodamAutoSyncEnabled: nextVal,
+      },
+    });
   };
 
   const handleSaveOffer = async (e: React.FormEvent) => {
@@ -425,6 +459,7 @@ export function AffiliateCatalogView({
           keywords,
           allergenTags,
           affiliateUrl,
+          imageUrl: imageUrl.trim(),
           isUniversal,
           isActive: true,
         }),
@@ -455,9 +490,10 @@ export function AffiliateCatalogView({
     setKeywords(offer.keywords);
     setAllergenTags(offer.allergenTags);
     setAffiliateUrl(offer.affiliateUrl);
+    setImageUrl(offer.imageUrl || '');
     setIsUniversal(offer.isUniversal);
     setFormError(null);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    addFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const handleToggleActive = async (offer: AffiliateOffer) => {
@@ -553,6 +589,38 @@ export function AffiliateCatalogView({
     }
   };
 
+  const handleTelegramChannelImport = async () => {
+    setTgImportBusy(true);
+    setTgImportError(null);
+    setTgImportResult(null);
+    try {
+      const res = await fetch('/api/admin/offers/import-telegram', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ channel: tgChannelInput }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTgImportError(data.error || 'Не удалось импортировать канал.');
+        return;
+      }
+      setTgImportResult({
+        channel: data.channel,
+        postsScanned: data.postsScanned,
+        importedCount: data.importedCount,
+        skippedCount: data.skippedCount,
+        errors: data.errors || [],
+      });
+      if (data.state) {
+        onStateUpdated(data.state as AdminStateResponse);
+      }
+    } catch {
+      setTgImportError('Ошибка сети при чтении Telegram-канала.');
+    } finally {
+      setTgImportBusy(false);
+    }
+  };
+
   const handleRunPreview = async (overrideParticipantId?: string) => {
     setSimBusy(true);
     try {
@@ -585,6 +653,7 @@ export function AffiliateCatalogView({
   const filteredOffers = offers.filter((o) => mpFilter === 'all' || o.marketplace === mpFilter);
   const ozonOffersCount = offers.filter((o) => o.isActive && o.marketplace === 'ozon').length;
   const wbOffersCount = offers.filter((o) => o.isActive && o.marketplace === 'wb').length;
+  const tpOffersCount = offers.filter((o) => o.sourceProvider === 'takprodam').length;
   const activeCount = offers.filter((o) => o.isActive).length;
   const totalClicks = offers.reduce((acc, o) => acc + (o.clickCount || 0), 0);
   const universalCount = offers.filter((o) => o.isActive && o.isUniversal).length;
@@ -728,7 +797,7 @@ export function AffiliateCatalogView({
                   </div>
                 ) : (
                   <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                    Точных совпадений под этот запрос в каталоге сейчас нет (лишние товары вроде геля или краски больше не подмешиваются). После синхронизации подходящих категорий или добавления WB/Ozon товаров карточки появятся здесь автоматически.
+                    Точных совпадений под этот запрос в каталоге сейчас нет (лишние товары больше не подмешиваются). Добавьте ниже 1–2 реальных товара с WB или Ozon по этой теме — карточки появятся здесь сразу.
                   </div>
                 )}
               </div>
@@ -736,20 +805,20 @@ export function AffiliateCatalogView({
           </div>
         )}
       </div>
-      {/* Explanation & Honest Checklist */}
+
+      {/* Main WB + Ozon Curation Guide & Catalog Stats */}
       <div className="bg-white border border-black/5 rounded-2xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5 max-w-2xl">
             <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#E54B5E]">
               <Sparkles className="w-4 h-4" />
-              Монетизация через реальные партнёрские ссылки (800–1000 ₽)
+              Подборки Wildberries + Ozon из ваших рабочих ссылок (800–1000 ₽)
             </div>
             <h2 className="text-lg font-extrabold text-slate-900">
-              Персональные подборки с Ozon и Wildberries после жеребьёвки
+              Свои проверенные товары в наличии — вместо «товар закончился»
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Сразу после жеребьёвки 11 декабря система подбирает каждому Санте <strong>3 готовых товара</strong> под интересы и пожелания его получателя (с учётом бюджета, сроков доставки по РФ до 27 дек, отзывов и жёстким исключением аллергий вроде «без орехов / без шоколада»). Подборки приходят прямо в{' '}
-              <strong>Telegram, MAX и на Шаг 4 сайта</strong>.
+              После жеребьёвки 11 декабря бот присылает Санте анкету соседа и до <strong>3 карточек товаров</strong> именно под его интересы (с ценой, кнопкой перехода и исключением аллергенов). Когда вы сами подбираете 10–15 живых хитов с <strong>Wildberries и Ozon</strong>, вы точно уверены, что товар в наличии и успеет в Красноярск до 27 декабря.
             </p>
           </div>
 
@@ -778,249 +847,61 @@ export function AffiliateCatalogView({
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1.5 leading-relaxed">
           <div className="font-bold flex items-center gap-1.5">
             <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-            Что нужно сделать до 11 декабря, чтобы маркетплейсы начисляли выплаты:
+            Откуда брать рабочие реф-ссылки на WB и Ozon (займёт ~5–10 минут):
           </div>
           <div>
-            1. Зарегистрируйтесь в официальной партнёрке <strong>Ozon Партнёрка / Тренды Pro</strong> (или <strong>WB Wibes / партнёрском агрегаторе</strong>) — обычно требуется статус самозанятого (оформляется за 5 минут в «Мой налог»).
+            1. <strong>Для Wildberries:</strong> официальная программа — <strong>WB Wibes / WB Инфлюенс</strong> (обычные CPA-сети вроде Admitad/Такпродам WB-каталог почти не отдают). Выбираете товар в наличии за 800–1000 ₽ и берёте вашу ссылку.
           </div>
           <div>
-            2. Возьмите оттуда <strong>реальные партнёрские ссылки с вашим ID / erid</strong> на 10–25 ходовых товаров в бюджете <strong>800–1000 ₽</strong> с рейтингом 4.7+ и доставкой в Красноярск за 2–5 дней (чай, кофе, свечи, плед, кружки, блокноты, авто, для кота и универсальные «сюрприз»-наборы).
+            2. <strong>Для Ozon:</strong> официальный кабинет <strong>Ozon Тренды / Ozon Тренды Pro</strong> (оплата за заказы баллами или рублями на карту самозанятого) — ссылки там живут стабильно и не ведут на распроданный хлам.
           </div>
-          <div>
-            3. Пока каталог пуст — блок подборок на сайте и в ботах скрыт, ничего фейкового участникам не показывается. Как только добавите товары ниже, они сразу заработают!
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <span>
+              3. Не угадывайте наугад: ниже в блоке <strong>«Анализ пожеланий участников»</strong> для каждого соседа есть готовые кнопки <strong>Найти на WB ↗</strong> и <strong>Найти на Ozon ↗</strong>.
+            </span>
+            <button
+              type="button"
+              onClick={() => coverageRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+              className="px-2.5 py-1 text-[11px] font-bold bg-amber-900 text-white rounded-lg hover:bg-amber-800 shrink-0"
+            >
+              К пожеланиям участников ↓
+            </button>
           </div>
         </div>
-      </div>
 
-      {/* Takprodam v2 Publisher API Auto-Sync */}
-      <div className="bg-white border border-black/5 rounded-2xl p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
-              <RefreshCw className="w-3.5 h-3.5" />
-              Интеграция Такпродам API v2 (автозагрузка товаров, реф-ссылок и ERID)
+        {tpOffersCount > 0 && (
+          <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-950 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5 max-w-2xl">
+              <div className="font-bold">
+                В каталоге осталось {tpOffersCount} товаров из Такпродам (без WB и часто «товар закончился»)
+              </div>
+              <div className="text-[11px] text-red-900/80">
+                Автосинхронизация Такпродам отключена — удалите их одной кнопкой, чтобы не засоряли подборки участникам.
+              </div>
             </div>
-            <h3 className="text-sm font-extrabold text-slate-900">
-              Автоматическая синхронизация каталога Ozon и Wildberries
-            </h3>
+            <button
+              type="button"
+              disabled={tpCleanBusy}
+              onClick={() => void handleCleanupTakprodam('all')}
+              className="px-3.5 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-xl shrink-0 transition-colors"
+            >
+              {tpCleanBusy ? 'Удаляем...' : `Удалить весь Такпродам (${tpOffersCount})`}
+            </button>
           </div>
+        )}
 
-          <span
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
-              takprodamConfigured
-                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                : 'bg-amber-50 text-amber-800 border border-amber-200'
-            }`}
-          >
-            {takprodamConfigured ? 'API токен подключён на сервере' : 'Токен не задан в .env'}
-          </span>
-        </div>
-
-        {!takprodamConfigured ? (
-          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1.5 leading-relaxed">
-            <p>
-              Чтобы товары, ваши реферальные ссылки (<code className="px-1 bg-white rounded">tracking_link</code>) и маркировка рекламы (<code className="px-1 bg-white rounded">ERID</code>) загружались автоматически:
-            </p>
-            <div>
-              1. В кабинете <strong>takprodam.ru</strong> завершите подтверждение площадки <code className="px-1 bg-white rounded">santa.cuddle.su</code> (мета-тег уже добавлен на сайт) и сгенерируйте API-токен в <em>Профиль → Общие настройки профиля</em>.
-            </div>
-            <div>
-              2. Добавьте токен в <code className="px-1 bg-white rounded">.env</code> на сервере (строка <code className="px-1 bg-white rounded">TAKPRODAM_API_TOKEN="..."</code>) и перезапустите сервер — токен хранится только на сервере и в браузер не передаётся.
-            </div>
-            <div>
-              3. После перезапуска здесь появится кнопка разовой синхронизации + включится автообновление каждые 6 часов.
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {tpSources.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-slate-500 font-medium">Площадки в Такпродам:</span>
-                {tpSources.map((src) => {
-                  const isApproved = src.status.toLowerCase() === 'approved';
-                  const isSelected = tpSourceId === src.id;
-                  return (
-                    <span
-                      key={src.id}
-                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
-                        isApproved
-                          ? isSelected
-                            ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                            : 'bg-emerald-50/60 border-emerald-200 text-emerald-800'
-                          : 'bg-amber-50 border-amber-200 text-amber-800'
-                      }`}
-                    >
-                      {src.title} (#{src.id}) · {src.status}
-                    </span>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Цена от, ₽
-                </label>
-                <input
-                  type="number"
-                  min={100}
-                  max={10000}
-                  value={tpMinPrice}
-                  onChange={(e) => setTpMinPrice(e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-xl"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Цена до, ₽
-                </label>
-                <input
-                  type="number"
-                  min={200}
-                  max={20000}
-                  value={tpMaxPrice}
-                  onChange={(e) => setTpMaxPrice(e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-xl"
-                />
-              </div>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pb-1.5">
-                <input
-                  type="checkbox"
-                  checked={tpIncludePromos}
-                  onChange={(e) => setTpIncludePromos(e.target.checked)}
-                  className="rounded border-slate-300 text-[#E54B5E] focus:ring-[#E54B5E]"
-                />
-                <span>Плюс товары по акциям</span>
-              </label>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pb-1.5">
-                <input
-                  type="checkbox"
-                  checked={tpFavoritesOnly}
-                  onChange={(e) => setTpFavoritesOnly(e.target.checked)}
-                  className="rounded border-slate-300 text-[#E54B5E] focus:ring-[#E54B5E]"
-                />
-                <span>Только «Избранное»</span>
-              </label>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={tpStatusBusy}
-                  onClick={() => void loadTakprodamStatus()}
-                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-xl transition-colors"
-                >
-                  {tpStatusBusy ? 'Проверяем...' : 'Обновить статус и комиссии'}
-                </button>
-                <button
-                  type="button"
-                  disabled={tpCleanBusy}
-                  onClick={() => void handleCleanupTakprodam('junk')}
-                  className="px-3 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 disabled:opacity-50 rounded-xl transition-colors"
-                >
-                  {tpCleanBusy ? 'Чистим...' : 'Убрать краски / БАДы'}
-                </button>
-                <button
-                  type="button"
-                  disabled={tpCleanBusy}
-                  onClick={() => void handleCleanupTakprodam('all')}
-                  className="px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 rounded-xl transition-colors"
-                >
-                  Очистить весь Такпродам
-                </button>
-              </div>
-
-              <button
-                type="button"
-                disabled={tpSyncBusy}
-                onClick={() => void handleSyncTakprodam()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-xl transition-colors"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${tpSyncBusy ? 'animate-spin' : ''}`} />
-                {tpSyncBusy ? 'Загружаем товары...' : 'Синхронизировать товары и ссылки'}
-              </button>
-            </div>
-
-            {wbOffersCount === 0 && (
-              <div className="p-3 rounded-xl bg-[#8B219B]/5 border border-[#8B219B]/20 text-xs text-slate-800 space-y-1 leading-relaxed">
-                <div className="font-bold text-[#8B219B]">
-                  Важно про Wildberries (WB): в Такпродам сейчас 0 товаров WB (только Ozon)
-                </div>
-                <div>
-                  Чтобы у Сант в уведомлениях 11 декабря были ваши реферальные ссылки и на <strong>WB</strong> (основной способ заказа), вставьте популярные товары WB списком ниже (из WB Wibes / вашей партнёрки) или задайте{' '}
-                  <strong>Deeplink-шаблон Wildberries</strong> в блоке настроек внизу — тогда WB-ссылка подставится автоматически под любой запрос (кофе, щётка для авто, сюрприз).
-                </div>
-              </div>
-            )}
-
-            {tpCleanMsg && (
-              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900">
-                {tpCleanMsg}
-              </div>
-            )}
-
-            {tpStatusError && (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                {tpStatusError}
-              </div>
-            )}
-
-            {tpSyncResult && (
-              <div
-                className={`p-3 rounded-xl border text-xs space-y-1 ${
-                  tpSyncResult.ok
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                    : 'bg-amber-50 border-amber-200 text-amber-950'
-                }`}
-              >
-                {tpSyncResult.ok ? (
-                  <>
-                    <div className="font-bold">
-                      Загружено в каталог: {tpSyncResult.importedCount} товаров (Ozon:{' '}
-                      {tpSyncResult.ozonCount ?? tpSyncResult.importedCount}, WB:{' '}
-                      {tpSyncResult.wbCount ?? 0} · из API: {tpSyncResult.fetchedCount})
-                    </div>
-                    <div className="text-[11px] opacity-85">
-                      Отфильтровано по цене: {tpSyncResult.skippedByPriceCount} · Отсеяно не-подарков/без ссылки:{' '}
-                      {tpSyncResult.skippedInvalidCount}
-                      {tpSyncResult.cleanedJunkCount
-                        ? ` · Удалено старого мусора: ${tpSyncResult.cleanedJunkCount}`
-                        : ''}
-                    </div>
-                  </>
-                ) : (
-                  <div>{tpSyncResult.error || 'Синхронизация не выполнена.'}</div>
-                )}
-              </div>
-            )}
-
-            {tpCommissions && tpCommissions.totalCount > 0 && (
-              <div className="p-3 rounded-xl bg-[#F8F6F1] border border-stone-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-bold text-slate-900">
-                  Статистика начислений Такпродам (последние {tpCommissions.totalCount}):
-                </span>
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="text-amber-800 font-semibold">
-                    В ожидании: {tpCommissions.pendingCount} ({tpCommissions.pendingRub} ₽)
-                  </span>
-                  <span className="text-emerald-700 font-bold">
-                    Подтверждено: {tpCommissions.approvedCount} ({tpCommissions.approvedRub} ₽)
-                  </span>
-                  <span className="text-slate-500">Отклонено: {tpCommissions.declinedCount}</span>
-                </div>
-              </div>
-            )}
+        {tpCleanMsg && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900">
+            {tpCleanMsg}
           </div>
         )}
       </div>
 
       {/* Add Offer / Bulk Import */}
-      <div className="bg-white border border-black/5 rounded-2xl p-5 sm:p-6 space-y-4">
+      <div ref={addFormRef} className="bg-white border border-black/5 rounded-2xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-sm font-extrabold text-slate-900">
-            {editingId ? 'Редактирование товара' : 'Добавить товары с вашей реф-ссылкой'}
+            {editingId ? 'Редактирование товара' : 'Добавить товары WB и Ozon с вашей реф-ссылкой'}
           </h3>
           <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1 text-xs">
             <button
@@ -1032,6 +913,16 @@ export function AffiliateCatalogView({
             >
               <Sparkles className="w-3.5 h-3.5 text-[#E54B5E]" />
               Вставить списком (авто)
+            </button>
+            <button
+              type="button"
+              onClick={() => setInputMode('telegram')}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg font-semibold transition-colors ${
+                inputMode === 'telegram' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              <Send className="w-3.5 h-3.5 text-sky-600" />
+              Из Telegram-канала
             </button>
             <button
               type="button"
@@ -1055,20 +946,62 @@ export function AffiliateCatalogView({
           </div>
         </div>
 
-        {inputMode === 'quick' ? (
+        {inputMode === 'telegram' ? (
           <div className="space-y-3">
             <p className="text-xs text-slate-600 leading-relaxed">
-              Не нужно заполнять десятки полей! Просто вставьте скопированные строки из Ozon / WB / партнёрки (в любом виде: название + цена + ссылка). Сайт{' '}
-              <strong>сам распознает площадку, цену, теги интересов, «сюрприз» и аллергены</strong>:
+              Если вы уже выложили товары в открытый Telegram-канал — просто вставьте адрес канала (например, <code className="px-1 bg-slate-100 rounded">@my_gifts</code> или <code className="px-1 bg-slate-100 rounded">https://t.me/my_gifts</code>). Сервер сам прочитает все посты, заберёт названия, цены, ссылки, фото и <code className="px-1 bg-slate-100 rounded">erid</code> и разложит теги по интересам участников:
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={tgChannelInput}
+                onChange={(e) => setTgChannelInput(e.target.value)}
+                placeholder="@channel_name или https://t.me/channel_name"
+                className="flex-1 px-3.5 py-2.5 text-xs border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-400"
+              />
+              <button
+                type="button"
+                disabled={tgImportBusy || !tgChannelInput.trim()}
+                onClick={() => void handleTelegramChannelImport()}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 rounded-xl transition-colors shrink-0"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {tgImportBusy ? 'Читаем посты канала...' : 'Загрузить все товары из канала'}
+              </button>
+            </div>
+            {tgImportError && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950">
+                {tgImportError}
+              </div>
+            )}
+            {tgImportResult && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 space-y-1">
+                <div className="font-bold">
+                  Канал @{tgImportResult.channel}: просмотрено постов {tgImportResult.postsScanned} · загружено товаров: {tgImportResult.importedCount}
+                  {tgImportResult.skippedCount > 0 ? ` · без названия/пропущено: ${tgImportResult.skippedCount}` : ''}
+                </div>
+                {tgImportResult.errors.map((err, i) => (
+                  <div key={i} className="text-amber-800">
+                    • {err}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : inputMode === 'quick' ? (
+          <div className="space-y-3">
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Не нужно заполнять десятки полей! Вставьте по одной позиции на строку из <strong>WB Wibes / Ozon Тренды</strong> (название + цена + ссылка). Сайт{' '}
+              <strong>сам распознает WB или Ozon, цену, теги, «сюрприз», аллергены и попробует подтянуть фото карточки</strong>:
             </p>
             <textarea
               rows={6}
               value={quickText}
               onChange={(e) => setQuickText(e.target.value)}
               placeholder={
-                'Набор травяного чая «Зимний лес» 890 ₽ https://ozon.ru/t/...\n' +
-                'Флисовый тёплый плед 940 руб https://wildberries.ru/...\n' +
-                'Шоколад с орехами подарочный 850 ₽ https://ozon.ru/t/...'
+                'Кофе в зёрнах Tasty Coffee 1 кг 920 ₽ https://www.wildberries.ru/catalog/...\n' +
+                'Щётка-сметка для автомобиля телескопическая 850 руб https://www.wildberries.ru/catalog/...\n' +
+                'Набор травяного чая «Зимний лес» 890 ₽ https://ozon.ru/t/...'
               }
               className="w-full p-3 text-xs border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-400"
             />
@@ -1086,7 +1019,7 @@ export function AffiliateCatalogView({
             )}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-slate-500">
-                По умолчанию выставляется быстрая доставка по РФ (2–4 дн.) и рейтинг 4.8 — при желании потом можно поправить карандашом ✎.
+                По умолчанию выставляется быстрая доставка по РФ (2–4 дн.) и рейтинг 4.8 — фото и поля можно подправить карандашом ✎.
               </span>
               <button
                 type="button"
@@ -1095,7 +1028,7 @@ export function AffiliateCatalogView({
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#E54B5E] hover:bg-[#D43B4E] disabled:opacity-50 rounded-xl transition-colors"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                {quickBusy ? 'Распознаём...' : 'Распознать и добавить всё'}
+                {quickBusy ? 'Распознаём и загружаем фото...' : 'Распознать и добавить всё'}
               </button>
             </div>
           </div>
@@ -1264,18 +1197,33 @@ export function AffiliateCatalogView({
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Ваша партнёрская ссылка (с параметром/erid из партнёрского кабинета) *
-              </label>
-              <input
-                type="url"
-                required
-                value={affiliateUrl}
-                onChange={(e) => setAffiliateUrl(e.target.value)}
-                placeholder="https://ozon.ru/t/... или https://..."
-                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-400"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Ваша партнёрская ссылка (WB Wibes / Ozon Тренды / erid) *
+                </label>
+                <input
+                  type="url"
+                  required
+                  value={affiliateUrl}
+                  onChange={(e) => setAffiliateUrl(e.target.value)}
+                  placeholder="https://www.wildberries.ru/... или https://ozon.ru/t/..."
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-400"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Ссылка на фото товара (для красивой карточки в Telegram)
+                </label>
+                <input
+                  type="url"
+                  value={imageUrl}
+                  onChange={(e) => setImageUrl(e.target.value)}
+                  placeholder="Необязательно — если пусто, попробуем взять со страницы"
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-400"
+                />
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -1373,25 +1321,37 @@ export function AffiliateCatalogView({
             </h3>
           </div>
 
-          <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs">
-            {(
-              [
-                ['all', 'Все'],
-                ['ozon', 'Ozon'],
-                ['wb', 'WB'],
-              ] as const
-            ).map(([val, label]) => (
+          <div className="flex flex-wrap items-center gap-2">
+            {tpOffersCount > 0 && (
               <button
-                key={val}
                 type="button"
-                onClick={() => setMpFilter(val)}
-                className={`px-3 py-1 rounded-lg font-semibold transition-colors ${
-                  mpFilter === val ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                }`}
+                disabled={tpCleanBusy}
+                onClick={() => void handleCleanupTakprodam('all')}
+                className="px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 rounded-xl transition-colors"
               >
-                {label}
+                Удалить Такпродам ({tpOffersCount})
               </button>
-            ))}
+            )}
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs">
+              {(
+                [
+                  ['all', `Все (${offers.length})`],
+                  ['wb', `WB (${wbOffersCount})`],
+                  ['ozon', `Ozon (${ozonOffersCount})`],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setMpFilter(val)}
+                  className={`px-3 py-1 rounded-lg font-semibold transition-colors ${
+                    mpFilter === val ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -1399,7 +1359,7 @@ export function AffiliateCatalogView({
           <div className="p-6 rounded-xl bg-[#F8F6F1] border border-dashed border-stone-300 text-center space-y-1.5">
             <div className="text-sm font-bold text-slate-800">Пока ни одного товара не добавлено</div>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Добавьте хотя бы 5–10 товаров выше (чаи, кофе, свечи, уютные мелочи, универсальные наборы) с вашими реальными партнёрскими ссылками — и бот с сайтом сразу начнут рекомендовать их участникам.
+              Добавьте 10–15 товаров WB и Ozon выше (кофе, чай, свечи, щётка для авто, плед, кружка, сюрпризы) с вашими ссылками — и бот с сайтом сразу начнут отправлять аккуратные карточки участникам.
             </p>
           </div>
         ) : (
@@ -1413,62 +1373,79 @@ export function AffiliateCatalogView({
                     : 'bg-slate-50 border-slate-200/70 opacity-65'
                 }`}
               >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className={`px-2 py-0.5 text-[11px] font-bold rounded-md ${
-                        offer.marketplace === 'ozon'
-                          ? 'bg-[#005BFF]/10 text-[#005BFF]'
-                          : 'bg-[#8B219B]/10 text-[#8B219B]'
-                      }`}
+                <div className="min-w-0 flex items-start gap-3">
+                  {offer.imageUrl && /^https?:\/\//i.test(offer.imageUrl) ? (
+                    <img
+                      src={offer.imageUrl}
+                      alt={offer.title}
+                      className="w-12 h-12 rounded-lg object-cover bg-slate-100 border border-slate-200 shrink-0"
+                    />
+                  ) : (
+                    <div
+                      title="Фото не задано — при отправке в Telegram подставится превью ссылки или текст"
+                      className="w-12 h-12 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0"
                     >
-                      {offer.marketplace === 'ozon' ? 'Ozon' : 'WB'}
-                    </span>
-                    <span className="text-xs font-extrabold text-slate-900 truncate">
-                      {offer.title}
-                    </span>
-                    {offer.sourceProvider === 'takprodam' && (
-                      <span className="px-2 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-800 rounded-md">
-                        Такпродам API
-                      </span>
-                    )}
-                    {offer.isUniversal && (
-                      <span className="px-2 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 rounded-md">
-                        Сюрприз
-                      </span>
-                    )}
-                    {!offer.isActive && (
-                      <span className="px-2 py-0.5 text-[10px] font-semibold bg-slate-200 text-slate-600 rounded-md">
-                        Скрыт
-                      </span>
-                    )}
-                  </div>
+                      <ImageIcon className="w-4 h-4" />
+                    </div>
+                  )}
 
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
-                    <span className="font-bold text-slate-900">{offer.priceRub} ₽</span>
-                    <span className="inline-flex items-center gap-0.5 text-amber-700 font-semibold">
-                      <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
-                      {offer.rating.toFixed(1)} ({offer.reviewsCount.toLocaleString('ru-RU')})
-                    </span>
-                    <span>Доставка: {offer.deliveryLabel}</span>
-                    {offer.commissionLabel && (
-                      <span className="text-emerald-700 font-semibold">
-                        Комиссия: {offer.commissionLabel}
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`px-2 py-0.5 text-[11px] font-bold rounded-md ${
+                          offer.marketplace === 'ozon'
+                            ? 'bg-[#005BFF]/10 text-[#005BFF]'
+                            : 'bg-[#8B219B]/10 text-[#8B219B]'
+                        }`}
+                      >
+                        {offer.marketplace === 'ozon' ? 'Ozon' : 'WB'}
                       </span>
-                    )}
-                    <span className="text-[#E54B5E] font-semibold">
-                      Переходов: {offer.clickCount}
-                    </span>
-                  </div>
+                      <span className="text-xs font-extrabold text-slate-900 truncate">
+                        {offer.title}
+                      </span>
+                      {offer.sourceProvider === 'takprodam' && (
+                        <span className="px-2 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-800 rounded-md">
+                          Такпродам
+                        </span>
+                      )}
+                      {offer.isUniversal && (
+                        <span className="px-2 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 rounded-md">
+                          Сюрприз
+                        </span>
+                      )}
+                      {!offer.isActive && (
+                        <span className="px-2 py-0.5 text-[10px] font-semibold bg-slate-200 text-slate-600 rounded-md">
+                          Скрыт
+                        </span>
+                      )}
+                    </div>
 
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
-                    {offer.keywords && <span>Теги: {offer.keywords}</span>}
-                    {offer.allergenTags && (
-                      <span className="text-amber-700">Стоп-слова: {offer.allergenTags}</span>
-                    )}
-                    {offer.legalText && (
-                      <span className="text-slate-400 truncate max-w-md">{offer.legalText}</span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                      <span className="font-bold text-slate-900">{offer.priceRub} ₽</span>
+                      <span className="inline-flex items-center gap-0.5 text-amber-700 font-semibold">
+                        <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                        {offer.rating.toFixed(1)} ({offer.reviewsCount.toLocaleString('ru-RU')})
+                      </span>
+                      <span>Доставка: {offer.deliveryLabel}</span>
+                      {offer.commissionLabel && (
+                        <span className="text-emerald-700 font-semibold">
+                          Комиссия: {offer.commissionLabel}
+                        </span>
+                      )}
+                      <span className="text-[#E54B5E] font-semibold">
+                        Переходов: {offer.clickCount}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                      {offer.keywords && <span>Теги: {offer.keywords}</span>}
+                      {offer.allergenTags && (
+                        <span className="text-amber-700">Стоп-слова: {offer.allergenTags}</span>
+                      )}
+                      {offer.legalText && (
+                        <span className="text-slate-400 truncate max-w-md">{offer.legalText}</span>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -1515,7 +1492,7 @@ export function AffiliateCatalogView({
 
       {/* Demand / Participant Wishes Coverage Audit */}
       {coverage && coverage.totalActiveMain > 0 && (
-        <div className="bg-white border border-black/5 rounded-2xl p-5 sm:p-6 space-y-4">
+        <div ref={coverageRef} className="bg-white border border-black/5 rounded-2xl p-5 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
               <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#E54B5E]">
@@ -1604,8 +1581,9 @@ export function AffiliateCatalogView({
                         setKeywords(item.suggestedTags.join(', '));
                         setTitle('');
                         setAffiliateUrl('');
+                        setImageUrl('');
                         setIsUniversal(false);
-                        window.scrollTo({ top: 180, behavior: 'smooth' });
+                        addFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                       }}
                       className="px-2.5 py-1.5 text-[11px] font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap"
                     >
@@ -1793,13 +1771,13 @@ export function AffiliateCatalogView({
           {showAdvancedTpl && (
             <div className="mt-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
               <p className="text-[11px] text-slate-600 leading-relaxed">
-                Если в каталоге нет точного товара (например, щётка для авто или товаров WB из Такпродам пока 0), сюда можно вставить шаблон ссылки из вашей CPA-партнёрки с{' '}
+                Используйте эти поля только если у вашей CPA-партнёрки есть генератор поисковых диплинков с{' '}
                 <code className="px-1 bg-white rounded">{'{encodedUrl}'}</code> или{' '}
-                <code className="px-1 bg-white rounded">{'{query}'}</code> — тогда под каждый запрос соседа автоматически сформируется готовая реф-ссылка. Если используете только штучные карточки товаров — оставьте поля пустыми.
+                <code className="px-1 bg-white rounded">{'{query}'}</code>. Для <strong>WB Wibes и Ozon Тренды</strong> (где ссылки берутся на конкретные товары) — оставьте поля пустыми и добавляйте товары выше.
               </p>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Deeplink-шаблон Wildberries (основной способ заказа)
+                  Deeplink-шаблон Wildberries
                 </label>
                 <input
                   type="url"
@@ -1817,7 +1795,7 @@ export function AffiliateCatalogView({
                   type="url"
                   value={ozonTpl}
                   onChange={(e) => setOzonTpl(e.target.value)}
-                  placeholder="Оставьте пустым, если хватает товаров Ozon из Такпродам"
+                  placeholder="Оставьте пустым, если используете штучные ссылки на товары"
                   className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-xl bg-white"
                 />
               </div>
@@ -1844,6 +1822,233 @@ export function AffiliateCatalogView({
             )}
           </button>
         </div>
+      </div>
+
+      {/* Collapsed Optional Takprodam API v2 Section */}
+      <div className="bg-white border border-black/5 rounded-2xl p-5 sm:p-6 space-y-4">
+        <button
+          type="button"
+          onClick={() => setShowTakprodam((v) => !v)}
+          className="w-full flex flex-wrap items-center justify-between gap-3 text-left"
+        >
+          <div className="space-y-0.5">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600">
+              <RefreshCw className="w-3.5 h-3.5" />
+              Такпродам API v2 (опционально / архив — без WB, товары часто не в наличии)
+            </div>
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Управление автозагрузкой Такпродам ({tpOffersCount} в каталоге)
+            </h3>
+          </div>
+          <div className="flex items-center gap-2">
+            <span
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                takprodamAutoSyncEnabled
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                  : 'bg-slate-100 text-slate-600 border border-slate-200'
+              }`}
+            >
+              {takprodamAutoSyncEnabled ? 'Автосинк: ВКЛ' : 'Автосинк: ВЫКЛ'}
+            </span>
+            {showTakprodam ? (
+              <ChevronUp className="w-4 h-4 text-slate-500" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-500" />
+            )}
+          </div>
+        </button>
+
+        {showTakprodam && (
+          <div className="pt-2 border-t border-slate-100 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={takprodamAutoSyncEnabled}
+                  onChange={(e) => void handleToggleTakprodamAutoSync(e.target.checked)}
+                  className="rounded border-slate-300 text-[#E54B5E] focus:ring-[#E54B5E]"
+                />
+                <span>Автосинхронизация Такпродам каждые 6 часов (по умолчанию выключена)</span>
+              </label>
+              <span
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                  takprodamConfigured
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                }`}
+              >
+                {takprodamConfigured ? 'API токен подключён в .env' : 'Токен не задан'}
+              </span>
+            </div>
+
+            {!takprodamConfigured ? (
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed">
+                Если в будущем захотите подключить Такпродам, добавьте <code className="px-1 bg-white rounded">TAKPRODAM_API_TOKEN</code> в <code className="px-1 bg-white rounded">.env</code> на сервере. Для WB и живого каталога он не нужен.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {tpSources.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-slate-500 font-medium">Площадки в Такпродам:</span>
+                    {tpSources.map((src) => {
+                      const isApproved = src.status.toLowerCase() === 'approved';
+                      const isSelected = tpSourceId === src.id;
+                      return (
+                        <span
+                          key={src.id}
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
+                            isApproved
+                              ? isSelected
+                                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                                : 'bg-emerald-50/60 border-emerald-200 text-emerald-800'
+                              : 'bg-amber-50 border-amber-200 text-amber-800'
+                          }`}
+                        >
+                          {src.title} (#{src.id}) · {src.status}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Цена от, ₽
+                    </label>
+                    <input
+                      type="number"
+                      min={100}
+                      max={10000}
+                      value={tpMinPrice}
+                      onChange={(e) => setTpMinPrice(e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Цена до, ₽
+                    </label>
+                    <input
+                      type="number"
+                      min={200}
+                      max={20000}
+                      value={tpMaxPrice}
+                      onChange={(e) => setTpMaxPrice(e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pb-1.5">
+                    <input
+                      type="checkbox"
+                      checked={tpIncludePromos}
+                      onChange={(e) => setTpIncludePromos(e.target.checked)}
+                      className="rounded border-slate-300 text-[#E54B5E] focus:ring-[#E54B5E]"
+                    />
+                    <span>Плюс акции</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pb-1.5">
+                    <input
+                      type="checkbox"
+                      checked={tpFavoritesOnly}
+                      onChange={(e) => setTpFavoritesOnly(e.target.checked)}
+                      className="rounded border-slate-300 text-[#E54B5E] focus:ring-[#E54B5E]"
+                    />
+                    <span>Только «Избранное»</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={tpStatusBusy}
+                      onClick={() => void loadTakprodamStatus()}
+                      className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-xl transition-colors"
+                    >
+                      {tpStatusBusy ? 'Проверяем...' : 'Статус и комиссии'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={tpCleanBusy}
+                      onClick={() => void handleCleanupTakprodam('junk')}
+                      className="px-3 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 disabled:opacity-50 rounded-xl transition-colors"
+                    >
+                      Убрать краски / БАДы
+                    </button>
+                    <button
+                      type="button"
+                      disabled={tpCleanBusy}
+                      onClick={() => void handleCleanupTakprodam('all')}
+                      className="px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 rounded-xl transition-colors"
+                    >
+                      Очистить весь Такпродам
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={tpSyncBusy}
+                    onClick={() => void handleSyncTakprodam()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-slate-800 hover:bg-slate-900 disabled:opacity-50 rounded-xl transition-colors"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${tpSyncBusy ? 'animate-spin' : ''}`} />
+                    {tpSyncBusy ? 'Загружаем...' : 'Разово подтянуть из Такпродам'}
+                  </button>
+                </div>
+
+                {tpStatusError && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                    {tpStatusError}
+                  </div>
+                )}
+
+                {tpSyncResult && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs space-y-1 ${
+                      tpSyncResult.ok
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                        : 'bg-amber-50 border-amber-200 text-amber-950'
+                    }`}
+                  >
+                    {tpSyncResult.ok ? (
+                      <>
+                        <div className="font-bold">
+                          Загружено: {tpSyncResult.importedCount} (Ozon:{' '}
+                          {tpSyncResult.ozonCount ?? tpSyncResult.importedCount}, WB:{' '}
+                          {tpSyncResult.wbCount ?? 0} · из API: {tpSyncResult.fetchedCount})
+                        </div>
+                        <div className="text-[11px] opacity-85">
+                          Отфильтровано по цене: {tpSyncResult.skippedByPriceCount} · Отсеяно не-подарков/без ссылки:{' '}
+                          {tpSyncResult.skippedInvalidCount}
+                        </div>
+                      </>
+                    ) : (
+                      <div>{tpSyncResult.error || 'Синхронизация не выполнена.'}</div>
+                    )}
+                  </div>
+                )}
+
+                {tpCommissions && tpCommissions.totalCount > 0 && (
+                  <div className="p-3 rounded-xl bg-[#F8F6F1] border border-stone-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-slate-900">
+                      Начисления Такпродам (последние {tpCommissions.totalCount}):
+                    </span>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="text-amber-800 font-semibold">
+                        В ожидании: {tpCommissions.pendingCount} ({tpCommissions.pendingRub} ₽)
+                      </span>
+                      <span className="text-emerald-700 font-bold">
+                        Подтверждено: {tpCommissions.approvedCount} ({tpCommissions.approvedRub} ₽)
+                      </span>
+                      <span className="text-slate-500">Отклонено: {tpCommissions.declinedCount}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

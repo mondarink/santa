@@ -1,8 +1,10 @@
 import 'dotenv/config';
 import crypto from 'crypto';
+import dns from 'dns';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
+import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type {
@@ -130,6 +132,7 @@ import {
   startTakprodamAutoSyncLoop,
   syncTakprodamCatalog,
 } from './server/takprodam.ts';
+import { importOffersFromTelegramChannel } from './server/telegramImport.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -211,6 +214,128 @@ async function runInBatches<T, R>(
     results.push(...chunkResults);
   }
   return results;
+}
+
+function isRestrictedIpAddress(ip: string): boolean {
+  if (!ip) return true;
+  const normalized = ip.toLowerCase();
+  if (normalized.startsWith('::ffff:')) {
+    return isRestrictedIpAddress(normalized.slice(7));
+  }
+  if (net.isIPv4(normalized)) {
+    const parts = normalized.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(normalized)) {
+    if (normalized === '::' || normalized === '::1') return true;
+    if (normalized.startsWith('fe80:') || normalized.startsWith('fc') || normalized.startsWith('fd')) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+async function isPublicHttpUrlSafe(rawUrl: string): Promise<URL | null> {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+      return null;
+    }
+    if (net.isIP(host)) {
+      return isRestrictedIpAddress(host) ? null : parsed;
+    }
+    const records = await dns.promises.lookup(host, { all: true });
+    if (!records || records.length === 0) return null;
+    if (records.some((r) => isRestrictedIpAddress(r.address))) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeImageUrlInput(rawUrl: unknown): string {
+  const s = typeof rawUrl === 'string' ? rawUrl.trim().slice(0, 1000) : '';
+  if (!s || !/^https?:\/\/\S+$/i.test(s)) return '';
+  try {
+    const parsed = new URL(s);
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || isRestrictedIpAddress(host) && net.isIP(host) !== 0) {
+      return '';
+    }
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
+function extractMetaImageFromHtml(html: string, baseUrl: string): string {
+  const metaMatches = html.match(/<meta\s+[^>]*>/gi) ?? [];
+  for (const tag of metaMatches) {
+    const isOgOrTwitter =
+      /(?:property|name)\s*=\s*["'](?:og:image|og:image:secure_url|twitter:image|twitter:image:src)["']/i.test(
+        tag,
+      );
+    if (!isOgOrTwitter) continue;
+    const contentMatch = tag.match(/content\s*=\s*["']([^"']+)["']/i);
+    if (!contentMatch?.[1]) continue;
+    const rawCandidate = contentMatch[1].trim().replace(/&amp;/g, '&');
+    if (!rawCandidate) continue;
+    try {
+      const resolved = new URL(rawCandidate, baseUrl).href;
+      if (!/^https?:\/\//i.test(resolved)) continue;
+      if (/captcha|favicon|logo|placeholder|badge|apple-touch-icon/i.test(resolved)) continue;
+      return resolved.slice(0, 1000);
+    } catch {
+      continue;
+    }
+  }
+  return '';
+}
+
+async function resolveOgImageForUrl(targetUrl: string): Promise<string> {
+  try {
+    let currentUrl = targetUrl.trim();
+    for (let hop = 0; hop < 3; hop += 1) {
+      const safeUrl = await isPublicHttpUrlSafe(currentUrl);
+      if (!safeUrl) return '';
+      const res = await fetch(safeUrl.href, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+          'Accept-Language': 'ru-RU,ru;q=0.9',
+        },
+        signal: AbortSignal.timeout(3000),
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc) return '';
+        currentUrl = new URL(loc, safeUrl.href).href;
+        continue;
+      }
+      if (!res.ok) return '';
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('text/html') && !ct.includes('application/xhtml')) return '';
+      const html = (await res.text()).slice(0, 260_000);
+      return extractMetaImageFromHtml(html, safeUrl.href);
+    }
+    return '';
+  } catch {
+    return '';
+  }
 }
 
 function shuffle<T>(arr: T[]): T[] {
@@ -1912,6 +2037,7 @@ async function startServer() {
       disclosureNote: 'Реклама · Партнёрская подборка организатора',
       ozonSearchDeeplinkTemplate: '',
       wbSearchDeeplinkTemplate: '',
+      takprodamAutoSyncEnabled: false,
     };
     if (patch.affiliate && typeof patch.affiliate === 'object') {
       const ap = patch.affiliate as Record<string, unknown>;
@@ -1934,6 +2060,10 @@ async function startServer() {
           ap.wbSearchDeeplinkTemplate !== undefined
             ? sanitizeTpl(ap.wbSearchDeeplinkTemplate)
             : nextAffiliate.wbSearchDeeplinkTemplate,
+        takprodamAutoSyncEnabled:
+          typeof ap.takprodamAutoSyncEnabled === 'boolean'
+            ? ap.takprodamAutoSyncEnabled
+            : Boolean(nextAffiliate.takprodamAutoSyncEnabled),
       };
     }
 
@@ -2089,6 +2219,8 @@ async function startServer() {
       return;
     }
     const marketplace: MarketplaceType = body.marketplace === 'wb' ? 'wb' : 'ozon';
+    const explicitImageUrl = sanitizeImageUrlInput(body.imageUrl);
+    const resolvedImageUrl = explicitImageUrl || (await resolveOgImageForUrl(affiliateUrl));
     await upsertAffiliateOffer({
       id: typeof body.id === 'string' ? body.id : undefined,
       title,
@@ -2101,6 +2233,8 @@ async function startServer() {
       keywords: String(body.keywords ?? ''),
       allergenTags: String(body.allergenTags ?? ''),
       affiliateUrl,
+      imageUrl: resolvedImageUrl,
+      sourceProvider: 'manual',
       isUniversal: Boolean(body.isUniversal),
       isActive: body.isActive !== false,
     });
@@ -2120,6 +2254,7 @@ async function startServer() {
       return;
     }
     const marketplace: MarketplaceType = body.marketplace === 'wb' ? 'wb' : 'ozon';
+    const explicitImageUrl = sanitizeImageUrlInput(body.imageUrl);
     await upsertAffiliateOffer({
       id: req.params.id,
       title,
@@ -2132,6 +2267,10 @@ async function startServer() {
       keywords: String(body.keywords ?? ''),
       allergenTags: String(body.allergenTags ?? ''),
       affiliateUrl,
+      imageUrl: explicitImageUrl,
+      legalText: typeof body.legalText === 'string' ? body.legalText : undefined,
+      sourceProvider: body.sourceProvider === 'takprodam' ? 'takprodam' : 'manual',
+      commissionLabel: typeof body.commissionLabel === 'string' ? body.commissionLabel : undefined,
       isUniversal: Boolean(body.isUniversal),
       isActive: body.isActive !== false,
     });
@@ -2185,6 +2324,7 @@ async function startServer() {
       const keywords = parts.length >= 8 ? parts[6] : title;
       const allergenTags = parts.length >= 9 ? parts[7] : '';
       const isUniversal = /сюрприз|универсал/i.test(`${title} ${keywords}`);
+      const imageUrl = await resolveOgImageForUrl(url);
 
       await upsertAffiliateOffer({
         title,
@@ -2197,6 +2337,8 @@ async function startServer() {
         keywords,
         allergenTags,
         affiliateUrl: url,
+        imageUrl,
+        sourceProvider: 'manual',
         isUniversal,
         isActive: true,
       });
@@ -2219,12 +2361,15 @@ async function startServer() {
     }
 
     const { items, errors } = parseQuickOfferText(rawText);
-    for (const item of items) {
+    await runInBatches(items, 5, async (item) => {
+      const imageUrl = await resolveOgImageForUrl(item.affiliateUrl);
       await upsertAffiliateOffer({
         ...item,
+        imageUrl,
+        sourceProvider: 'manual',
         isActive: true,
       });
-    }
+    });
 
     res.json({
       addedCount: items.length,
@@ -2232,6 +2377,26 @@ async function startServer() {
       errors,
       state: await buildAdminState(),
     });
+  });
+
+  app.post('/api/admin/offers/import-telegram', requireAdmin, async (req, res) => {
+    const channel = String(req.body?.channel ?? '').trim();
+    if (!channel) {
+      res.status(400).json({ error: 'Укажите адрес канала (например, @my_channel или https://t.me/my_channel).' });
+      return;
+    }
+
+    try {
+      const result = await importOffersFromTelegramChannel(channel);
+      res.json({
+        ...result,
+        state: await buildAdminState(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Не удалось загрузить посты из Telegram-канала.',
+      });
+    }
   });
 
   app.get('/api/admin/offers/coverage', requireAdmin, async (_req, res) => {

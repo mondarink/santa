@@ -142,6 +142,7 @@ export interface AffiliateSettings {
   disclosureNote: string;
   ozonSearchDeeplinkTemplate: string;
   wbSearchDeeplinkTemplate: string;
+  takprodamAutoSyncEnabled?: boolean;
 }
 
 export interface EventSettings {
