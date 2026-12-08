@@ -65,6 +65,15 @@ interface CoverageReport {
     ozonSearchUrl: string;
     wbSearchUrl: string;
   }>;
+  participantPreviews?: Array<{
+    participantId: string;
+    nick: string;
+    interests: string;
+    wishes: string;
+    isSurpriseMode: boolean;
+    hasExactMatch: boolean;
+    recommendations: RecommendedGiftItem[];
+  }>;
 }
 
 const DEFAULT_AFFILIATE_SETTINGS: AffiliateSettings = {
@@ -176,6 +185,7 @@ export function AffiliateCatalogView({
 
   // Coverage report
   const [coverage, setCoverage] = useState<CoverageReport | null>(null);
+  const [showAllParticipantPreviews, setShowAllParticipantPreviews] = useState(false);
 
   // @mondarink Dec 11 TG draw notification test
   const [tgPreviewScenario, setTgPreviewScenario] = useState<
@@ -1436,6 +1446,81 @@ export function AffiliateCatalogView({
               {coverage.uncoveredItems.length > 12 && (
                 <div className="text-[11px] text-slate-500 text-center pt-1">
                   Показаны первые 12 из {coverage.uncoveredItems.length} непокрытых анкет — по мере добавления товаров список обновится автоматически.
+                </div>
+              )}
+            </div>
+          )}
+
+          {coverage.participantPreviews && coverage.participantPreviews.length > 0 && (
+            <div className="pt-2 border-t border-slate-100 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setShowAllParticipantPreviews((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 hover:text-[#E54B5E] transition-colors"
+              >
+                {showAllParticipantPreviews ? (
+                  <ChevronUp className="w-4 h-4" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" />
+                )}
+                Посмотреть подобранные 2–3 товара для каждого участника ({coverage.participantPreviews.length})
+              </button>
+
+              {showAllParticipantPreviews && (
+                <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                  {coverage.participantPreviews.map((pp) => (
+                    <div
+                      key={pp.participantId}
+                      className="p-3 rounded-xl bg-[#F8F6F1] border border-stone-200/80 space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-slate-900">{pp.nick}</span>
+                        <span
+                          className={`px-2 py-0.5 text-[10px] font-bold rounded-md ${
+                            pp.isSurpriseMode
+                              ? 'bg-sky-50 text-sky-800'
+                              : pp.hasExactMatch
+                                ? 'bg-emerald-50 text-emerald-800'
+                                : 'bg-amber-50 text-amber-800'
+                          }`}
+                        >
+                          {pp.isSurpriseMode
+                            ? 'Новогодний сюрприз'
+                            : pp.hasExactMatch
+                              ? `Точный подбор (${pp.recommendations.length})`
+                              : `Новогодняя подборка (${pp.recommendations.length})`}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-600">
+                        <strong>Анкеты:</strong> {pp.interests} · {pp.wishes}
+                      </div>
+                      {pp.recommendations.length > 0 ? (
+                        <div className="space-y-1 pt-0.5">
+                          {pp.recommendations.map((rec, rIdx) => (
+                            <div
+                              key={rec.id}
+                              className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-stone-200/70 text-[11px]"
+                            >
+                              <span className="text-slate-900 truncate">
+                                <strong>{rIdx + 1}.</strong> {rec.title}{' '}
+                                <span className="text-slate-500">({rec.matchReason})</span>
+                              </span>
+                              <a
+                                href={rec.affiliateUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-bold text-[#E54B5E] hover:underline shrink-0"
+                              >
+                                Ozon/WB ↗
+                              </a>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-amber-800">Нет активных товаров.</div>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

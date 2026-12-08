@@ -600,7 +600,7 @@ async function startServer() {
     ) {
       const activeOffers = await getActiveAffiliateOffers();
       const matched = matchGiftOffersForRecipient(
-        { interests: recRow.interests, wishes: recRow.wishes },
+        { id: recRow.id, nick: recRow.nick, interests: recRow.interests, wishes: recRow.wishes },
         activeOffers,
         { limit: 3, affiliateSettings: settings.affiliate },
       );
@@ -1244,7 +1244,7 @@ async function startServer() {
       if (!rec) return;
       const recHouse = getHouseName(rec.building);
       const recs = matchGiftOffersForRecipient(
-        { interests: rec.interests, wishes: rec.wishes },
+        { id: rec.id, nick: rec.nick, interests: rec.interests, wishes: rec.wishes },
         activeOffers,
         { limit: 3, affiliateSettings: settings.affiliate },
       );
@@ -1323,7 +1323,7 @@ async function startServer() {
       const targetRec = p.assignedRecipientId ? byId.get(p.assignedRecipientId) : undefined;
       const recs = targetRec
         ? matchGiftOffersForRecipient(
-            { interests: targetRec.interests, wishes: targetRec.wishes },
+            { id: targetRec.id, nick: targetRec.nick, interests: targetRec.interests, wishes: targetRec.wishes },
             activeOffers,
             { limit: 3, affiliateSettings: settings.affiliate },
           )
@@ -1713,7 +1713,7 @@ async function startServer() {
       if (!rec) return;
       const meta = getDistrictMeta(rec.district);
       const recs = matchGiftOffersForRecipient(
-        { interests: rec.interests, wishes: rec.wishes },
+        { id: rec.id, nick: rec.nick, interests: rec.interests, wishes: rec.wishes },
         activeOffers,
         { limit: 3, affiliateSettings: settings.affiliate },
       );
@@ -1914,7 +1914,7 @@ async function startServer() {
         getSettings(),
       ]);
       const recs = matchGiftOffersForRecipient(
-        { interests: existing.interests, wishes: existing.wishes },
+        { id: existing.id, nick: existing.nick, interests: existing.interests, wishes: existing.wishes },
         activeOffers,
         { limit: 3, affiliateSettings: currentSettings.affiliate },
       );
@@ -2398,10 +2398,12 @@ async function startServer() {
     const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
     let interests = String(req.body?.interests ?? '');
     let wishes = String(req.body?.wishes ?? '');
+    let nick = '';
 
     if (participantId) {
       const row = await getParticipantRowById(participantId);
       if (row) {
+        nick = row.nick;
         interests = row.interests;
         wishes = row.wishes;
       }
@@ -2412,7 +2414,7 @@ async function startServer() {
       getSettings(),
     ]);
     const result = matchGiftOffersWithDiagnostics(
-      { interests, wishes },
+      { id: participantId || undefined, nick: nick || undefined, interests, wishes },
       activeOffers,
       { limit: 3, affiliateSettings: settings.affiliate },
     );

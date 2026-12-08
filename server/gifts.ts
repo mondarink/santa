@@ -7,6 +7,8 @@ import type {
 } from '../src/types.ts';
 
 export interface RecipientProfileInput {
+  id?: string;
+  nick?: string;
   interests: string;
   wishes: string;
 }
@@ -32,6 +34,16 @@ export interface UncoveredWishItem {
   wbSearchUrl: string;
 }
 
+export interface ParticipantGiftPreview {
+  participantId: string;
+  nick: string;
+  interests: string;
+  wishes: string;
+  isSurpriseMode: boolean;
+  hasExactMatch: boolean;
+  recommendations: RecommendedGiftItem[];
+}
+
 export interface CatalogCoverageReport {
   totalActiveMain: number;
   coveredSpecificCount: number;
@@ -39,6 +51,7 @@ export interface CatalogCoverageReport {
   uncoveredCount: number;
   hasUniversalOffers: boolean;
   uncoveredItems: UncoveredWishItem[];
+  participantPreviews: ParticipantGiftPreview[];
 }
 
 const STOP_WORDS = new Set([
@@ -118,6 +131,13 @@ const STOP_WORDS = new Set([
   'набор',
   'пачка',
   'баночка',
+  'дома',
+  'люблю',
+  'есть',
+  'нужно',
+  'хочется',
+  'нравится',
+  'порадует',
 ]);
 
 const EXCLUSION_SYNONYMS: Array<[string, string[]]> = [
@@ -143,20 +163,34 @@ const EXCLUSION_SYNONYMS: Array<[string, string[]]> = [
 ];
 
 const TOPIC_CLUSTERS: Array<{ id: string; label: string; stems: string[] }> = [
-  { id: 'tea', label: 'чай', stems: ['чай', 'чаи', 'чая', 'чаю', 'чаем', 'чаев', 'чайный', 'чайн', 'улун', 'пуэр', 'матэ', 'бергамот', 'иван-чай', 'травян'] },
-  { id: 'coffee', label: 'кофе', stems: ['кофе', 'кофей', 'зернов', 'дрип', 'эспрессо', 'турк', 'капучин', 'арабик'] },
+  { id: 'tea', label: 'чай', stems: ['чай', 'чаи', 'чая', 'чаю', 'чаем', 'чаев', 'чайный', 'чайн', 'улун', 'пуэр', 'матэ', 'матча', 'бергамот', 'иван-чай', 'травян'] },
+  { id: 'coffee', label: 'кофе', stems: ['кофе', 'кофей', 'зернов', 'дрип', 'эспрессо', 'турк', 'капучин', 'арабик', 'молот'] },
   { id: 'cozy', label: 'уют и тепло', stems: ['плед', 'носк', 'вареж', 'тапоч', 'уютн', 'тепл', 'вяза', 'шарф'] },
-  { id: 'candles', label: 'свечи и релакс', stems: ['свеч', 'аромасвеч', 'диффузор', 'бомбочк', 'эфирн', 'скраб', 'спа', 'соль для ванн'] },
-  { id: 'drinkware', label: 'кружки и термосы', stems: ['круж', 'термос', 'термокруж', 'стакан', 'чайник', 'френч-пресс'] },
-  { id: 'books', label: 'книги и творчество', stems: ['книг', 'детектив', 'заклад', 'блокнот', 'ежеднев', 'скетч', 'акварел', 'линер', 'рисован', 'рукодел'] },
-  { id: 'auto', label: 'авто', stems: ['автомобил', 'автоаксесс', 'автощет', 'автоскреб', 'для авто', 'в салон', 'в машину', 'скребок'] },
-  { id: 'pets', label: 'питомцы', stems: ['кошк', 'котик', 'кошач', 'собак', 'собач', 'питом', 'для кота'] },
-  { id: 'kitchen', label: 'кухня и специи', stems: ['кухн', 'кухон', 'выпеч', 'формоч', 'специи', 'пряност', 'глинтвейн', 'полотенц', 'мельниц', 'посуд', 'прихват'] },
-  { id: 'sweets', label: 'сладости и какао', stems: ['какао', 'шоколад', 'зефир', 'пряник', 'марципан', 'пастил', 'конфет', 'сладост', 'крем-мед'] },
+  { id: 'candles', label: 'свечи и релакс', stems: ['свеч', 'аромасвеч', 'диффузор', 'аромадиффузор', 'бомбочк', 'эфирн', 'аромат', 'скраб', 'спа', 'ванн', 'соль для ванн'] },
+  { id: 'cosmetics', label: 'уход и косметика', stems: ['крем для рук', 'крем для тела', 'крем', 'гель для душа', 'средство для душа', 'маска для лица', 'маска для шеи', 'маска косметич', 'косметик', 'уход за кож', 'увлажн', 'лифтинг', 'корея', 'synergetic'] },
+  { id: 'drinkware', label: 'кружки и посуда', stems: ['круж', 'чашк', 'чайная пара', 'термос', 'термокруж', 'стакан', 'чайник', 'френч-пресс', 'фарфор', 'блюд', 'сервировоч'] },
+  { id: 'books', label: 'книги и блокноты', stems: ['книг', 'читат', 'чтен', 'литератур', 'классик', 'достоевск', 'детектив', 'роман', 'заклад', 'блокнот', 'ежеднев'] },
+  { id: 'crafts', label: 'творчество и хобби', stems: ['рукодел', 'бисер', 'плетен', 'аппликац', 'эпоксид', 'resin', 'творчеств', 'скетч', 'акварел', 'линер', 'рисован', 'поделк'] },
+  { id: 'stickers', label: 'стикеры и сувениры', stems: ['наклейк', 'стикер', 'мем', 'прикол', 'статуэт', 'фигурк', 'сова', 'совы', 'сову', 'совой', 'филин', 'сувенир'] },
+  { id: 'auto', label: 'авто', stems: ['автомобил', 'автоаксесс', 'автощет', 'автоскреб', 'для авто', 'в авто', 'в салон', 'в машину', 'салон автомобил', 'скребок', 'ароматизатор автомобил', 'замша для авто', 'зеркал', 'машин'] },
+  { id: 'pets', label: 'питомцы', stems: ['кошк', 'котик', 'кошач', 'собак', 'собач', 'питом', 'животн', 'для кота', 'миска'] },
+  { id: 'kids', label: 'детям и игрушки', stems: ['детск', 'детей', 'малыш', 'ребен', 'девочк', 'мальчик', 'игруш', 'сортер', 'монтессори', 'прорезывател', 'грызунок', 'робот', 'трансформер', 'кубик', 'развивающ', 'аппликац'] },
+  { id: 'kitchen', label: 'кухня и специи', stems: ['кухн', 'кухон', 'выпеч', 'формоч', 'специ', 'приправ', 'пряност', 'глинтвейн', 'полотенц', 'мельниц', 'посуд', 'прихват', 'засол'] },
+  { id: 'sweets', label: 'сладости и ПП', stems: ['какао', 'шоколад', 'зефир', 'пряник', 'марципан', 'пастил', 'конфет', 'сладост', 'крем-мед', 'печень', 'брауни', 'батончик', 'протеин', 'без сахар'] },
   { id: 'games', label: 'игры и хобби', stems: ['настол', 'головолом', 'пазл', 'шахмат', 'нарды', 'лото', 'мафия'] },
-  { id: 'sport', label: 'спорт и прогулки', stems: ['бегов', 'бафф', 'спорт', 'фитнес', 'вело', 'мультитул', 'туризм', 'поход', 'перчат'] },
-  { id: 'decor', label: 'декор и растения', stems: ['растен', 'кашпо', 'керамик', 'елочн', 'гирлянд', 'декор', 'подсвеч'] },
+  { id: 'sport', label: 'спорт и прогулки', stems: ['бегов', 'бафф', 'спорт', 'фитнес', 'протеин', 'вело', 'мультитул', 'туризм', 'поход', 'перчат'] },
+  { id: 'decor', label: 'декор и интерьер', stems: ['растен', 'кашпо', 'керамик', 'елочн', 'гирлянд', 'декор', 'подсвеч', 'новогодн', 'фонарь', 'под елк'] },
 ];
+
+export function isNewYearThemedOffer(offer: Pick<AffiliateOffer, 'title' | 'keywords'>): boolean {
+  const norm = normalizeRu(offer.title);
+  if (/щетк.*авто|подвеск.*полиц|прорезыват|для мальчика|для девочки/.test(norm)) {
+    return false;
+  }
+  return /новогодн|нов(?:ый|ого|ому)\s+год|елочн|под\s+елк|санта\s+клаус|дед\s+мороз|символ\s+года|рождеств/.test(
+    norm,
+  );
+}
 
 export function normalizeRu(text: string): string {
   return text.toLowerCase().replace(/ё/g, 'е').trim();
@@ -526,10 +560,12 @@ export function matchGiftOffersWithDiagnostics(
     }
 
     // 2. Semantic topic cluster matches
+    const isTreeOrnament = /под\s+елк|елочн/.test(offerText);
     for (const cluster of TOPIC_CLUSTERS) {
       const inWishCluster = wishClusterIds.has(cluster.id);
       const inInterestCluster = interestClusterIds.has(cluster.id);
       if (!inWishCluster && !inInterestCluster) continue;
+      if (cluster.id === 'kids' && isTreeOrnament) continue;
       if (cluster.stems.some((st) => textHasStem(offerText, st))) {
         score += inWishCluster ? 28 : 14;
         if (inWishCluster) wishHits += 1;
@@ -540,13 +576,17 @@ export function matchGiftOffersWithDiagnostics(
       }
     }
 
-    // 3. Universal / Surprise fit & popular gift clusters boost
+    // 3. New Year / Festive / Universal fit boost
     const inGiftCluster = TOPIC_CLUSTERS.some((c) => c.stems.some((st) => textHasStem(offerText, st)));
+    const isNewYear = isNewYearThemedOffer(offer);
+    if (isNewYear) {
+      score += surprise || recipientStems.length === 0 ? 48 : 8;
+    }
     if (offer.isUniversal || /сюрприз|универсал|подарочн.*набор/.test(offerText)) {
-      score += surprise || recipientStems.length === 0 ? 34 : 4;
+      score += surprise || recipientStems.length === 0 ? 28 : 4;
     }
     if (surprise && inGiftCluster) {
-      score += 20;
+      score += 14;
     }
 
     // 4. Budget fit (target 800-1000 RUB)
@@ -581,6 +621,8 @@ export function matchGiftOffersWithDiagnostics(
     const reasonParts: string[] = [];
     if (matchedLabels.length > 0) {
       reasonParts.push(`Под запрос: ${matchedLabels.slice(0, 2).join(', ')}`);
+    } else if (isNewYear) {
+      reasonParts.push('Новогодний сюрприз');
     } else if (offer.isUniversal) {
       reasonParts.push('Универсальный сюрприз');
     } else {
@@ -597,10 +639,27 @@ export function matchGiftOffersWithDiagnostics(
     };
   });
 
+  const recipientSeedKey = `${recipient.id || ''}:${recipient.nick || ''}`;
+  const tieHash = (offerId: string): number => {
+    let h = 2166136261;
+    const str = `${recipientSeedKey}|${offerId}`;
+    for (let i = 0; i < str.length; i += 1) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  };
+
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     if (b.offer.rating !== a.offer.rating) return b.offer.rating - a.offer.rating;
-    return b.offer.reviewsCount - a.offer.reviewsCount;
+    if (b.offer.reviewsCount !== a.offer.reviewsCount) {
+      return b.offer.reviewsCount - a.offer.reviewsCount;
+    }
+    if (recipientSeedKey !== ':') {
+      return tieHash(a.offer.id) - tieHash(b.offer.id);
+    }
+    return 0;
   });
 
   const pickWithDiversity = (pool: ScoredOffer[], maxCount: number, existing: ScoredOffer[] = []): ScoredOffer[] => {
@@ -662,17 +721,38 @@ export function matchGiftOffersWithDiagnostics(
   let recommendations: RecommendedGiftItem[] = [];
 
   if (!surprise) {
-    // Specific wish mode: STRICTLY match wishes (or interests if wishes didn't name a concrete category); NEVER pad with unrelated catalog items!
+    // Specific wish mode: prioritize wish hits, then interest/topic hits; if fewer than 2 items matched in organizer catalog, top up with New Year / universal festive gifts
     const wishMatchedPool = scored.filter((s) => s.wishHits > 0);
-    const interestMatchedPool = scored.filter((s) => s.relevanceHits > 0);
-    const exactPool =
-      wishMatchedPool.length > 0
-        ? wishMatchedPool
-        : wishClusterIds.size > 0
-          ? []
-          : interestMatchedPool;
+    const interestOnlyPool = scored.filter((s) => s.wishHits === 0 && s.relevanceHits > 0);
+    const combinedSpecificPool = [...wishMatchedPool, ...interestOnlyPool];
 
-    selectedScored = pickWithDiversity(exactPool, limit);
+    selectedScored = pickWithDiversity(combinedSpecificPool, limit);
+
+    const minGuaranteedFromCatalog = Math.min(limit, selectedScored.length === 0 ? limit : 2);
+    if (selectedScored.length < minGuaranteedFromCatalog && safeOffers.length > 0) {
+      const pickedIds = new Set(selectedScored.map((s) => s.offer.id));
+      const festiveFallbackPool = scored
+        .filter((s) => !pickedIds.has(s.offer.id))
+        .sort((a, b) => {
+          const aNy = isNewYearThemedOffer(a.offer) ? 2 : a.offer.isUniversal ? 1 : 0;
+          const bNy = isNewYearThemedOffer(b.offer) ? 2 : b.offer.isUniversal ? 1 : 0;
+          if (bNy !== aNy) return bNy - aNy;
+          return b.score - a.score;
+        });
+
+      const toppedUp = festiveFallbackPool
+        .slice(0, minGuaranteedFromCatalog - selectedScored.length)
+        .map((s) => ({
+          ...s,
+          reasonParts: [
+            isNewYearThemedOffer(s.offer)
+              ? 'Новогодний подарок от Санты'
+              : 'Универсальный подарок к Новому году',
+          ],
+        }));
+      selectedScored = [...selectedScored, ...toppedUp];
+    }
+
     recommendations = selectedScored.map(toRecItem);
 
     if (recommendations.length < limit && hasSearchFallbacksConfigured) {
@@ -687,10 +767,15 @@ export function matchGiftOffersWithDiagnostics(
       }
     }
   } else {
-    // Surprise mode: only pick genuine gift-friendly / universal items (never random non-gift household items)
-    const giftPool = scored.filter((s) => s.inGiftCluster || s.offer.isUniversal || s.relevanceHits > 0);
-    const surprisePool = giftPool.length > 0 ? giftPool : scored;
-    selectedScored = pickWithDiversity(surprisePool, limit);
+    // Surprise mode: pick 2-3 New Year themed / universal gift items
+    const newYearPool = scored.filter((s) => isNewYearThemedOffer(s.offer));
+    const giftPool = scored.filter((s) => s.offer.isUniversal || s.inGiftCluster || s.relevanceHits > 0);
+    const surprisePool =
+      newYearPool.length >= limit
+        ? newYearPool
+        : [...newYearPool, ...giftPool.filter((s) => !newYearPool.some((n) => n.offer.id === s.offer.id))];
+    const finalSurprisePool = surprisePool.length > 0 ? surprisePool : scored;
+    selectedScored = pickWithDiversity(finalSurprisePool, limit);
     recommendations = selectedScored.map(toRecItem);
 
     if (recommendations.length < limit && hasSearchFallbacksConfigured) {
@@ -760,19 +845,33 @@ export function analyzeCatalogCoverage(
   const activeMain = participants.filter((p) => !p.isReserveSanta && !p.isExcluded);
   const activeOffers = allOffers.filter((o) => o.isActive && Boolean(o.affiliateUrl?.trim()));
   const hasUniversalOffers = activeOffers.some(
-    (o) => o.isUniversal || /сюрприз|универсал/i.test(`${o.title} ${o.keywords}`),
+    (o) =>
+      o.isUniversal ||
+      isNewYearThemedOffer(o) ||
+      /сюрприз|универсал/i.test(`${o.title} ${o.keywords}`),
   );
 
   let coveredSpecificCount = 0;
   let surpriseCount = 0;
   const uncoveredItems: UncoveredWishItem[] = [];
+  const participantPreviews: ParticipantGiftPreview[] = [];
 
   for (const p of activeMain) {
     const diag = matchGiftOffersWithDiagnostics(
-      { interests: p.interests, wishes: p.wishes },
+      { id: p.id, nick: p.nick, interests: p.interests, wishes: p.wishes },
       activeOffers,
       { limit: 3, affiliateSettings },
     );
+
+    participantPreviews.push({
+      participantId: p.id,
+      nick: p.nick,
+      interests: p.interests,
+      wishes: p.wishes,
+      isSurpriseMode: diag.isSurpriseMode,
+      hasExactMatch: diag.hasExactMatch,
+      recommendations: diag.recommendations,
+    });
 
     if (diag.isSurpriseMode) {
       surpriseCount += 1;
@@ -811,6 +910,7 @@ export function analyzeCatalogCoverage(
     uncoveredCount: uncoveredItems.length,
     hasUniversalOffers,
     uncoveredItems,
+    participantPreviews,
   };
 }
 
@@ -1073,7 +1173,8 @@ export function analyzeProductTextMetadata(
   const tagSet = new Set<string>(tokens);
 
   for (const cluster of TOPIC_CLUSTERS) {
-    if (cluster.stems.some((st) => normCombined.includes(st))) {
+    if (cluster.id === 'kids' && /под\s+елк|елочн/.test(normCombined)) continue;
+    if (cluster.stems.some((st) => textHasStem(normCombined, st))) {
       for (const lblWord of cluster.label.split(/\s+/)) {
         if (lblWord.length >= 3) tagSet.add(lblWord);
       }
@@ -1082,22 +1183,26 @@ export function analyzeProductTextMetadata(
   }
 
   const normTitle = normalizeRu(title);
-  const isUniversal =
-    /ча[йяюе]|кофе|плед|свеч|круж|термос|носк|сюрприз|универсал|полотенц|соль/.test(normTitle);
+  const isNewYearUniversal =
+    isNewYearThemedOffer({ title, keywords: combinedText }) ||
+    /ча[йяюе]|кофе|плед|свеч|круж|чайная пара|термос|носк|сюрприз|универсал|полотенц|соль/.test(
+      normTitle,
+    );
+  const isUniversal = isNewYearUniversal;
   if (isUniversal) {
     tagSet.add('сюрприз');
   }
 
   const sanitizedForAllergens = normTitle.replace(/без\s+[a-zа-я0-9-]+/g, ' ');
   const allergenList: string[] = [];
-  if (/шоколад|какао|трюфел/.test(sanitizedForAllergens)) allergenList.push('шоколад');
-  if (/орех|арахис|фундук|миндал|кешью|фисташ/.test(sanitizedForAllergens)) {
+  if (/шоколад|какао|трюфел|брауни/.test(sanitizedForAllergens)) allergenList.push('шоколад');
+  if (/орех|арахис|фундук|миндал|кешью|фисташ|пралин/.test(sanitizedForAllergens)) {
     allergenList.push('орехи');
   }
   if (/(?:^|\s)мед(?:ом|а|у|ов)?(?:\s|$)|крем-мед/.test(sanitizedForAllergens)) {
     allergenList.push('мёд');
   }
-  if (/цитрус|апельсин|мандарин|лимон/.test(sanitizedForAllergens)) {
+  if (/цитрус|апельсин|мандарин|лимон|грейпфрут/.test(sanitizedForAllergens)) {
     allergenList.push('цитрус');
   }
   if (/куриц|курин/.test(sanitizedForAllergens)) allergenList.push('курица');

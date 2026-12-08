@@ -2520,6 +2520,7 @@ export const DRAW_PREVIEW_PRESETS: Record<
 };
 
 export async function buildDrawNotificationBody(params: {
+  recipientId?: string;
   recipientNick: string;
   building: number;
   entrance: number;
@@ -2546,7 +2547,7 @@ export async function buildDrawNotificationBody(params: {
   const recHouse = getHouseName(params.building);
 
   const diag = matchGiftOffersWithDiagnostics(
-    { interests: params.interests, wishes: params.wishes },
+    { id: params.recipientId, nick: params.recipientNick, interests: params.interests, wishes: params.wishes },
     activeOffers,
     { limit: 3, affiliateSettings: settings.affiliate },
   );
@@ -2771,7 +2772,7 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
       getSettings(),
     ]);
     const recs = matchGiftOffersForRecipient(
-      { interests: rec.interests, wishes: rec.wishes },
+      { id: rec.id, nick: rec.nick, interests: rec.interests, wishes: rec.wishes },
       activeOffers,
       { limit: 3, affiliateSettings: settings.affiliate },
     );

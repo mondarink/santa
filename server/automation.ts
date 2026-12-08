@@ -314,7 +314,7 @@ export async function excludeAndSpliceBatch(
           getSettings(),
         ]);
         const recs = matchGiftOffersForRecipient(
-          { interests: recipientB.interests, wishes: recipientB.wishes },
+          { id: recipientB.id, nick: recipientB.nick, interests: recipientB.interests, wishes: recipientB.wishes },
           activeOffers,
           { limit: 3, affiliateSettings: currentSettings.affiliate },
         );
