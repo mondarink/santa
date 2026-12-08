@@ -14,6 +14,7 @@ import type {
   HelperMember,
   MarketplaceType,
   MessengerChannel,
+  OfferMetaSource,
   Participant,
   WaveVoteChoice,
 } from '../src/types.ts';
@@ -350,6 +351,8 @@ export async function initDatabase(): Promise<void> {
         image_url TEXT NOT NULL DEFAULT '',
         source_provider TEXT NOT NULL DEFAULT 'manual',
         commission_label TEXT NOT NULL DEFAULT '',
+        price_source TEXT NOT NULL DEFAULT 'default',
+        delivery_source TEXT NOT NULL DEFAULT 'default',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -358,6 +361,9 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE affiliate_offers ADD COLUMN IF NOT EXISTS image_url TEXT NOT NULL DEFAULT '';
       ALTER TABLE affiliate_offers ADD COLUMN IF NOT EXISTS source_provider TEXT NOT NULL DEFAULT 'manual';
       ALTER TABLE affiliate_offers ADD COLUMN IF NOT EXISTS commission_label TEXT NOT NULL DEFAULT '';
+      ALTER TABLE affiliate_offers ADD COLUMN IF NOT EXISTS price_source TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE affiliate_offers ADD COLUMN IF NOT EXISTS delivery_source TEXT NOT NULL DEFAULT 'default';
+      UPDATE affiliate_offers SET price_source = 'manual' WHERE price_rub <> 900 AND price_source = 'default';
       DELETE FROM affiliate_offers WHERE source_provider = 'takprodam';
     `);
   } else {
@@ -460,6 +466,8 @@ export async function initDatabase(): Promise<void> {
         image_url TEXT NOT NULL DEFAULT '',
         source_provider TEXT NOT NULL DEFAULT 'manual',
         commission_label TEXT NOT NULL DEFAULT '',
+        price_source TEXT NOT NULL DEFAULT 'default',
+        delivery_source TEXT NOT NULL DEFAULT 'default',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -518,6 +526,8 @@ export async function initDatabase(): Promise<void> {
       "image_url TEXT NOT NULL DEFAULT ''",
       "source_provider TEXT NOT NULL DEFAULT 'manual'",
       "commission_label TEXT NOT NULL DEFAULT ''",
+      "price_source TEXT NOT NULL DEFAULT 'default'",
+      "delivery_source TEXT NOT NULL DEFAULT 'default'",
     ];
     for (const colDef of extraOfferCols) {
       const colName = colDef.split(' ')[0];
@@ -525,7 +535,9 @@ export async function initDatabase(): Promise<void> {
         sdb.exec(`ALTER TABLE affiliate_offers ADD COLUMN ${colDef}`);
       }
     }
-    sdb.exec("DELETE FROM affiliate_offers WHERE source_provider = 'takprodam'");
+    sdb.exec(
+      "UPDATE affiliate_offers SET price_source = 'manual' WHERE price_rub <> 900 AND price_source = 'default'; DELETE FROM affiliate_offers WHERE source_provider = 'takprodam'",
+    );
   }
 
   await seedDemoParticipants();
@@ -2590,21 +2602,34 @@ interface AffiliateOfferRow {
   image_url: string | null;
   source_provider: string | null;
   commission_label: string | null;
+  price_source?: string | null;
+  delivery_source?: string | null;
   created_at: string;
   updated_at: string;
 }
 
+function normalizeOfferMetaSource(raw: unknown, fallback: OfferMetaSource = 'default'): OfferMetaSource {
+  if (raw === 'manual' || raw === 'fetched' || raw === 'parsed' || raw === 'default') {
+    return raw;
+  }
+  return fallback;
+}
+
 function mapAffiliateOffer(row: AffiliateOfferRow): AffiliateOffer {
   const mp: MarketplaceType = row.marketplace === 'wb' ? 'wb' : 'ozon';
+  const priceRub = Number(row.price_rub);
+  const defaultPriceSrc: OfferMetaSource = priceRub !== 900 ? 'parsed' : 'default';
   return {
     id: row.id,
     title: row.title,
     marketplace: mp,
-    priceRub: Number(row.price_rub),
+    priceRub,
+    priceSource: normalizeOfferMetaSource(row.price_source, defaultPriceSrc),
     rating: Number(Number(row.rating).toFixed(1)),
     reviewsCount: Number(row.reviews_count),
     deliveryDaysMax: Number(row.delivery_days_max),
     deliveryLabel: row.delivery_label,
+    deliverySource: normalizeOfferMetaSource(row.delivery_source, 'default'),
     keywords: row.keywords,
     allergenTags: row.allergen_tags,
     affiliateUrl: row.affiliate_url,
@@ -2650,15 +2675,31 @@ export async function getActiveAffiliateOffers(): Promise<AffiliateOffer[]> {
   return rows.map(mapAffiliateOffer);
 }
 
+export async function getAffiliateOfferById(id: string): Promise<AffiliateOffer | undefined> {
+  const cleanId = id.trim();
+  if (!cleanId) return undefined;
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query('SELECT * FROM affiliate_offers WHERE id = $1 LIMIT 1', [cleanId]);
+    const row = res.rows[0] as AffiliateOfferRow | undefined;
+    return row ? mapAffiliateOffer(row) : undefined;
+  }
+  const row = getSqlite()
+    .prepare('SELECT * FROM affiliate_offers WHERE id = ? LIMIT 1')
+    .get(cleanId) as unknown as AffiliateOfferRow | undefined;
+  return row ? mapAffiliateOffer(row) : undefined;
+}
+
 export async function upsertAffiliateOffer(input: {
   id?: string;
   title: string;
   marketplace: MarketplaceType;
   priceRub: number;
+  priceSource?: OfferMetaSource;
   rating: number;
   reviewsCount: number;
   deliveryDaysMax: number;
   deliveryLabel: string;
+  deliverySource?: OfferMetaSource;
   keywords: string;
   allergenTags: string;
   affiliateUrl: string;
@@ -2673,10 +2714,12 @@ export async function upsertAffiliateOffer(input: {
   const id = input.id?.trim() || `off-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const marketplace: MarketplaceType = input.marketplace === 'wb' ? 'wb' : 'ozon';
   const priceRub = Math.max(100, Math.min(20000, Math.round(Number(input.priceRub) || 900)));
+  const priceSource: OfferMetaSource = input.priceSource ?? (priceRub !== 900 ? 'parsed' : 'default');
   const rating = Math.max(1, Math.min(5, Math.round((Number(input.rating) || 4.8) * 10) / 10));
   const reviewsCount = Math.max(0, Math.round(Number(input.reviewsCount) || 0));
   const deliveryDaysMax = Math.max(1, Math.min(30, Math.round(Number(input.deliveryDaysMax) || 4)));
   const deliveryLabel = input.deliveryLabel.trim().slice(0, 60) || `до ${deliveryDaysMax} дн.`;
+  const deliverySource: OfferMetaSource = input.deliverySource ?? 'default';
   const title = input.title.trim().slice(0, 140);
   const keywords = input.keywords.trim().slice(0, 400);
   const allergenTags = input.allergenTags.trim().slice(0, 240);
@@ -2696,8 +2739,8 @@ export async function upsertAffiliateOffer(input: {
         delivery_days_max, delivery_label, keywords, allergen_tags,
         affiliate_url, is_universal, is_active, click_count,
         legal_text, image_url, source_provider, commission_label,
-        created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14, $15, $16, $17, $18, $18)
+        price_source, delivery_source, created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14, $15, $16, $17, $18, $19, $20, $20)
       ON CONFLICT (id) DO UPDATE SET
         title = EXCLUDED.title,
         marketplace = EXCLUDED.marketplace,
@@ -2715,6 +2758,8 @@ export async function upsertAffiliateOffer(input: {
         image_url = EXCLUDED.image_url,
         source_provider = EXCLUDED.source_provider,
         commission_label = EXCLUDED.commission_label,
+        price_source = EXCLUDED.price_source,
+        delivery_source = EXCLUDED.delivery_source,
         updated_at = EXCLUDED.updated_at
       RETURNING *`,
       [
@@ -2735,6 +2780,8 @@ export async function upsertAffiliateOffer(input: {
         imageUrl,
         sourceProvider,
         commissionLabel,
+        priceSource,
+        deliverySource,
         now,
       ],
     );
@@ -2749,8 +2796,8 @@ export async function upsertAffiliateOffer(input: {
         delivery_days_max, delivery_label, keywords, allergen_tags,
         affiliate_url, is_universal, is_active, click_count,
         legal_text, image_url, source_provider, commission_label,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+        price_source, delivery_source, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         title = excluded.title,
         marketplace = excluded.marketplace,
@@ -2768,6 +2815,8 @@ export async function upsertAffiliateOffer(input: {
         image_url = excluded.image_url,
         source_provider = excluded.source_provider,
         commission_label = excluded.commission_label,
+        price_source = excluded.price_source,
+        delivery_source = excluded.delivery_source,
         updated_at = excluded.updated_at`,
     )
     .run(
@@ -2788,6 +2837,8 @@ export async function upsertAffiliateOffer(input: {
       imageUrl,
       sourceProvider,
       commissionLabel,
+      priceSource,
+      deliverySource,
       now,
       now,
     );

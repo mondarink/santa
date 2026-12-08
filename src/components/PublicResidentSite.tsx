@@ -2063,7 +2063,9 @@ export function PublicResidentSite({
                                                               {!gift.isSearchFallback && (
                                                                 <>
                                                                   <span className="font-extrabold text-[#181412]">
-                                                                    {gift.priceRub} ₽
+                                                                    {gift.priceSource === 'default'
+                                                                      ? '~800–1000 ₽'
+                                                                      : `${gift.priceRub} ₽`}
                                                                   </span>
                                                                   <span className="inline-flex items-center gap-0.5 text-amber-700 font-semibold">
                                                                     <Star className="w-3 h-3 fill-amber-400 text-amber-500" />

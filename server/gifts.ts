@@ -2,9 +2,11 @@ import type {
   AffiliateOffer,
   AffiliateSettings,
   MarketplaceType,
+  OfferMetaSource,
   Participant,
   RecommendedGiftItem,
 } from '../src/types.ts';
+import { parseDeliveryHint } from './productMeta.ts';
 
 export interface RecipientProfileInput {
   id?: string;
@@ -901,10 +903,12 @@ export function matchGiftOffersWithDiagnostics(
       title: offer.title,
       marketplace: offer.marketplace,
       priceRub: offer.priceRub,
+      priceSource: offer.priceSource,
       rating: offer.rating,
       reviewsCount: offer.reviewsCount,
       deliveryDaysMax: offer.deliveryDaysMax,
       deliveryLabel: offer.deliveryLabel,
+      deliverySource: offer.deliverySource,
       affiliateUrl: offer.affiliateUrl,
       matchReason: reasonParts.join(' · '),
       shortDescription: desc.description,
@@ -1154,10 +1158,12 @@ export interface ParsedQuickOffer {
   title: string;
   marketplace: 'ozon' | 'wb';
   priceRub: number;
+  priceSource: OfferMetaSource;
   rating: number;
   reviewsCount: number;
   deliveryDaysMax: number;
   deliveryLabel: string;
+  deliverySource: OfferMetaSource;
   keywords: string;
   allergenTags: string;
   affiliateUrl: string;
@@ -1300,13 +1306,32 @@ export function parseQuickOfferText(rawText: string): {
 
     // Extract price like "890 ₽", "890 руб", "890р", "1 050 ₽"
     let priceRub = 900;
+    let priceSource: OfferMetaSource = 'default';
     const priceMatch = textPart.match(/(\d[\d\s]{1,5})\s*(?:₽|руб\.?|р(?:\b|(?=\s|$)))/i);
     if (priceMatch) {
       const parsedPrice = Number(priceMatch[1].replace(/\s+/g, ''));
       if (parsedPrice >= 100 && parsedPrice <= 20000) {
         priceRub = parsedPrice;
+        priceSource = 'parsed';
       }
       textPart = textPart.replace(priceMatch[0], ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    // Extract delivery hint like "доставка 12 декабря" / "доставка 2-3 дня" / "завтра"
+    let deliveryDaysMax = 4;
+    let deliveryLabel = '2–4 дня по РФ';
+    let deliverySource: OfferMetaSource = 'default';
+    const explicitDeliveryPhrase = textPart.match(
+      /(?:доставка(?:\s+в\s+пвз)?[:\s-]*(?:завтра|послезавтра|сегодня|\d{1,2}\s+(?:декабр[яь]?|дек\.?|январ[яь]?|янв\.?)|\d{1,2}\s*(?:[-–]\s*\d{1,2}\s*)?(?:дн|дня|дней)))/i,
+    );
+    const deliveryHint = parseDeliveryHint(explicitDeliveryPhrase?.[0] || textPart);
+    if (deliveryHint) {
+      deliveryDaysMax = deliveryHint.deliveryDaysMax;
+      deliveryLabel = deliveryHint.deliveryLabel;
+      deliverySource = 'parsed';
+      if (explicitDeliveryPhrase?.[0]) {
+        textPart = textPart.replace(explicitDeliveryPhrase[0], ' ').replace(/\s+/g, ' ').trim();
+      }
     }
 
     // Extract rating like "★ 4.9" or "4.8"
@@ -1346,10 +1371,12 @@ export function parseQuickOfferText(rawText: string): {
       title: title.slice(0, 140),
       marketplace,
       priceRub,
+      priceSource,
       rating,
       reviewsCount: 500,
-      deliveryDaysMax: 4,
-      deliveryLabel: '2–4 дня по РФ',
+      deliveryDaysMax,
+      deliveryLabel,
+      deliverySource,
       keywords: meta.keywords,
       allergenTags: meta.allergenTags,
       affiliateUrl,

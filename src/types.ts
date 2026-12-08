@@ -98,15 +98,19 @@ export interface DistrictEventState {
   autoExcludedAt: string | null;
 }
 
+export type OfferMetaSource = 'default' | 'parsed' | 'fetched' | 'manual';
+
 export interface AffiliateOffer {
   id: string;
   title: string;
   marketplace: MarketplaceType;
   priceRub: number;
+  priceSource?: OfferMetaSource;
   rating: number;
   reviewsCount: number;
   deliveryDaysMax: number;
   deliveryLabel: string;
+  deliverySource?: OfferMetaSource;
   keywords: string;
   allergenTags: string;
   affiliateUrl: string;
@@ -126,10 +130,12 @@ export interface RecommendedGiftItem {
   title: string;
   marketplace: MarketplaceType;
   priceRub: number;
+  priceSource?: OfferMetaSource;
   rating: number;
   reviewsCount: number;
   deliveryDaysMax: number;
   deliveryLabel: string;
+  deliverySource?: OfferMetaSource;
   affiliateUrl: string;
   matchReason: string;
   shortDescription?: string;

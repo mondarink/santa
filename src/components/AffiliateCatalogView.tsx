@@ -13,6 +13,7 @@ import {
   Image as ImageIcon,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Send,
   ShoppingBag,
@@ -135,8 +136,21 @@ export function AffiliateCatalogView({
     postsScanned: number;
     importedCount: number;
     skippedCount: number;
+    enrichedPriceCount?: number;
+    enrichedDeliveryCount?: number;
+    antibotBlockedCount?: number;
     errors: string[];
   } | null>(null);
+  const [refreshMetaBusy, setRefreshMetaBusy] = useState(false);
+  const [refreshMetaResult, setRefreshMetaResult] = useState<{
+    totalProcessed: number;
+    updatedPriceCount: number;
+    updatedDeliveryCount: number;
+    updatedImageCount: number;
+    antibotBlockedCount: number;
+  } | null>(null);
+  const [refreshMetaError, setRefreshMetaError] = useState<string | null>(null);
+  const [localClickAdds, setLocalClickAdds] = useState<Record<string, number>>({});
   const [quickText, setQuickText] = useState('');
   const [quickBusy, setQuickBusy] = useState(false);
   const [quickResult, setQuickResult] = useState<{
@@ -494,6 +508,9 @@ export function AffiliateCatalogView({
         postsScanned: Number(data.postsScanned || 0),
         importedCount: Number(data.importedCount || 0),
         skippedCount: Number(data.skippedCount || 0),
+        enrichedPriceCount: Number(data.enrichedPriceCount || 0),
+        enrichedDeliveryCount: Number(data.enrichedDeliveryCount || 0),
+        antibotBlockedCount: Number(data.antibotBlockedCount || 0),
         errors: Array.isArray(data.errors) ? data.errors.map(String) : [],
       });
       if (data.state) {
@@ -507,6 +524,52 @@ export function AffiliateCatalogView({
     } finally {
       setTgImportBusy(false);
     }
+  };
+
+  const handleRefreshCatalogMeta = async (mode: 'all' | 'missing' = 'all') => {
+    setRefreshMetaBusy(true);
+    setRefreshMetaError(null);
+    setRefreshMetaResult(null);
+    try {
+      const res = await fetch('/api/admin/offers/refresh-meta', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ mode }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setRefreshMetaError(data.error || 'Не удалось обновить цены и сроки доставки.');
+        return;
+      }
+      setRefreshMetaResult({
+        totalProcessed: Number(data.totalProcessed || 0),
+        updatedPriceCount: Number(data.updatedPriceCount || 0),
+        updatedDeliveryCount: Number(data.updatedDeliveryCount || 0),
+        updatedImageCount: Number(data.updatedImageCount || 0),
+        antibotBlockedCount: Number(data.antibotBlockedCount || 0),
+      });
+      if (data.state) {
+        onStateUpdated(data.state as AdminStateResponse);
+      }
+    } catch {
+      setRefreshMetaError('Ошибка соединения при обновлении цен.');
+    } finally {
+      setRefreshMetaBusy(false);
+    }
+  };
+
+  const trackAdminOfferClick = (offerId: string) => {
+    if (!offerId || offerId.startsWith('fallback-')) return;
+    setLocalClickAdds((prev) => ({
+      ...prev,
+      [offerId]: (prev[offerId] || 0) + 1,
+    }));
+    void fetch('/api/public/affiliate-click', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offerId }),
+      keepalive: true,
+    }).catch(() => {});
   };
 
   const handleRunPreview = async (overrideParticipantId?: string) => {
@@ -542,7 +605,10 @@ export function AffiliateCatalogView({
   const ozonOffersCount = offers.filter((o) => o.isActive && o.marketplace === 'ozon').length;
   const wbOffersCount = offers.filter((o) => o.isActive && o.marketplace === 'wb').length;
   const activeCount = offers.filter((o) => o.isActive).length;
-  const totalClicks = offers.reduce((acc, o) => acc + (o.clickCount || 0), 0);
+  const totalClicks = offers.reduce(
+    (acc, o) => acc + (o.clickCount || 0) + (localClickAdds[o.id] || 0),
+    0,
+  );
   const universalCount = offers.filter((o) => o.isActive && o.isUniversal).length;
 
   return (
@@ -657,6 +723,7 @@ export function AffiliateCatalogView({
                         href={rec.affiliateUrl}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={() => trackAdminOfferClick(rec.id)}
                         className="flex items-center gap-2.5 p-2.5 rounded-lg bg-white border border-stone-200 hover:border-[#E54B5E]/40 transition-colors"
                       >
                         {rec.imageUrl ? (
@@ -676,7 +743,14 @@ export function AffiliateCatalogView({
                           </div>
                           <div className="text-[11px] font-semibold text-slate-600 mt-0.5">
                             {rec.marketplace === 'wb' ? 'Wildberries' : 'Ozon'} ·{' '}
-                            {rec.isSearchFallback ? '800–1000 ₽' : `${rec.priceRub} ₽`}
+                            {rec.isSearchFallback
+                              ? '800–1000 ₽'
+                              : rec.priceSource === 'default'
+                                ? '~900 ₽'
+                                : `${rec.priceRub} ₽`}
+                            {!rec.isSearchFallback && rec.deliverySource !== 'default' && rec.deliveryLabel
+                              ? ` · ${rec.deliveryLabel}`
+                              : ''}
                           </div>
                         </div>
                       </a>
@@ -846,6 +920,16 @@ export function AffiliateCatalogView({
                   Канал @{tgImportResult.channel}: просмотрено постов {tgImportResult.postsScanned} · загружено товаров: {tgImportResult.importedCount}
                   {tgImportResult.skippedCount > 0 ? ` · без названия/пропущено: ${tgImportResult.skippedCount}` : ''}
                 </div>
+                {(Boolean(tgImportResult.enrichedPriceCount) ||
+                  Boolean(tgImportResult.enrichedDeliveryCount) ||
+                  Boolean(tgImportResult.antibotBlockedCount)) && (
+                  <div className="text-[11px] text-emerald-900">
+                    Авто-проверка карточек: цен подтянуто — {tgImportResult.enrichedPriceCount ?? 0} · сроков доставки — {tgImportResult.enrichedDeliveryCount ?? 0}
+                    {tgImportResult.antibotBlockedCount
+                      ? ` · Ozon заблокировал авто-парсинг на ${tgImportResult.antibotBlockedCount} ссылках (антибот)`
+                      : ''}
+                  </div>
+                )}
                 {tgImportResult.errors.map((err, i) => (
                   <div key={i} className="text-amber-800">
                     • {err}
@@ -1188,6 +1272,17 @@ export function AffiliateCatalogView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {offers.length > 0 && (
+              <button
+                type="button"
+                disabled={refreshMetaBusy}
+                onClick={() => void handleRefreshCatalogMeta('all')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-800 bg-[#F8F6F1] hover:bg-stone-200/80 border border-stone-300/80 disabled:opacity-50 rounded-xl transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshMetaBusy ? 'animate-spin' : ''}`} />
+                {refreshMetaBusy ? 'Проверяем WB/Ozon...' : 'Подтянуть цены и доставку'}
+              </button>
+            )}
             <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs">
               {(
                 [
@@ -1210,6 +1305,25 @@ export function AffiliateCatalogView({
             </div>
           </div>
         </div>
+
+        {refreshMetaError && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800">
+            {refreshMetaError}
+          </div>
+        )}
+
+        {refreshMetaResult && (
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 space-y-1">
+            <div className="font-bold">
+              Проверено товаров: {refreshMetaResult.totalProcessed} · обновлено цен: {refreshMetaResult.updatedPriceCount} · сроков доставки: {refreshMetaResult.updatedDeliveryCount} · фото: {refreshMetaResult.updatedImageCount}
+            </div>
+            {refreshMetaResult.antibotBlockedCount > 0 && (
+              <div className="text-[11px] text-amber-800">
+                Ozon вернул антибот-защиту (HTTP 403/капчу) на {refreshMetaResult.antibotBlockedCount} ссылках — для них точную цену можно вписать рядом со ссылкой при импорте («Кофе 840 ₽ https://ozon.ru/...») или отредактировать карандашом ✎.
+              </div>
+            )}
+          </div>
+        )}
 
         {filteredOffers.length === 0 ? (
           <div className="p-6 rounded-xl bg-[#F8F6F1] border border-dashed border-stone-300 text-center space-y-1.5">
@@ -1272,19 +1386,31 @@ export function AffiliateCatalogView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
-                      <span className="font-bold text-slate-900">{offer.priceRub} ₽</span>
+                      {offer.priceSource === 'default' ? (
+                        <span
+                          title="Точная цена не была указана в посте — показывается базовая оценка 900 ₽"
+                          className="font-semibold text-amber-700"
+                        >
+                          ~{offer.priceRub} ₽ (не получена)
+                        </span>
+                      ) : (
+                        <span className="font-bold text-slate-900">{offer.priceRub} ₽</span>
+                      )}
                       <span className="inline-flex items-center gap-0.5 text-amber-700 font-semibold">
                         <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
                         {offer.rating.toFixed(1)} ({offer.reviewsCount.toLocaleString('ru-RU')})
                       </span>
-                      <span>Доставка: {offer.deliveryLabel}</span>
+                      <span>
+                        Доставка: {offer.deliveryLabel}
+                        {offer.deliverySource === 'default' ? ' (оценка)' : ''}
+                      </span>
                       {offer.commissionLabel && (
                         <span className="text-emerald-700 font-semibold">
                           Комиссия: {offer.commissionLabel}
                         </span>
                       )}
                       <span className="text-[#E54B5E] font-semibold">
-                        Переходов: {offer.clickCount}
+                        Переходов: {(offer.clickCount || 0) + (localClickAdds[offer.id] || 0)}
                       </span>
                     </div>
 
@@ -1305,6 +1431,7 @@ export function AffiliateCatalogView({
                     href={/^https?:\/\//i.test(offer.affiliateUrl) ? offer.affiliateUrl : '#'}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={() => trackAdminOfferClick(offer.id)}
                     title="Проверить ссылку"
                     className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
                   >
@@ -1509,6 +1636,7 @@ export function AffiliateCatalogView({
                                 href={rec.affiliateUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
+                                onClick={() => trackAdminOfferClick(rec.id)}
                                 className="font-bold text-[#E54B5E] hover:underline shrink-0"
                               >
                                 Ozon/WB ↗
@@ -1633,7 +1761,8 @@ export function AffiliateCatalogView({
                         {idx + 1}. {rec.title}
                       </div>
                       <div className="text-[11px] text-slate-600">
-                        {rec.marketplace === 'ozon' ? 'Ozon' : 'WB'} · {rec.priceRub} ₽ · ★
+                        {rec.marketplace === 'ozon' ? 'Ozon' : 'WB'} ·{' '}
+                        {rec.priceSource === 'default' ? '~900 ₽' : `${rec.priceRub} ₽`} · ★
                         {rec.rating.toFixed(1)} · {rec.deliveryLabel} · {rec.matchReason}
                       </div>
                     </div>
@@ -1641,6 +1770,7 @@ export function AffiliateCatalogView({
                       href={rec.affiliateUrl}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={() => trackAdminOfferClick(rec.id)}
                       className="text-[11px] font-bold text-[#E54B5E] hover:underline shrink-0"
                     >
                       Открыть ↗

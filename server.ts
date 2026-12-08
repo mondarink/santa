@@ -47,6 +47,7 @@ import {
   deleteAffiliateOffer,
   deleteParticipantById,
   getActiveAffiliateOffers,
+  getAffiliateOfferById,
   getAllAffiliateOffers,
   getAllParticipantRows,
   getAllParticipants,
@@ -122,6 +123,7 @@ import {
   parseQuickOfferText,
 } from './server/gifts.ts';
 import { importOffersFromTelegramChannel } from './server/telegramImport.ts';
+import { enrichOfferMetadataFromUrl } from './server/productMeta.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -712,6 +714,37 @@ async function startServer() {
       }
     }
     res.json({ ok: true });
+  });
+
+  app.get('/api/gift-go/:id', async (req, res) => {
+    const offerId = String(req.params.id ?? '').trim().slice(0, 80);
+    if (!offerId || offerId.startsWith('fallback-')) {
+      res.status(404).send('Not found');
+      return;
+    }
+
+    const offer = await getAffiliateOfferById(offerId);
+    if (!offer || !/^https?:\/\/\S+/i.test(offer.affiliateUrl)) {
+      res.status(404).send('Offer not found');
+      return;
+    }
+
+    const ua = String(req.headers['user-agent'] ?? '');
+    const isPreviewOrBot =
+      req.method === 'HEAD' ||
+      /telegrambot|twitterbot|facebookexternalhit|vkshare|whatsapp|slackbot|discordbot|applebot|bot\b|crawler|spider|preview|curl|wget|headless/i.test(
+        ua,
+      );
+
+    if (!isPreviewOrBot) {
+      try {
+        await incrementAffiliateOfferClick(offer.id);
+      } catch (err) {
+        console.warn('[GiftGo] Error incrementing click:', err);
+      }
+    }
+
+    res.redirect(302, offer.affiliateUrl);
   });
 
   app.post('/api/public/remind-pin', async (req, res) => {
@@ -2195,15 +2228,20 @@ async function startServer() {
     const marketplace: MarketplaceType = body.marketplace === 'wb' ? 'wb' : 'ozon';
     const explicitImageUrl = sanitizeImageUrlInput(body.imageUrl);
     const resolvedImageUrl = explicitImageUrl || (await resolveOgImageForUrl(affiliateUrl));
+    const parsedPrice = Number(body.priceRub);
+    const parsedDeliveryDays = Number(body.deliveryDaysMax);
+    const rawDeliveryLabel = String(body.deliveryLabel ?? '').trim();
     await upsertAffiliateOffer({
       id: typeof body.id === 'string' ? body.id : undefined,
       title,
       marketplace,
-      priceRub: Number(body.priceRub) || 900,
+      priceRub: parsedPrice || 900,
+      priceSource: Number.isFinite(parsedPrice) && parsedPrice > 0 ? 'manual' : 'default',
       rating: Number(body.rating) || 4.8,
       reviewsCount: Number(body.reviewsCount) || 0,
-      deliveryDaysMax: Number(body.deliveryDaysMax) || 4,
-      deliveryLabel: String(body.deliveryLabel ?? '').trim() || `до ${Number(body.deliveryDaysMax) || 4} дн.`,
+      deliveryDaysMax: parsedDeliveryDays || 4,
+      deliveryLabel: rawDeliveryLabel || `до ${parsedDeliveryDays || 4} дн.`,
+      deliverySource: rawDeliveryLabel ? 'manual' : 'default',
       keywords: String(body.keywords ?? ''),
       allergenTags: String(body.allergenTags ?? ''),
       affiliateUrl,
@@ -2229,15 +2267,19 @@ async function startServer() {
     }
     const marketplace: MarketplaceType = body.marketplace === 'wb' ? 'wb' : 'ozon';
     const explicitImageUrl = sanitizeImageUrlInput(body.imageUrl);
+    const parsedPrice = Number(body.priceRub);
+    const rawDeliveryLabel = String(body.deliveryLabel ?? '').trim();
     await upsertAffiliateOffer({
       id: req.params.id,
       title,
       marketplace,
-      priceRub: Number(body.priceRub) || 900,
+      priceRub: parsedPrice || 900,
+      priceSource: 'manual',
       rating: Number(body.rating) || 4.8,
       reviewsCount: Number(body.reviewsCount) || 0,
       deliveryDaysMax: Number(body.deliveryDaysMax) || 4,
-      deliveryLabel: String(body.deliveryLabel ?? '').trim() || `до ${Number(body.deliveryDaysMax) || 4} дн.`,
+      deliveryLabel: rawDeliveryLabel || `до ${Number(body.deliveryDaysMax) || 4} дн.`,
+      deliverySource: 'manual',
       keywords: String(body.keywords ?? ''),
       allergenTags: String(body.allergenTags ?? ''),
       affiliateUrl,
@@ -2287,10 +2329,11 @@ async function startServer() {
       const title = parts[0];
       const mpRaw = (parts[1] || 'ozon').toLowerCase();
       const marketplace: MarketplaceType = mpRaw.includes('wb') || mpRaw.includes('wild') ? 'wb' : 'ozon';
-      const priceRub = parts.length >= 4 ? Number(parts[2].replace(/[^\d]/g, '')) || 900 : 900;
+      const parsedBulkPrice = parts.length >= 4 ? Number(parts[2].replace(/[^\d]/g, '')) : 0;
+      const priceRub = parsedBulkPrice >= 100 ? parsedBulkPrice : 900;
       const rating = parts.length >= 5 ? Number(parts[3].replace(',', '.')) || 4.8 : 4.8;
       const reviewsCount = parts.length >= 6 ? Number(parts[4].replace(/[^\d]/g, '')) || 0 : 0;
-      const deliveryRaw = parts.length >= 7 ? parts[5] : '3';
+      const deliveryRaw = parts.length >= 7 ? parts[5] : '';
       const deliveryDaysMax = Number(deliveryRaw.replace(/[^\d]/g, '')) || 4;
       const deliveryLabel = /[а-яa-z]/i.test(deliveryRaw)
         ? deliveryRaw
@@ -2304,10 +2347,12 @@ async function startServer() {
         title,
         marketplace,
         priceRub,
+        priceSource: parsedBulkPrice >= 100 ? 'parsed' : 'default',
         rating,
         reviewsCount,
         deliveryDaysMax,
         deliveryLabel,
+        deliverySource: deliveryRaw ? 'parsed' : 'default',
         keywords,
         allergenTags,
         affiliateUrl: url,
@@ -2336,9 +2381,30 @@ async function startServer() {
 
     const { items, errors } = parseQuickOfferText(rawText);
     await runInBatches(items, 5, async (item) => {
-      const imageUrl = await resolveOgImageForUrl(item.affiliateUrl);
+      const meta = await enrichOfferMetadataFromUrl(item.affiliateUrl, item.marketplace);
+      const imageUrl = meta.imageUrl || (await resolveOgImageForUrl(item.affiliateUrl));
       await upsertAffiliateOffer({
         ...item,
+        priceRub: item.priceSource === 'default' && meta.priceRub ? meta.priceRub : item.priceRub,
+        priceSource:
+          item.priceSource === 'default' && meta.priceRub ? 'fetched' : item.priceSource,
+        deliveryDaysMax:
+          item.deliverySource === 'default' && meta.deliveryDaysMax
+            ? meta.deliveryDaysMax
+            : item.deliveryDaysMax,
+        deliveryLabel:
+          item.deliverySource === 'default' && meta.deliveryLabel
+            ? meta.deliveryLabel
+            : item.deliveryLabel,
+        deliverySource:
+          item.deliverySource === 'default' && meta.deliveryLabel
+            ? 'fetched'
+            : item.deliverySource,
+        rating: meta.rating ?? item.rating,
+        reviewsCount:
+          typeof meta.reviewsCount === 'number' && meta.reviewsCount > 0
+            ? meta.reviewsCount
+            : item.reviewsCount,
         imageUrl,
         sourceProvider: 'manual',
         isActive: true,
@@ -2349,6 +2415,90 @@ async function startServer() {
       addedCount: items.length,
       skippedCount: errors.length,
       errors,
+      state: await buildAdminState(),
+    });
+  });
+
+  app.post('/api/admin/offers/refresh-meta', requireAdmin, async (req, res) => {
+    const mode = req.body?.mode === 'missing' ? 'missing' : 'all';
+    const allOffers = await getAllAffiliateOffers();
+    const targets = allOffers.filter((offer) => {
+      if (!/^https?:\/\//i.test(offer.affiliateUrl)) return false;
+      if (mode === 'missing') {
+        return (
+          offer.priceSource === 'default' ||
+          offer.deliverySource === 'default' ||
+          !offer.imageUrl
+        );
+      }
+      return true;
+    });
+
+    let updatedPriceCount = 0;
+    let updatedDeliveryCount = 0;
+    let updatedImageCount = 0;
+    let antibotBlockedCount = 0;
+
+    await runInBatches(targets, 6, async (offer) => {
+      const meta = await enrichOfferMetadataFromUrl(offer.affiliateUrl, offer.marketplace);
+      if (meta.blockedByAntibot) {
+        antibotBlockedCount += 1;
+      }
+
+      const nextPriceRub = meta.priceRub ?? offer.priceRub;
+      const nextPriceSource = meta.priceRub ? 'fetched' : (offer.priceSource ?? 'default');
+      if (meta.priceRub) updatedPriceCount += 1;
+
+      const nextDeliveryLabel = meta.deliveryLabel ?? offer.deliveryLabel;
+      const nextDeliveryDaysMax = meta.deliveryDaysMax ?? offer.deliveryDaysMax;
+      const nextDeliverySource = meta.deliveryLabel
+        ? 'fetched'
+        : (offer.deliverySource ?? 'default');
+      if (meta.deliveryLabel) updatedDeliveryCount += 1;
+
+      const nextImageUrl = offer.imageUrl || meta.imageUrl || '';
+      if (!offer.imageUrl && meta.imageUrl) updatedImageCount += 1;
+
+      if (
+        meta.priceRub ||
+        meta.deliveryLabel ||
+        (!offer.imageUrl && meta.imageUrl) ||
+        meta.rating ||
+        meta.reviewsCount
+      ) {
+        await upsertAffiliateOffer({
+          id: offer.id,
+          title: offer.title,
+          marketplace: offer.marketplace,
+          priceRub: nextPriceRub,
+          priceSource: nextPriceSource,
+          rating: meta.rating ?? offer.rating,
+          reviewsCount:
+            typeof meta.reviewsCount === 'number' && meta.reviewsCount > 0
+              ? meta.reviewsCount
+              : offer.reviewsCount,
+          deliveryDaysMax: nextDeliveryDaysMax,
+          deliveryLabel: nextDeliveryLabel,
+          deliverySource: nextDeliverySource,
+          keywords: offer.keywords,
+          allergenTags: offer.allergenTags,
+          affiliateUrl: offer.affiliateUrl,
+          isUniversal: offer.isUniversal,
+          isActive: offer.isActive,
+          legalText: offer.legalText,
+          imageUrl: nextImageUrl,
+          sourceProvider: 'manual',
+          commissionLabel: offer.commissionLabel,
+        });
+      }
+    });
+
+    res.json({
+      totalProcessed: targets.length,
+      updatedPriceCount,
+      updatedDeliveryCount,
+      updatedImageCount,
+      antibotBlockedCount,
       state: await buildAdminState(),
     });
   });

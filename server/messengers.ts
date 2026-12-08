@@ -54,6 +54,7 @@ import {
   extractOffersFromTelegramPosts,
   fetchTelegramPostPreview,
 } from './telegramImport.ts';
+import { enrichOfferMetadataFromUrl } from './productMeta.ts';
 import {
   addDaysToIso,
   AUTO_EXCLUDE_DEADLINE_LABEL,
@@ -745,6 +746,30 @@ function shortenGiftLabel(title: string, maxLen = 62): string {
   return `${lastSpace > 18 ? cut.slice(0, lastSpace) : cut}…`;
 }
 
+function getPublicBaseUrl(): string {
+  const candidates = [process.env.PUBLIC_URL, process.env.APP_URL];
+  for (const raw of candidates) {
+    const val = raw?.trim().replace(/\/+$/, '') || '';
+    if (
+      val &&
+      /^https?:\/\//i.test(val) &&
+      val !== 'MY_APP_URL' &&
+      !/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(val)
+    ) {
+      return val;
+    }
+  }
+  return 'https://santa.cuddle.su';
+}
+
+function buildOfferOutboundUrl(item: RecommendedGiftItem): string {
+  const direct = item.affiliateUrl.trim();
+  if (!item.isSearchFallback && item.id && !item.id.startsWith('fallback-')) {
+    return `${getPublicBaseUrl()}/api/gift-go/${encodeURIComponent(item.id)}`;
+  }
+  return direct;
+}
+
 export async function sendGiftRecommendationCards(
   channel: 'telegram' | 'max',
   chatId: string,
@@ -766,15 +791,28 @@ export async function sendGiftRecommendationCards(
       const item = top[idx];
       const num = numEmojis[idx] ?? `${idx + 1}.`;
       const mpShort = item.marketplace === 'wb' ? 'WB' : 'Ozon';
-      const priceText = item.isSearchFallback ? '800–1000 ₽' : `${item.priceRub} ₽`;
-      const safeHref = escapeTgAttr(item.affiliateUrl.trim());
+      const hasRealPrice = !item.isSearchFallback && item.priceSource !== 'default';
+      const hasRealDelivery =
+        !item.isSearchFallback &&
+        item.deliverySource !== 'default' &&
+        Boolean(item.deliveryLabel?.trim());
+
+      const outboundUrl = buildOfferOutboundUrl(item);
+      const safeHref = escapeTgAttr(outboundUrl);
       const legalLine = item.legalText?.trim()
         ? `\n<i>${escapeTgHtml(item.legalText.trim())}</i>`
         : '';
 
-      const linkText = item.isSearchFallback
-        ? `${shortenGiftLabel(item.title, 48)} (${mpShort} · ${priceText})`
-        : `${mpShort} · ${priceText}`;
+      let linkText: string;
+      if (item.isSearchFallback) {
+        linkText = `${shortenGiftLabel(item.title, 48)} (${mpShort} · 800–1000 ₽)`;
+      } else {
+        const parts: string[] = [mpShort];
+        if (hasRealPrice) parts.push(`${item.priceRub} ₽`);
+        if (hasRealDelivery) parts.push(item.deliveryLabel.trim());
+        if (!hasRealPrice && !hasRealDelivery) parts.push('открыть товар');
+        linkText = parts.join(' · ');
+      }
 
       const cardHtml = `${num} <a href="${safeHref}">${escapeTgHtml(linkText)}</a>${legalLine}`;
       const isLast = idx === top.length - 1;
@@ -790,7 +828,7 @@ export async function sendGiftRecommendationCards(
         'HTML',
         {
           is_disabled: false,
-          url: item.affiliateUrl.trim(),
+          url: outboundUrl,
           prefer_small_media: true,
           show_above_text: false,
         },
@@ -806,11 +844,12 @@ export async function sendGiftRecommendationCards(
 
   const giftButtons: ButtonRows = top.map((item, idx) => {
     const mpShort = item.marketplace === 'wb' ? 'WB' : 'Ozon';
-    const priceLabel = item.isSearchFallback ? '' : ` · ${item.priceRub} ₽`;
+    const hasRealPrice = !item.isSearchFallback && item.priceSource !== 'default';
+    const priceLabel = hasRealPrice ? ` · ${item.priceRub} ₽` : '';
     return [
       {
         text: `🛒 ${idx + 1}. ${shortenGiftLabel(item.title, 26)} (${mpShort}${priceLabel})`,
-        url: item.affiliateUrl.trim(),
+        url: buildOfferOutboundUrl(item),
       },
     ];
   });
@@ -822,9 +861,17 @@ export async function sendGiftRecommendationCards(
     const num = numEmojis[idx] ?? `${idx + 1}.`;
     const { hook, description } = describeGiftOfferForSanta(item);
     const shortDesc = item.shortDescription?.trim() || description;
-    const priceText = item.isSearchFallback ? '800–1000 ₽' : `${item.priceRub} ₽`;
+    const priceText = item.isSearchFallback
+      ? '800–1000 ₽'
+      : item.priceSource === 'default'
+        ? `цена на ${item.marketplace === 'wb' ? 'WB' : 'Ozon'}`
+        : `${item.priceRub} ₽`;
+    const deliveryText =
+      !item.isSearchFallback && item.deliverySource !== 'default' && item.deliveryLabel?.trim()
+        ? ` · ${item.deliveryLabel.trim()}`
+        : '';
     const legalLine = item.legalText?.trim() ? `\n    (${item.legalText.trim()})` : '';
-    return `${num} ${shortenGiftLabel(item.title, 62)} — ${priceText}\n    ${hook}. ${shortDesc}${legalLine}`;
+    return `${num} ${shortenGiftLabel(item.title, 62)} — ${priceText}${deliveryText}\n    ${hook}. ${shortDesc}${legalLine}`;
   });
   const plainText =
     `🎁 Подходящие варианты подарка\n\n` +
@@ -4047,19 +4094,52 @@ export function startTelegramPolling(): void {
 
                 const savedTitles: string[] = [];
                 for (const item of parsed.items) {
-                  const itemImage =
+                  let itemImage =
                     'imageUrl' in item && typeof item.imageUrl === 'string' && item.imageUrl
                       ? item.imageUrl
                       : resolvedPhotoUrl;
+                  let priceRub = item.priceRub;
+                  let priceSource = item.priceSource;
+                  let deliveryDaysMax = item.deliveryDaysMax;
+                  let deliveryLabel = item.deliveryLabel;
+                  let deliverySource = item.deliverySource;
+                  let rating = item.rating;
+                  let reviewsCount = item.reviewsCount;
+
+                  if (priceSource === 'default' || deliverySource === 'default' || !itemImage) {
+                    const fetched = await enrichOfferMetadataFromUrl(
+                      item.affiliateUrl,
+                      item.marketplace,
+                    );
+                    if (fetched.priceRub && priceSource === 'default') {
+                      priceRub = fetched.priceRub;
+                      priceSource = 'fetched';
+                    }
+                    if (fetched.deliveryLabel && deliverySource === 'default') {
+                      deliveryLabel = fetched.deliveryLabel;
+                      deliveryDaysMax = fetched.deliveryDaysMax ?? deliveryDaysMax;
+                      deliverySource = 'fetched';
+                    }
+                    if (fetched.rating) rating = fetched.rating;
+                    if (typeof fetched.reviewsCount === 'number' && fetched.reviewsCount > 0) {
+                      reviewsCount = fetched.reviewsCount;
+                    }
+                    if (!itemImage && fetched.imageUrl) {
+                      itemImage = fetched.imageUrl;
+                    }
+                  }
+
                   await upsertAffiliateOffer({
                     id: deterministicTelegramOfferId(item.affiliateUrl),
                     title: item.title,
                     marketplace: item.marketplace,
-                    priceRub: item.priceRub,
-                    rating: item.rating,
-                    reviewsCount: item.reviewsCount,
-                    deliveryDaysMax: item.deliveryDaysMax,
-                    deliveryLabel: item.deliveryLabel,
+                    priceRub,
+                    priceSource,
+                    rating,
+                    reviewsCount,
+                    deliveryDaysMax,
+                    deliveryLabel,
+                    deliverySource,
                     keywords: item.keywords,
                     allergenTags: item.allergenTags,
                     affiliateUrl: item.affiliateUrl,

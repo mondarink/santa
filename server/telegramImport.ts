@@ -2,12 +2,16 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { upsertAffiliateOffer } from './db.ts';
 import { parseQuickOfferText, type ParsedQuickOffer } from './gifts.ts';
+import { enrichOfferMetadataFromUrl } from './productMeta.ts';
 
 export interface TelegramChannelImportResult {
   channel: string;
   postsScanned: number;
   importedCount: number;
   skippedCount: number;
+  enrichedPriceCount?: number;
+  enrichedDeliveryCount?: number;
+  antibotBlockedCount?: number;
   errors: string[];
 }
 
@@ -162,14 +166,19 @@ export function extractPostsFromTelegramWebHtml(html: string): ParsedTelegramPos
           .replace(/\s+/g, ' ')
           .trim()
       : '';
-    const pDescHasPrice = Boolean(pDesc && /\d[\d\s]*\s*(?:₽|руб)/i.test(pDesc));
+    const pDescHasMeta = Boolean(
+      pDesc &&
+        /(?:\d[\d\s]*\s*(?:₽|руб)|достав|завтра|послезавтра|\d{1,2}\s*(?:декабр|дек\b|январ|янв\b))/i.test(
+          pDesc,
+        ),
+    );
 
     if (previewHrefMatch?.[1]) {
       const pHref = decodeHtmlEntities(previewHrefMatch[1]).trim();
       if (/^https?:\/\//i.test(pHref) && !/^https?:\/\/(?:t\.me|telegram\.me)\//i.test(pHref)) {
         const extraHeading = [
           pTitle && !text.includes(pTitle) ? pTitle : '',
-          pDescHasPrice && !text.includes(pDesc) ? pDesc : '',
+          pDescHasMeta && !text.includes(pDesc) ? pDesc : '',
         ]
           .filter(Boolean)
           .join(' ');
@@ -458,29 +467,67 @@ export async function importOffersFromTelegramChannel(
   const { items, errors } = extractOffersFromTelegramPosts(collectedPosts);
   const toSave = items.slice(0, 250);
 
-  for (let i = 0; i < toSave.length; i += 10) {
-    const chunk = toSave.slice(i, i + 10);
+  let enrichedPriceCount = 0;
+  let enrichedDeliveryCount = 0;
+  let antibotBlockedCount = 0;
+
+  for (let i = 0; i < toSave.length; i += 6) {
+    const chunk = toSave.slice(i, i + 6);
     await Promise.all(
-      chunk.map((item) =>
-        upsertAffiliateOffer({
+      chunk.map(async (item) => {
+        let priceRub = item.priceRub;
+        let priceSource = item.priceSource;
+        let deliveryDaysMax = item.deliveryDaysMax;
+        let deliveryLabel = item.deliveryLabel;
+        let deliverySource = item.deliverySource;
+        let rating = item.rating;
+        let reviewsCount = item.reviewsCount;
+        let imageUrl = item.imageUrl;
+
+        if (priceSource === 'default' || deliverySource === 'default' || !imageUrl) {
+          const fetched = await enrichOfferMetadataFromUrl(item.affiliateUrl, item.marketplace);
+          if (fetched.blockedByAntibot) antibotBlockedCount += 1;
+          if (fetched.priceRub && priceSource === 'default') {
+            priceRub = fetched.priceRub;
+            priceSource = 'fetched';
+            enrichedPriceCount += 1;
+          }
+          if (fetched.deliveryLabel && deliverySource === 'default') {
+            deliveryLabel = fetched.deliveryLabel;
+            deliveryDaysMax = fetched.deliveryDaysMax ?? deliveryDaysMax;
+            deliverySource = 'fetched';
+            enrichedDeliveryCount += 1;
+          }
+          if (fetched.rating) rating = fetched.rating;
+          if (typeof fetched.reviewsCount === 'number' && fetched.reviewsCount > 0) {
+            reviewsCount = fetched.reviewsCount;
+          }
+          if (!imageUrl && fetched.imageUrl) {
+            imageUrl = fetched.imageUrl;
+          }
+        }
+
+        await upsertAffiliateOffer({
           id: deterministicTelegramOfferId(item.affiliateUrl),
           title: item.title,
           marketplace: item.marketplace,
-          priceRub: item.priceRub,
-          rating: item.rating,
-          reviewsCount: item.reviewsCount,
-          deliveryDaysMax: item.deliveryDaysMax,
-          deliveryLabel: item.deliveryLabel,
+          priceRub,
+          priceSource,
+          rating,
+          reviewsCount,
+          deliveryDaysMax,
+          deliveryLabel,
+          deliverySource,
           keywords: item.keywords,
           allergenTags: item.allergenTags,
           affiliateUrl: item.affiliateUrl,
           legalText: item.legalText,
-          imageUrl: item.imageUrl,
+          imageUrl,
           sourceProvider: 'manual',
           isUniversal: item.isUniversal,
           isActive: true,
-        }),
-      ),
+        });
+      }),
     );
   }
 
@@ -489,6 +536,9 @@ export async function importOffersFromTelegramChannel(
     postsScanned: collectedPosts.length,
     importedCount: toSave.length,
     skippedCount: errors.length,
+    enrichedPriceCount,
+    enrichedDeliveryCount,
+    antibotBlockedCount,
     errors: errors.slice(0, 15),
   };
 }
