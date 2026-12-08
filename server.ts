@@ -123,7 +123,7 @@ import {
   parseQuickOfferText,
 } from './server/gifts.ts';
 import { importOffersFromTelegramChannel } from './server/telegramImport.ts';
-import { enrichOfferMetadataFromUrl } from './server/productMeta.ts';
+import { enrichOfferMetadataFromUrl, parseDeliveryHint } from './server/productMeta.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2499,6 +2499,235 @@ async function startServer() {
       updatedDeliveryCount,
       updatedImageCount,
       antibotBlockedCount,
+      state: await buildAdminState(),
+    });
+  });
+
+  app.post('/api/admin/offers/batch-meta', requireAdmin, async (req, res) => {
+    const rawUpdates = Array.isArray(req.body?.updates) ? req.body.updates : [];
+    if (rawUpdates.length === 0) {
+      res.status(400).json({ error: 'Нет строк для обновления.' });
+      return;
+    }
+
+    const allOffers = await getAllAffiliateOffers();
+    const byId = new Map(allOffers.map((o) => [o.id, o]));
+    let updatedCount = 0;
+
+    for (const item of rawUpdates.slice(0, 300)) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const id = String(rec.id ?? '').trim();
+      const existing = byId.get(id);
+      if (!existing) continue;
+
+      const rawPrice = Number(rec.priceRub);
+      const hasValidPrice = Number.isFinite(rawPrice) && rawPrice >= 100 && rawPrice <= 20000;
+      const nextPriceRub = hasValidPrice ? Math.round(rawPrice) : existing.priceRub;
+      const priceChanged = hasValidPrice && nextPriceRub !== existing.priceRub;
+
+      const rawDelivery = typeof rec.deliveryLabel === 'string' ? rec.deliveryLabel.trim() : '';
+      const deliveryChanged = Boolean(rawDelivery && rawDelivery !== existing.deliveryLabel);
+      const parsedDel = rawDelivery ? parseDeliveryHint(rawDelivery) : null;
+      const nextDeliveryLabel = rawDelivery ? rawDelivery.slice(0, 60) : existing.deliveryLabel;
+      const nextDeliveryDaysMax = parsedDel?.deliveryDaysMax ?? existing.deliveryDaysMax;
+
+      if (!priceChanged && !deliveryChanged) continue;
+
+      await upsertAffiliateOffer({
+        id: existing.id,
+        title: existing.title,
+        marketplace: existing.marketplace,
+        priceRub: nextPriceRub,
+        priceSource: priceChanged ? 'manual' : existing.priceSource,
+        rating: existing.rating,
+        reviewsCount: existing.reviewsCount,
+        deliveryDaysMax: nextDeliveryDaysMax,
+        deliveryLabel: nextDeliveryLabel,
+        deliverySource: deliveryChanged ? 'manual' : existing.deliverySource,
+        keywords: existing.keywords,
+        allergenTags: existing.allergenTags,
+        affiliateUrl: existing.affiliateUrl,
+        isUniversal: existing.isUniversal,
+        isActive: existing.isActive,
+        legalText: existing.legalText,
+        imageUrl: existing.imageUrl,
+        sourceProvider: 'manual',
+        commissionLabel: existing.commissionLabel,
+      });
+      updatedCount += 1;
+    }
+
+    res.json({
+      updatedCount,
+      state: await buildAdminState(),
+    });
+  });
+
+  app.post('/api/admin/offers/match-text-meta', requireAdmin, async (req, res) => {
+    const rawText = String(req.body?.rawText ?? '').trim();
+    if (!rawText) {
+      res.status(400).json({ error: 'Вставьте список товаров с ценами или сроками доставки.' });
+      return;
+    }
+
+    const allOffers = await getAllAffiliateOffers();
+    const normTokens = (str: string) =>
+      str
+        .toLowerCase()
+        .replace(/ё/g, 'е')
+        .replace(/[^a-zа-я0-9]+/gi, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 3);
+
+    const offerIndex = allOffers.map((offer) => ({
+      offer,
+      tokens: new Set(normTokens(offer.title)),
+    }));
+
+    // Group lines into logical entries (either one-line items or multi-line copied Ozon cards)
+    const rawLines = rawText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    interface ParsedMetaChunk {
+      url?: string;
+      priceRub?: number;
+      deliveryLabel?: string;
+      deliveryDaysMax?: number;
+      text: string;
+    }
+
+    const chunks: ParsedMetaChunk[] = [];
+    let pendingLines: string[] = [];
+
+    const extractLinePrice = (line: string): number | undefined => {
+      const m = line.match(/(\d[\d\s\u00a0\u202f]{1,5})\s*(?:₽|руб\.?|р(?:\b|(?=\s|$)))/i);
+      if (!m?.[1]) return undefined;
+      const n = Math.round(Number(m[1].replace(/[\s\u00a0\u202f]/g, '')));
+      return n >= 100 && n <= 20000 ? n : undefined;
+    };
+
+    const flushPending = () => {
+      if (pendingLines.length === 0) return;
+      const joined = pendingLines.join(' ').trim();
+      const urlM = joined.match(/https?:\/\/[^\s"'<>]+/i);
+      const price = extractLinePrice(joined);
+      const del = parseDeliveryHint(joined);
+      if (urlM || price || del) {
+        chunks.push({
+          url: urlM?.[0]?.replace(/[),.;]+$/, ''),
+          priceRub: price,
+          deliveryLabel: del?.deliveryLabel,
+          deliveryDaysMax: del?.deliveryDaysMax,
+          text: joined,
+        });
+      }
+      pendingLines = [];
+    };
+
+    for (const line of rawLines) {
+      const hasUrl = /https?:\/\/\S+/i.test(line);
+      const hasPrice = extractLinePrice(line) !== undefined;
+      const hasDel = parseDeliveryHint(line) !== null;
+      const hasEnoughWords = normTokens(line).length >= 2;
+
+      // Single self-contained line (e.g. "Кофе Bushido 847 ₽ 13 дек" or "Набор чая 890 ₽ https://ozon.ru/p/...")
+      if ((hasUrl || (hasPrice && hasEnoughWords)) && pendingLines.length === 0) {
+        pendingLines.push(line);
+        flushPending();
+        continue;
+      }
+
+      pendingLines.push(line);
+      if (hasUrl || (pendingLines.length >= 2 && (hasPrice || hasDel))) {
+        // If this line closes a multi-line card (contains price or delivery or URL), wait one line only if title hasn't appeared yet
+        const joinedSoFar = pendingLines.join(' ');
+        if (normTokens(joinedSoFar).length >= 2 && (extractLinePrice(joinedSoFar) || parseDeliveryHint(joinedSoFar))) {
+          flushPending();
+        }
+      }
+    }
+    flushPending();
+
+    let matchedCount = 0;
+    let updatedPriceCount = 0;
+    let updatedDeliveryCount = 0;
+    const matchedIds = new Set<string>();
+
+    for (const chunk of chunks) {
+      if (!chunk.priceRub && !chunk.deliveryLabel) continue;
+
+      let matchedOffer = chunk.url
+        ? allOffers.find((o) => o.affiliateUrl.trim() === chunk.url)
+        : undefined;
+
+      if (!matchedOffer) {
+        const cTokens = normTokens(chunk.text);
+        if (cTokens.length === 0) continue;
+        let bestScore = 0;
+        let bestCandidate: (typeof offerIndex)[number] | null = null;
+        for (const entry of offerIndex) {
+          let hits = 0;
+          for (const t of cTokens) {
+            if (entry.tokens.has(t)) hits += 1;
+          }
+          if (hits === 0) continue;
+          const score = hits / Math.max(1, Math.min(cTokens.length, entry.tokens.size));
+          if (hits >= 2 && score > bestScore) {
+            bestScore = score;
+            bestCandidate = entry;
+          } else if (hits === 1 && cTokens.length <= 3 && entry.tokens.size <= 3 && score > bestScore) {
+            bestScore = score;
+            bestCandidate = entry;
+          }
+        }
+        if (bestCandidate && bestScore >= 0.34) {
+          matchedOffer = bestCandidate.offer;
+        }
+      }
+
+      if (!matchedOffer || matchedIds.has(matchedOffer.id)) continue;
+      matchedIds.add(matchedOffer.id);
+      matchedCount += 1;
+
+      const nextPriceRub = chunk.priceRub ?? matchedOffer.priceRub;
+      const nextPriceSource = chunk.priceRub ? 'parsed' : matchedOffer.priceSource;
+      if (chunk.priceRub) updatedPriceCount += 1;
+
+      const nextDeliveryLabel = chunk.deliveryLabel ?? matchedOffer.deliveryLabel;
+      const nextDeliveryDaysMax = chunk.deliveryDaysMax ?? matchedOffer.deliveryDaysMax;
+      const nextDeliverySource = chunk.deliveryLabel ? 'parsed' : matchedOffer.deliverySource;
+      if (chunk.deliveryLabel) updatedDeliveryCount += 1;
+
+      await upsertAffiliateOffer({
+        id: matchedOffer.id,
+        title: matchedOffer.title,
+        marketplace: matchedOffer.marketplace,
+        priceRub: nextPriceRub,
+        priceSource: nextPriceSource,
+        rating: matchedOffer.rating,
+        reviewsCount: matchedOffer.reviewsCount,
+        deliveryDaysMax: nextDeliveryDaysMax,
+        deliveryLabel: nextDeliveryLabel,
+        deliverySource: nextDeliverySource,
+        keywords: matchedOffer.keywords,
+        allergenTags: matchedOffer.allergenTags,
+        affiliateUrl: matchedOffer.affiliateUrl,
+        isUniversal: matchedOffer.isUniversal,
+        isActive: matchedOffer.isActive,
+        legalText: matchedOffer.legalText,
+        imageUrl: matchedOffer.imageUrl,
+        sourceProvider: 'manual',
+        commissionLabel: matchedOffer.commissionLabel,
+      });
+    }
+
+    res.json({
+      matchedCount,
+      updatedPriceCount,
+      updatedDeliveryCount,
       state: await buildAdminState(),
     });
   });

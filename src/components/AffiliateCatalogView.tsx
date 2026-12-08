@@ -150,6 +150,19 @@ export function AffiliateCatalogView({
     antibotBlockedCount: number;
   } | null>(null);
   const [refreshMetaError, setRefreshMetaError] = useState<string | null>(null);
+  const [showBatchEditor, setShowBatchEditor] = useState(false);
+  const [batchEdits, setBatchEdits] = useState<
+    Record<string, { priceRub: string; deliveryLabel: string }>
+  >({});
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchMsg, setBatchMsg] = useState<string | null>(null);
+  const [pasteMetaText, setPasteMetaText] = useState('');
+  const [pasteMetaBusy, setPasteMetaBusy] = useState(false);
+  const [pasteMetaResult, setPasteMetaResult] = useState<{
+    matchedCount: number;
+    updatedPriceCount: number;
+    updatedDeliveryCount: number;
+  } | null>(null);
   const [localClickAdds, setLocalClickAdds] = useState<Record<string, number>>({});
   const [quickText, setQuickText] = useState('');
   const [quickBusy, setQuickBusy] = useState(false);
@@ -555,6 +568,108 @@ export function AffiliateCatalogView({
       setRefreshMetaError('Ошибка соединения при обновлении цен.');
     } finally {
       setRefreshMetaBusy(false);
+    }
+  };
+
+  const openBatchEditor = () => {
+    const nextState = !showBatchEditor;
+    setShowBatchEditor(nextState);
+    setBatchMsg(null);
+    setPasteMetaResult(null);
+    if (nextState) {
+      const init: Record<string, { priceRub: string; deliveryLabel: string }> = {};
+      for (const o of offers) {
+        init[o.id] = {
+          priceRub: o.priceSource === 'default' ? '' : String(o.priceRub),
+          deliveryLabel: o.deliverySource === 'default' ? '' : o.deliveryLabel,
+        };
+      }
+      setBatchEdits(init);
+    }
+  };
+
+  const handleSaveBatchMeta = async () => {
+    setBatchBusy(true);
+    setBatchMsg(null);
+    try {
+      const updates: Array<{ id: string; priceRub?: number; deliveryLabel?: string }> = [];
+      for (const offer of offers) {
+        const edited = batchEdits[offer.id];
+        if (!edited) continue;
+        const p = Number(edited.priceRub.replace(/[^\d]/g, ''));
+        const d = edited.deliveryLabel.trim();
+        const pricePayload = p >= 100 && p <= 20000 ? p : undefined;
+        const deliveryPayload = d || undefined;
+        if (pricePayload !== undefined || deliveryPayload !== undefined) {
+          updates.push({
+            id: offer.id,
+            ...(pricePayload !== undefined ? { priceRub: pricePayload } : {}),
+            ...(deliveryPayload !== undefined ? { deliveryLabel: deliveryPayload } : {}),
+          });
+        }
+      }
+      if (updates.length === 0) {
+        setBatchMsg('Введите хотя бы одну цену или срок доставки перед сохранением.');
+        return;
+      }
+      const res = await fetch('/api/admin/offers/batch-meta', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ updates }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBatchMsg(data.error || 'Не удалось сохранить изменения.');
+        return;
+      }
+      if (data.state) {
+        onStateUpdated(data.state as AdminStateResponse);
+      }
+      setBatchMsg(`Сохранено изменений: ${Number(data.updatedCount || 0)}.`);
+    } catch {
+      setBatchMsg('Ошибка сети при сохранении таблицы.');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleMatchTextMeta = async () => {
+    if (!pasteMetaText.trim()) return;
+    setPasteMetaBusy(true);
+    setPasteMetaResult(null);
+    setBatchMsg(null);
+    try {
+      const res = await fetch('/api/admin/offers/match-text-meta', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ rawText: pasteMetaText }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setBatchMsg(data.error || 'Не удалось распознать список.');
+        return;
+      }
+      setPasteMetaResult({
+        matchedCount: Number(data.matchedCount || 0),
+        updatedPriceCount: Number(data.updatedPriceCount || 0),
+        updatedDeliveryCount: Number(data.updatedDeliveryCount || 0),
+      });
+      if (data.state) {
+        const nextAdmin = data.state as AdminStateResponse;
+        onStateUpdated(nextAdmin);
+        const refreshed: Record<string, { priceRub: string; deliveryLabel: string }> = {};
+        for (const o of nextAdmin.offers) {
+          refreshed[o.id] = {
+            priceRub: o.priceSource === 'default' ? '' : String(o.priceRub),
+            deliveryLabel: o.deliverySource === 'default' ? '' : o.deliveryLabel,
+          };
+        }
+        setBatchEdits(refreshed);
+      }
+    } catch {
+      setBatchMsg('Ошибка сети при распознавании списка.');
+    } finally {
+      setPasteMetaBusy(false);
     }
   };
 
@@ -1273,15 +1388,29 @@ export function AffiliateCatalogView({
 
           <div className="flex flex-wrap items-center gap-2">
             {offers.length > 0 && (
-              <button
-                type="button"
-                disabled={refreshMetaBusy}
-                onClick={() => void handleRefreshCatalogMeta('all')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-800 bg-[#F8F6F1] hover:bg-stone-200/80 border border-stone-300/80 disabled:opacity-50 rounded-xl transition-colors"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${refreshMetaBusy ? 'animate-spin' : ''}`} />
-                {refreshMetaBusy ? 'Проверяем WB/Ozon...' : 'Подтянуть цены и доставку'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={openBatchEditor}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl border transition-colors ${
+                    showBatchEditor
+                      ? 'bg-slate-900 border-slate-900 text-white'
+                      : 'text-slate-800 bg-[#F8F6F1] hover:bg-stone-200/80 border-stone-300/80'
+                  }`}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  {showBatchEditor ? 'Скрыть таблицу цен' : 'Таблица цен и сроков'}
+                </button>
+                <button
+                  type="button"
+                  disabled={refreshMetaBusy}
+                  onClick={() => void handleRefreshCatalogMeta('all')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-800 bg-[#F8F6F1] hover:bg-stone-200/80 border border-stone-300/80 disabled:opacity-50 rounded-xl transition-colors"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshMetaBusy ? 'animate-spin' : ''}`} />
+                  {refreshMetaBusy ? 'Проверяем Ozon...' : 'Подтянуть с Ozon'}
+                </button>
+              </>
             )}
             <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs">
               {(
@@ -1313,15 +1442,154 @@ export function AffiliateCatalogView({
         )}
 
         {refreshMetaResult && (
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 space-y-1">
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 space-y-1.5">
             <div className="font-bold">
               Проверено товаров: {refreshMetaResult.totalProcessed} · обновлено цен: {refreshMetaResult.updatedPriceCount} · сроков доставки: {refreshMetaResult.updatedDeliveryCount} · фото: {refreshMetaResult.updatedImageCount}
             </div>
-            {refreshMetaResult.antibotBlockedCount > 0 && (
-              <div className="text-[11px] text-amber-800">
-                Ozon вернул антибот-защиту (HTTP 403/капчу) на {refreshMetaResult.antibotBlockedCount} ссылках — для них точную цену можно вписать рядом со ссылкой при импорте («Кофе 840 ₽ https://ozon.ru/...») или отредактировать карандашом ✎.
+            {(refreshMetaResult.antibotBlockedCount > 0 ||
+              (refreshMetaResult.updatedPriceCount === 0 && refreshMetaResult.totalProcessed > 0)) && (
+              <div className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 leading-relaxed">
+                <strong>Почему Ozon не отдал цену и дату:</strong> Ozon ставит серверную антибот-защиту (403/JS-проверку) на запросы с сервера, а срок доставки зависит от вашего ПВЗ в браузере. Самый быстрый способ — нажмите кнопку{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!showBatchEditor) openBatchEditor();
+                  }}
+                  className="underline font-bold"
+                >
+                  «Таблица цен и сроков»
+                </button>{' '}
+                выше: можно скопировать карточки прямо со страницы Ozon (Избранное / Ozon Тренды) или быстро проставить цены в одной таблице.
               </div>
             )}
+          </div>
+        )}
+
+        {showBatchEditor && offers.length > 0 && (
+          <div className="p-4 rounded-2xl bg-[#F8F6F1] border border-stone-300/80 space-y-4">
+            <div className="space-y-2">
+              <div className="text-xs font-extrabold text-slate-900">
+                Способ 1 — Вставить цены и сроки прямо из текста / скопированных карточек Ozon
+              </div>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Откройте ваш список товаров в браузере на Ozon (где вы уже авторизованы и выбран Красноярск), выделите и скопируйте карточки (или впишите строками вида{' '}
+                <code className="px-1 bg-white rounded">Кофе Bushido Sensei 847 ₽ 13 дек</code>) — система сама найдёт нужные товары в каталоге и обновит цены и сроки:
+              </p>
+              <textarea
+                rows={4}
+                value={pasteMetaText}
+                onChange={(e) => setPasteMetaText(e.target.value)}
+                placeholder={
+                  'Кофе Bushido Sensei 847 ₽ 13 декабря\n' +
+                  'Щётка для авто со скребком 790 ₽ завтра'
+                }
+                className="w-full p-2.5 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-400"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {pasteMetaResult ? (
+                  <span className="text-xs font-bold text-emerald-800">
+                    Совпало товаров: {pasteMetaResult.matchedCount} · обновлено цен: {pasteMetaResult.updatedPriceCount} · сроков: {pasteMetaResult.updatedDeliveryCount}
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-slate-500">
+                    Можно вставлять и вместе с ссылкой `https://ozon.ru/p/...`, и просто по названию.
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={pasteMetaBusy || !pasteMetaText.trim()}
+                  onClick={() => void handleMatchTextMeta()}
+                  className="px-3.5 py-1.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-xl transition-colors"
+                >
+                  {pasteMetaBusy ? 'Распознаём...' : 'Применить из текста'}
+                </button>
+              </div>
+            </div>
+
+            <div className="border-t border-stone-300/70 pt-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-extrabold text-slate-900">
+                  Способ 2 — Быстрая таблица ({filteredOffers.length} товаров)
+                </div>
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={() => void handleSaveBatchMeta()}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold text-white bg-[#E54B5E] hover:bg-[#D43B4E] disabled:opacity-50 rounded-xl transition-colors"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  {batchBusy ? 'Сохраняем...' : 'Сохранить всю таблицу'}
+                </button>
+              </div>
+
+              {batchMsg && (
+                <div className="text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                  {batchMsg}
+                </div>
+              )}
+
+              <div className="max-h-[420px] overflow-y-auto bg-white rounded-xl border border-stone-200 divide-y divide-stone-100">
+                {filteredOffers.map((offer, idx) => {
+                  const rowVal = batchEdits[offer.id] ?? {
+                    priceRub: offer.priceSource === 'default' ? '' : String(offer.priceRub),
+                    deliveryLabel: offer.deliverySource === 'default' ? '' : offer.deliveryLabel,
+                  };
+                  return (
+                    <div
+                      key={offer.id}
+                      className="grid grid-cols-1 sm:grid-cols-12 items-center gap-2 px-3 py-2 text-xs"
+                    >
+                      <div className="sm:col-span-7 min-w-0 flex items-center gap-2">
+                        <span className="text-[11px] text-slate-400 w-5 shrink-0">{idx + 1}.</span>
+                        <span className="truncate font-semibold text-slate-900">{offer.title}</span>
+                        {/^https?:\/\//i.test(offer.affiliateUrl) && (
+                          <a
+                            href={offer.affiliateUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => trackAdminOfferClick(offer.id)}
+                            title="Открыть на Ozon, посмотреть цену и дату доставки"
+                            className="text-[#005BFF] hover:underline shrink-0 inline-flex items-center gap-0.5 text-[11px] font-bold"
+                          >
+                            ↗
+                          </a>
+                        )}
+                      </div>
+                      <div className="sm:col-span-2">
+                        <input
+                          type="number"
+                          min={100}
+                          max={20000}
+                          placeholder="~900 ₽"
+                          value={rowVal.priceRub}
+                          onChange={(e) =>
+                            setBatchEdits((prev) => ({
+                              ...prev,
+                              [offer.id]: { ...rowVal, priceRub: e.target.value },
+                            }))
+                          }
+                          className="w-full px-2.5 py-1 text-xs border border-slate-300 rounded-lg tabular-nums"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <input
+                          type="text"
+                          placeholder="напр. 13 дек"
+                          value={rowVal.deliveryLabel}
+                          onChange={(e) =>
+                            setBatchEdits((prev) => ({
+                              ...prev,
+                              [offer.id]: { ...rowVal, deliveryLabel: e.target.value },
+                            }))
+                          }
+                          className="w-full px-2.5 py-1 text-xs border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
 

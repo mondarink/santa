@@ -13,6 +13,7 @@ export interface EnrichedProductMeta {
   deliveryLabel?: string;
   imageUrl?: string;
   blockedByAntibot?: boolean;
+  lastHttpStatus?: number;
 }
 
 function isRestrictedIpAddress(ip: string): boolean {
@@ -295,6 +296,25 @@ async function fetchHttpText(
     }
 
     const body = (await res.text()).slice(0, 450_000);
+    // Follow HTML <meta http-equiv="refresh"> or JS location redirect if short redirect page
+    if (res.ok && body.length < 18_000 && !/<meta\s+property=["']og:title["']/i.test(body)) {
+      const metaRefresh = body.match(
+        /<meta[^>]*http-equiv=["']refresh["'][^>]*content=["'][^"']*url=([^"'\s>]+)/i,
+      );
+      const jsLoc = body.match(
+        /(?:window\.)?location\.(?:replace|href)\s*(?:=|\()\s*["'](https?:\/\/[^"']+)["']/i,
+      );
+      const nextHref = metaRefresh?.[1] || jsLoc?.[1];
+      if (nextHref) {
+        try {
+          currentUrl = new URL(decodeHtmlEntities(nextHref), hopSafe.href).href;
+          continue;
+        } catch {
+          // ignore malformed redirect URL
+        }
+      }
+    }
+
     return {
       ok: res.ok,
       status: res.status,
@@ -592,16 +612,18 @@ function extractMetaFromHtmlOrJson(body: string, baseUrl: string): EnrichedProdu
 }
 
 function mergeMeta(base: EnrichedProductMeta, incoming: EnrichedProductMeta): EnrichedProductMeta {
+  const nextPrice = base.priceRub ?? incoming.priceRub;
   return {
     resolvedUrl: incoming.resolvedUrl || base.resolvedUrl,
     title: base.title || incoming.title,
-    priceRub: base.priceRub ?? incoming.priceRub,
+    priceRub: nextPrice,
     rating: base.rating ?? incoming.rating,
     reviewsCount: base.reviewsCount ?? incoming.reviewsCount,
     deliveryDaysMax: base.deliveryDaysMax ?? incoming.deliveryDaysMax,
     deliveryLabel: base.deliveryLabel ?? incoming.deliveryLabel,
     imageUrl: base.imageUrl || incoming.imageUrl,
-    blockedByAntibot: base.blockedByAntibot && incoming.blockedByAntibot,
+    blockedByAntibot: nextPrice ? false : Boolean(base.blockedByAntibot || incoming.blockedByAntibot),
+    lastHttpStatus: incoming.lastHttpStatus ?? base.lastHttpStatus,
   };
 }
 
@@ -640,6 +662,7 @@ export async function enrichOfferMetadataFromUrl(
       3800,
     );
     if (tgRes.finalUrl) resolvedUrl = tgRes.finalUrl;
+    if (tgRes.status) merged.lastHttpStatus = tgRes.status;
 
     const wbAfterRedirect = resolvedUrl.match(/wildberries\.ru\/catalog\/(\d+)/i);
     if (wbAfterRedirect?.[1]) {
@@ -651,6 +674,7 @@ export async function enrichOfferMetadataFromUrl(
       merged = mergeMeta(merged, {
         ...extractMetaFromHtmlOrJson(tgRes.body, resolvedUrl),
         resolvedUrl,
+        lastHttpStatus: tgRes.status,
       });
     } else if (isAntibotChallenge(tgRes.status, tgRes.body)) {
       merged.blockedByAntibot = true;
@@ -666,6 +690,7 @@ export async function enrichOfferMetadataFromUrl(
     try {
       const curlRes = await fetchViaCurl(resolvedUrl, chromeUa, 4200);
       if (curlRes.finalUrl) resolvedUrl = curlRes.finalUrl;
+      if (curlRes.status) merged.lastHttpStatus = curlRes.status;
 
       const wbAfterCurl = resolvedUrl.match(/wildberries\.ru\/catalog\/(\d+)/i);
       if (wbAfterCurl?.[1]) {
@@ -675,9 +700,13 @@ export async function enrichOfferMetadataFromUrl(
 
       if (curlRes.body && !isAntibotChallenge(curlRes.status, curlRes.body)) {
         const extracted = extractMetaFromHtmlOrJson(curlRes.body, resolvedUrl);
-        merged = mergeMeta(merged, { ...extracted, resolvedUrl, blockedByAntibot: false });
+        merged = mergeMeta(merged, {
+          ...extracted,
+          resolvedUrl,
+          lastHttpStatus: curlRes.status,
+        });
       } else if (isAntibotChallenge(curlRes.status, curlRes.body)) {
-        merged.blockedByAntibot = merged.blockedByAntibot !== false;
+        merged.blockedByAntibot = true;
       }
     } catch {
       // Ignore
@@ -694,7 +723,13 @@ export async function enrichOfferMetadataFromUrl(
           const apiRes = await fetchViaCurl(entryUrl, chromeUa, 3800);
           if (apiRes.ok && apiRes.body && !isAntibotChallenge(apiRes.status, apiRes.body)) {
             const extractedApi = extractMetaFromHtmlOrJson(apiRes.body, resolvedUrl);
-            merged = mergeMeta(merged, { ...extractedApi, resolvedUrl, blockedByAntibot: false });
+            merged = mergeMeta(merged, {
+              ...extractedApi,
+              resolvedUrl,
+              lastHttpStatus: apiRes.status,
+            });
+          } else if (isAntibotChallenge(apiRes.status, apiRes.body)) {
+            merged.blockedByAntibot = true;
           }
         }
       } catch {
