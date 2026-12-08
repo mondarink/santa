@@ -1492,7 +1492,7 @@ export function AffiliateCatalogView({
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-600">
-                        <strong>Анкеты:</strong> {pp.interests} · {pp.wishes}
+                        <strong>Анкета:</strong> {pp.interests} · {pp.wishes}
                       </div>
                       {pp.recommendations.length > 0 ? (
                         <div className="space-y-1 pt-0.5">

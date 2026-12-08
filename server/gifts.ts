@@ -138,6 +138,22 @@ const STOP_WORDS = new Set([
   'хочется',
   'нравится',
   'порадует',
+  'сюрприз',
+  'сюрпризу',
+  'сюрприза',
+  'усмотрение',
+  'угодно',
+  'вкус',
+  'предпочтений',
+  'предпочтения',
+  'удиви',
+  'удивите',
+  'тест',
+  'крутой',
+  'крутая',
+  'крутое',
+  'крутые',
+  'крутую',
 ]);
 
 const EXCLUSION_SYNONYMS: Array<[string, string[]]> = [
@@ -179,7 +195,7 @@ const TOPIC_CLUSTERS: Array<{ id: string; label: string; stems: string[] }> = [
   { id: 'sweets', label: 'сладости и ПП', stems: ['какао', 'шоколад', 'зефир', 'пряник', 'марципан', 'пастил', 'конфет', 'сладост', 'крем-мед', 'печень', 'брауни', 'батончик', 'протеин', 'без сахар'] },
   { id: 'games', label: 'игры и хобби', stems: ['настол', 'головолом', 'пазл', 'шахмат', 'нарды', 'лото', 'мафия'] },
   { id: 'sport', label: 'спорт и прогулки', stems: ['бегов', 'бафф', 'спорт', 'фитнес', 'протеин', 'вело', 'мультитул', 'туризм', 'поход', 'перчат'] },
-  { id: 'decor', label: 'декор и интерьер', stems: ['растен', 'кашпо', 'керамик', 'елочн', 'гирлянд', 'декор', 'подсвеч', 'новогодн', 'фонарь', 'под елк'] },
+  { id: 'decor', label: 'декор и интерьер', stems: ['растен', 'кашпо', 'керамик', 'елочн', 'гирлянд', 'декор', 'подсвеч', 'фонарь', 'под елк', 'украшен'] },
 ];
 
 export function isNewYearThemedOffer(offer: Pick<AffiliateOffer, 'title' | 'keywords'>): boolean {
@@ -331,16 +347,53 @@ function isOfferBlocked(offer: AffiliateOffer, forbiddenStems: string[]): boolea
   return false;
 }
 
+const SURPRISE_GENERIC_TOKENS = new Set([
+  'разное',
+  'мелочи',
+  'мелочь',
+  'уют',
+  'дом',
+  'тепло',
+  'атмосфера',
+  'настроение',
+  'все',
+  'ничего',
+  'нет',
+]);
+
+function stripExclusionsAndSurpriseBoilerplate(text: string): string {
+  return normalizeRu(text)
+    .replace(
+      /(?:^|[\s,(.;])(?:без|кроме|нельзя|не\s+ем|не\s+пью|не\s+люблю|аллерги[яюи]\s+(?:на\s+)?)[a-zа-я0-9-]+(?:\s+(?:и|или|[a-zа-я0-9-]+)){0,3}/gi,
+      ' ',
+    )
+    .replace(/любой\s+приятный\s+новогодний\s+сюрприз(?:\s*\(тест\))?/gi, ' ')
+    .replace(
+      /новогодний\s+сюрприз|на\s+усмотрение(?:\s+санты)?|что\s+угодно|на\s+(?:твой|ваш)\s+вкус|без\s+предпочтений|удиви(?:те)?|приятные\s+мелочи|сюрприз/gi,
+      ' ',
+    );
+}
+
 function isSurpriseIntent(interests: string, wishes: string): boolean {
   const combined = normalizeRu(`${interests} ${wishes}`);
-  if (
+  const hasSurprisePhrase =
     /сюрприз|на усмотрение|что угодно|на твой вкус|на ваш вкус|без предпочтений|удиви/.test(
       combined,
-    )
-  ) {
+    );
+
+  const concreteTokens = tokenizeRu(
+    stripExclusionsAndSurpriseBoilerplate(`${interests} ${wishes}`),
+  ).filter((t) => !SURPRISE_GENERIC_TOKENS.has(t));
+
+  if (concreteTokens.length > 0) {
+    return false;
+  }
+
+  if (hasSurprisePhrase) {
     return true;
   }
-  return tokenizeRu(combined).length <= 1;
+
+  return tokenizeRu(combined).filter((t) => !SURPRISE_GENERIC_TOKENS.has(t)).length <= 1;
 }
 
 function buildSearchQueryForRecipient(recipient: RecipientProfileInput, surprise: boolean): string {
@@ -466,9 +519,9 @@ export function matchGiftOffersWithDiagnostics(
   const allRecipientTokens = Array.from(new Set([...wishTokens, ...interestTokens]));
   const recipientStems = allRecipientTokens.map((t) => getStem(t)).filter((s) => s.length >= 3);
 
-  // Detect active semantic clusters in wishes vs interests separately
-  const wishNormalized = normalizeRu(recipient.wishes);
-  const interestNormalized = normalizeRu(recipient.interests);
+  // Detect active semantic clusters in wishes vs interests separately (excluding negative clauses & surprise boilerplate)
+  const wishNormalized = stripExclusionsAndSurpriseBoilerplate(recipient.wishes);
+  const interestNormalized = stripExclusionsAndSurpriseBoilerplate(recipient.interests);
   const wishClusterIds = new Set<string>();
   const interestClusterIds = new Set<string>();
   for (const cluster of TOPIC_CLUSTERS) {
