@@ -194,11 +194,22 @@ export function extractPostsFromTelegramWebHtml(html: string): ParsedTelegramPos
 
     // Extract first photo URL (message photo or link preview photo)
     let photoUrl = '';
-    const photoMatch = chunk.match(
-      /(?:tgme_widget_message_photo_wrap|tgme_widget_message_link_preview_image|link_preview_right_image|link_preview_image)[^>]*style="[^"]*background-image:url\(['"]?(https?:\/\/[^'")]+)['"]?\)/i,
+    const photoTagMatch = chunk.match(
+      /<[^>]+(?:tgme_widget_message_photo_wrap|tgme_widget_message_link_preview_image|link_preview_right_image|link_preview_image)[^>]*>/i,
     );
-    if (photoMatch?.[1]) {
-      photoUrl = decodeHtmlEntities(photoMatch[1]).trim();
+    const bgMatch = photoTagMatch?.[0]?.match(
+      /background-image:\s*url\(\s*['"]?(https?:\/\/[^'")\s]+)['"]?\s*\)/i,
+    );
+    if (bgMatch?.[1]) {
+      photoUrl = decodeHtmlEntities(bgMatch[1]).trim();
+    } else {
+      const imgMatch =
+        photoTagMatch?.[0]?.match(/\bsrc=["'](https?:\/\/[^"']+)["']/i) ??
+        chunk.match(/<img[^>]+class="[^"]*link_preview[^"]*"[^>]+src=["'](https?:\/\/[^"']+)["']/i) ??
+        chunk.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["'][^>]+class="[^"]*link_preview[^"]*"/i);
+      if (imgMatch?.[1]) {
+        photoUrl = decodeHtmlEntities(imgMatch[1]).trim();
+      }
     }
 
     // Extract inline URL buttons

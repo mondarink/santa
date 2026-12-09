@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -765,7 +766,14 @@ function getPublicBaseUrl(): string {
 function buildOfferOutboundUrl(item: RecommendedGiftItem): string {
   const direct = item.affiliateUrl.trim();
   if (!item.isSearchFallback && item.id && !item.id.startsWith('fallback-')) {
-    return `${getPublicBaseUrl()}/api/gift-go/${encodeURIComponent(item.id)}`;
+    const sig = crypto
+      .createHash('sha1')
+      .update(
+        `${item.title}|${item.priceRub}|${item.priceSource ?? ''}|${item.deliveryLabel}|${item.imageUrl ?? ''}`,
+      )
+      .digest('hex')
+      .slice(0, 6);
+    return `${getPublicBaseUrl()}/api/gift-go/${encodeURIComponent(item.id)}?v=${sig}`;
   }
   return direct;
 }
@@ -836,7 +844,7 @@ export async function sendGiftRecommendationCards(
       );
       if (ok) sent += 1;
       if (!isLast) {
-        await new Promise((r) => setTimeout(r, 80));
+        await new Promise((r) => setTimeout(r, 160));
       }
     }
     return sent;

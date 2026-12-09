@@ -716,6 +716,14 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  const escapeHtmlAttr = (value: string): string =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
   app.get('/api/gift-go/:id', async (req, res) => {
     const offerId = String(req.params.id ?? '').trim().slice(0, 80);
     if (!offerId || offerId.startsWith('fallback-')) {
@@ -736,12 +744,128 @@ async function startServer() {
         ua,
       );
 
-    if (!isPreviewOrBot) {
-      try {
-        await incrementAffiliateOfferClick(offer.id);
-      } catch (err) {
-        console.warn('[GiftGo] Error incrementing click:', err);
+    if (isPreviewOrBot) {
+      let effectiveOffer = offer;
+      if (!effectiveOffer.imageUrl) {
+        try {
+          const fetched = await Promise.race([
+            enrichOfferMetadataFromUrl(effectiveOffer.affiliateUrl, effectiveOffer.marketplace),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2400)),
+          ]);
+          if (fetched) {
+            const nextImageUrl = effectiveOffer.imageUrl || fetched.imageUrl || '';
+            const validPrice =
+              typeof fetched.priceRub === 'number' &&
+              fetched.priceRub >= 100 &&
+              fetched.priceRub <= 20000
+                ? fetched.priceRub
+                : undefined;
+            const nextPriceRub =
+              effectiveOffer.priceSource === 'default' && validPrice
+                ? validPrice
+                : effectiveOffer.priceRub;
+            const nextPriceSource =
+              effectiveOffer.priceSource === 'default' && validPrice
+                ? 'fetched'
+                : effectiveOffer.priceSource;
+            const nextDeliveryLabel =
+              effectiveOffer.deliverySource === 'default' && fetched.deliveryLabel
+                ? fetched.deliveryLabel
+                : effectiveOffer.deliveryLabel;
+            const nextDeliveryDays =
+              effectiveOffer.deliverySource === 'default' && fetched.deliveryDaysMax
+                ? fetched.deliveryDaysMax
+                : effectiveOffer.deliveryDaysMax;
+            const nextDeliverySource =
+              effectiveOffer.deliverySource === 'default' && fetched.deliveryLabel
+                ? 'fetched'
+                : effectiveOffer.deliverySource;
+
+            if (
+              nextImageUrl !== (effectiveOffer.imageUrl || '') ||
+              nextPriceRub !== effectiveOffer.priceRub ||
+              nextDeliveryLabel !== effectiveOffer.deliveryLabel
+            ) {
+              effectiveOffer = await upsertAffiliateOffer({
+                ...effectiveOffer,
+                priceRub: nextPriceRub,
+                priceSource: nextPriceSource,
+                deliveryDaysMax: nextDeliveryDays,
+                deliveryLabel: nextDeliveryLabel,
+                deliverySource: nextDeliverySource,
+                imageUrl: nextImageUrl,
+              });
+            }
+          }
+        } catch {
+          // Always fall back to DB fields cleanly
+        }
       }
+
+      const mpName = effectiveOffer.marketplace === 'wb' ? 'Wildberries' : 'Ozon';
+      const descParts: string[] = [];
+      if (effectiveOffer.priceSource && effectiveOffer.priceSource !== 'default') {
+        descParts.push(`${effectiveOffer.priceRub} ₽`);
+      }
+      if (
+        effectiveOffer.deliverySource &&
+        effectiveOffer.deliverySource !== 'default' &&
+        effectiveOffer.deliveryLabel?.trim()
+      ) {
+        descParts.push(effectiveOffer.deliveryLabel.trim());
+      }
+      if (effectiveOffer.rating) {
+        descParts.push(`★${effectiveOffer.rating.toFixed(1)}`);
+      }
+      if (descParts.length <= 1) {
+        descParts.push(`Подарок для Тайного Санты на ${mpName}`);
+      }
+
+      const titleText = effectiveOffer.title?.trim() || `Товар на ${mpName}`;
+      const descText = descParts.join(' · ');
+      const imageUrl =
+        effectiveOffer.imageUrl && /^https?:\/\/\S+/i.test(effectiveOffer.imageUrl)
+          ? effectiveOffer.imageUrl.trim()
+          : '';
+      const rawVersion = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+      const versionSuffix = /^[a-z0-9_-]{1,24}$/i.test(rawVersion) ? `?v=${rawVersion}` : '';
+      const selfUrl = `https://santa.cuddle.su/api/gift-go/${encodeURIComponent(effectiveOffer.id)}${versionSuffix}`;
+
+      const html = `<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>${escapeHtmlAttr(titleText)}</title>
+  <meta name="description" content="${escapeHtmlAttr(descText)}" />
+  <meta property="og:type" content="product" />
+  <meta property="og:site_name" content="${escapeHtmlAttr(mpName)}" />
+  <meta property="og:title" content="${escapeHtmlAttr(titleText)}" />
+  <meta property="og:description" content="${escapeHtmlAttr(descText)}" />
+  <meta property="og:url" content="${escapeHtmlAttr(selfUrl)}" />
+  ${imageUrl ? `<meta property="og:image" content="${escapeHtmlAttr(imageUrl)}" />` : ''}
+  <meta name="twitter:card" content="${imageUrl ? 'summary_large_image' : 'summary'}" />
+  <meta name="twitter:title" content="${escapeHtmlAttr(titleText)}" />
+  <meta name="twitter:description" content="${escapeHtmlAttr(descText)}" />
+  ${imageUrl ? `<meta name="twitter:image" content="${escapeHtmlAttr(imageUrl)}" />` : ''}
+</head>
+<body>
+  <p><a href="${escapeHtmlAttr(effectiveOffer.affiliateUrl)}">${escapeHtmlAttr(titleText)}</a></p>
+</body>
+</html>`;
+
+      res
+        .status(200)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .setHeader('Cache-Control', 'public, max-age=300')
+        .send(html);
+      return;
+    }
+
+    try {
+      await incrementAffiliateOfferClick(offer.id);
+    } catch (err) {
+      console.warn('[GiftGo] Error incrementing click:', err);
     }
 
     res.redirect(302, offer.affiliateUrl);
