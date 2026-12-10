@@ -938,24 +938,23 @@ export async function sendGiftRecommendationCards(
         item.deliverySource !== 'default' &&
         Boolean(item.deliveryLabel?.trim());
 
-      const shortTitle = shortenGiftLabel(item.title, 62);
       const metaBits: string[] = [];
       if (hasRealPrice) {
         metaBits.push(`${item.priceRub} ₽`);
       } else if (item.isSearchFallback) {
         metaBits.push('800–1000 ₽');
-      } else {
-        metaBits.push(mpShort);
       }
       if (hasRealDelivery) {
         metaBits.push(item.deliveryLabel.trim());
-      } else if (!hasRealPrice && item.rating) {
-        metaBits.push(`★${item.rating.toFixed(1)}`);
       }
 
       const targetUrl =
         previewMode === 'direct' ? item.affiliateUrl.trim() : buildOfferOutboundUrl(item);
-      const linkLabel = `${shortTitle} · ${metaBits.join(' · ')}`;
+      const linkLabel = item.isSearchFallback
+        ? `${shortenGiftLabel(item.title, 62)} · ${metaBits.join(' · ')}`
+        : metaBits.length > 0
+          ? `Открыть на ${mpShort} · ${metaBits.join(' · ')}`
+          : `Открыть на ${mpShort}`;
       const safeHref = escapeTgAttr(targetUrl);
       const legalLine = item.legalText?.trim()
         ? `\n<i>${escapeTgHtml(item.legalText.trim())}</i>`

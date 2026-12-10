@@ -3393,14 +3393,13 @@ async function startServer() {
 
     const previewMode: 'tracked' | 'direct' =
       settings.affiliate?.telegramPreviewMode === 'direct' ? 'direct' : 'tracked';
+    const mpShort = offer.marketplace === 'wb' ? 'WB' : 'Ozon';
     const hasRealPrice = offer.priceSource && offer.priceSource !== 'default';
     const hasRealDelivery =
       offer.deliverySource && offer.deliverySource !== 'default' && Boolean(offer.deliveryLabel?.trim());
     const metaParts: string[] = [];
     if (hasRealPrice) metaParts.push(`${offer.priceRub} ₽`);
-    else metaParts.push(offer.marketplace === 'wb' ? 'WB' : 'Ozon');
     if (hasRealDelivery) metaParts.push(offer.deliveryLabel.trim());
-    else if (!hasRealPrice && offer.rating) metaParts.push(`★${offer.rating.toFixed(1)}`);
 
     const targetUrl =
       previewMode === 'direct'
@@ -3426,9 +3425,8 @@ async function startServer() {
       v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const escAttr = (v: string) =>
       v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const cleanTitle = offer.title.replace(/\s+/g, ' ').trim();
-    const shortTitle = cleanTitle.length > 62 ? `${cleanTitle.slice(0, 61)}…` : cleanTitle;
-    const linkLabel = `${shortTitle} · ${metaParts.join(' · ')}`;
+    const linkLabel =
+      metaParts.length > 0 ? `Открыть на ${mpShort} · ${metaParts.join(' · ')}` : `Открыть на ${mpShort}`;
     const legalLine = offer.legalText?.trim() ? `\n<i>${escHtml(offer.legalText.trim())}</i>` : '';
     const messageHtml = `1️⃣ <a href="${escAttr(targetUrl)}">${escHtml(linkLabel)}</a>${legalLine}`;
 
