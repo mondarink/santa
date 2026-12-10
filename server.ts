@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { spawn } from 'child_process';
 import crypto from 'crypto';
 import dns from 'dns';
 import express from 'express';
@@ -79,11 +80,13 @@ import {
   wipeTestParticipants,
 } from './server/db.ts';
 import {
+  buildOfferOutboundUrl,
   buildWavePartitions,
   buildWaveSummaryForParticipant,
   formatGiftStatusRussian,
   formatMarketplaceLabel,
   getEffectiveMaxBotUsername,
+  getPublicBaseUrl,
   isMaxEnabled,
   isTelegramEnabled,
   notifyParticipant,
@@ -104,6 +107,7 @@ import {
   sendMaxText,
   sendParticipantTgCardToAdmin,
   sendTelegramText,
+  sendTelegramTextDetailed,
   startMaxPolling,
   startPickupDayReminderLoop,
   startTelegramPolling,
@@ -463,7 +467,7 @@ async function startServer() {
   await initDatabase();
 
   const app = express();
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '8mb' }));
 
   if (isTelegramEnabled()) {
     startTelegramPolling();
@@ -727,6 +731,208 @@ async function startServer() {
 
   const bgOfferEnrichLastTry = new Map<string, number>();
 
+  interface TgCrawlerHit {
+    ts: number;
+    kind: 'og' | 'image';
+    offerId: string;
+    ua: string;
+    ipHint: string;
+    imageMode?: 'local' | 'cdn' | 'thumb';
+  }
+  const tgCrawlerHits: TgCrawlerHit[] = [];
+
+  function recordTgCrawlerHit(hit: Omit<TgCrawlerHit, 'ts'>): void {
+    tgCrawlerHits.unshift({
+      ts: Date.now(),
+      ...hit,
+      ua: hit.ua.slice(0, 120),
+      ipHint: hit.ipHint.slice(0, 48),
+    });
+    if (tgCrawlerHits.length > 20) {
+      tgCrawlerHits.length = 20;
+    }
+  }
+
+  function detectRawImageMime(buf: Buffer): 'image/jpeg' | 'image/png' | 'image/webp' | null {
+    if (buf.length < 12) return null;
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+    if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+      return 'image/webp';
+    }
+    return null;
+  }
+
+  async function convertWebpToJpeg(buf: Buffer): Promise<Buffer | null> {
+    return new Promise((resolve) => {
+      try {
+        const child = spawn('ffmpeg', [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-f',
+          'webp',
+          '-i',
+          'pipe:0',
+          '-frames:v',
+          '1',
+          '-f',
+          'image2',
+          '-vcodec',
+          'mjpeg',
+          '-q:v',
+          '3',
+          'pipe:1',
+        ]);
+        const chunks: Buffer[] = [];
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+            resolve(null);
+          }
+        }, 3000);
+
+        child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+        child.on('error', () => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve(null);
+          }
+        });
+        child.on('close', (code) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (code === 0 && chunks.length > 0) {
+            const out = Buffer.concat(chunks);
+            if (detectRawImageMime(out) === 'image/jpeg') {
+              resolve(out);
+              return;
+            }
+          }
+          resolve(null);
+        });
+        child.stdin.write(buf);
+        child.stdin.end();
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  interface CachedProxyImage {
+    buffer: Buffer;
+    mime: string;
+    expiresAt: number;
+    source: 'local' | 'cdn';
+    imageUrl: string;
+  }
+  const giftImageProxyCache = new Map<string, CachedProxyImage>();
+
+  async function resolveGiftImageBinary(offer: {
+    id: string;
+    title: string;
+    keywords: string;
+    marketplace: MarketplaceType;
+    priceRub: number;
+    priceSource?: 'default' | 'parsed' | 'fetched' | 'manual';
+    imageUrl?: string;
+  }): Promise<{ buffer: Buffer; mime: string; mode: 'local' | 'cdn' | 'thumb' }> {
+    const rawImg = offer.imageUrl?.trim() || '';
+
+    // 1. Local stored photo (/api/gift-photo/...)
+    const localMatch = rawImg.match(/\/api\/gift-photo\/([a-zA-Z0-9._-]+\.(?:jpg|jpeg|png|webp))(?:\?.*)?$/i);
+    if (localMatch?.[1]) {
+      const localPath = path.join(process.cwd(), 'data', 'offer-photos', localMatch[1]);
+      if (fs.existsSync(localPath)) {
+        try {
+          const buf = fs.readFileSync(localPath);
+          const mime = detectRawImageMime(buf);
+          if (mime) {
+            return { buffer: buf, mime, mode: 'local' };
+          }
+        } catch {
+          // fallback below
+        }
+      }
+    }
+
+    // 2. Cached CDN image
+    const cached = giftImageProxyCache.get(offer.id);
+    if (cached && cached.imageUrl === rawImg && cached.expiresAt > Date.now()) {
+      return { buffer: cached.buffer, mime: cached.mime, mode: cached.source };
+    }
+
+    // 3. External CDN URL fetch (fast 1.5s timeout so Telegram crawler never times out)
+    if (rawImg && /^https?:\/\/\S+/i.test(rawImg)) {
+      try {
+        const safeUrl = await isPublicHttpUrlSafe(rawImg);
+        if (safeUrl) {
+          const referer =
+            offer.marketplace === 'wb' ? 'https://www.wildberries.ru/' : 'https://www.ozon.ru/';
+          const imgRes = await fetch(safeUrl.href, {
+            method: 'GET',
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              Accept: 'image/jpeg,image/png,image/webp,image/*,*/*;q=0.8',
+              Referer: referer,
+            },
+            signal: AbortSignal.timeout(1500),
+          });
+          if (imgRes.ok) {
+            const ab = await imgRes.arrayBuffer();
+            if (ab.byteLength > 256 && ab.byteLength <= 5 * 1024 * 1024) {
+              let buf: Buffer = Buffer.from(ab);
+              let mime = detectRawImageMime(buf);
+              if (mime === 'image/webp') {
+                const jpg = await convertWebpToJpeg(buf);
+                if (jpg) {
+                  buf = jpg;
+                  mime = 'image/jpeg';
+                }
+              }
+              if (mime) {
+                if (giftImageProxyCache.size >= 120) {
+                  const oldestKey = giftImageProxyCache.keys().next().value;
+                  if (oldestKey) giftImageProxyCache.delete(oldestKey);
+                }
+                giftImageProxyCache.set(offer.id, {
+                  buffer: buf,
+                  mime,
+                  expiresAt: Date.now() + 30 * 60 * 1000,
+                  source: 'cdn',
+                  imageUrl: rawImg,
+                });
+                return { buffer: buf, mime, mode: 'cdn' };
+              }
+            }
+          }
+        }
+      } catch {
+        // Fallback to generated square thumbnail
+      }
+    }
+
+    // 4. Clean 240x240 generated PNG fallback
+    const png = renderGiftOfferThumbPng({
+      id: offer.id,
+      title: offer.title,
+      keywords: offer.keywords,
+      marketplace: offer.marketplace === 'wb' ? 'wb' : 'ozon',
+      priceRub: offer.priceRub,
+      priceSource: offer.priceSource,
+    });
+    return { buffer: png, mime: 'image/png', mode: 'thumb' };
+  }
+
   app.get('/api/gift-photo/:filename', (req, res) => {
     const rawName = String(req.params.filename ?? '').trim();
     if (!/^[a-zA-Z0-9._-]+\.(?:jpg|jpeg|png|webp)$/i.test(rawName)) {
@@ -744,6 +950,44 @@ async function startServer() {
     res.setHeader('Content-Type', mime);
     res.setHeader('Cache-Control', 'public, max-age=86400');
     res.sendFile(filePath);
+  });
+
+  app.get('/api/gift-image/:id', async (req, res) => {
+    const rawId = String(req.params.id ?? '')
+      .replace(/\.(?:png|jpe?g)$/i, '')
+      .trim()
+      .slice(0, 80);
+    if (!rawId || rawId.startsWith('fallback-')) {
+      res.status(404).send('Not found');
+      return;
+    }
+    const offer = await getAffiliateOfferById(rawId);
+    if (!offer) {
+      res.status(404).send('Not found');
+      return;
+    }
+    const resolved = await resolveGiftImageBinary(offer);
+    const ua = String(req.headers['user-agent'] ?? '');
+    if (
+      /telegrambot|twitterbot|facebookexternalhit|vkshare|whatsapp|slackbot|discordbot|applebot|bot\b|crawler|spider|preview|curl|wget/i.test(
+        ua,
+      )
+    ) {
+      recordTgCrawlerHit({
+        kind: 'image',
+        offerId: offer.id,
+        ua,
+        ipHint: String(req.headers['x-forwarded-for'] ?? req.socket?.remoteAddress ?? ''),
+        imageMode: resolved.mode,
+      });
+    }
+    res
+      .status(200)
+      .setHeader('Content-Type', resolved.mime)
+      .setHeader('Content-Length', String(resolved.buffer.length))
+      .setHeader('X-Gift-Image-Mode', resolved.mode)
+      .setHeader('Cache-Control', 'public, max-age=3600')
+      .send(resolved.buffer);
   });
 
   app.get(['/api/gift-thumb/:id.png', '/api/gift-thumb/:id'], async (req, res) => {
@@ -793,6 +1037,13 @@ async function startServer() {
       );
 
     if (isPreviewOrBot) {
+      recordTgCrawlerHit({
+        kind: 'og',
+        offerId: offer.id,
+        ua,
+        ipHint: String(req.headers['x-forwarded-for'] ?? req.socket?.remoteAddress ?? ''),
+      });
+
       const mpName = offer.marketplace === 'wb' ? 'Wildberries' : 'Ozon';
       const descParts: string[] = [];
       if (offer.priceSource && offer.priceSource !== 'default') {
@@ -818,14 +1069,14 @@ async function startServer() {
       const descText = descParts.join(' · ');
       const rawVersion = typeof req.query.v === 'string' ? req.query.v.trim() : '';
       const versionSuffix = /^[a-z0-9_-]{1,24}$/i.test(rawVersion) ? `?v=${rawVersion}` : '';
+      const publicBase = getPublicBaseUrl();
       const externalImageUrl =
         offer.imageUrl && /^https?:\/\/\S+/i.test(offer.imageUrl)
           ? offer.imageUrl.trim()
           : '';
-      const fallbackThumbUrl = `https://santa.cuddle.su/api/gift-thumb/${encodeURIComponent(offer.id)}.png${versionSuffix}`;
-      const imageUrl = externalImageUrl || fallbackThumbUrl;
-      const isGeneratedThumb = !externalImageUrl;
-      const selfUrl = `https://santa.cuddle.su/api/gift-go/${encodeURIComponent(offer.id)}${versionSuffix}`;
+      const proxiedImageUrl = `${publicBase}/api/gift-image/${encodeURIComponent(offer.id)}.png${versionSuffix}`;
+      const hasExternalOrLocalImg = Boolean(externalImageUrl);
+      const selfUrl = `${publicBase}/api/gift-go/${encodeURIComponent(offer.id)}${versionSuffix}`;
 
       const html = `<!doctype html>
 <html lang="ru">
@@ -839,12 +1090,12 @@ async function startServer() {
   <meta property="og:title" content="${escapeHtmlAttr(titleText)}" />
   <meta property="og:description" content="${escapeHtmlAttr(descText)}" />
   <meta property="og:url" content="${escapeHtmlAttr(selfUrl)}" />
-  <meta property="og:image" content="${escapeHtmlAttr(imageUrl)}" />
-  ${isGeneratedThumb ? '<meta property="og:image:type" content="image/png" />\n  <meta property="og:image:width" content="320" />\n  <meta property="og:image:height" content="160" />' : ''}
-  <meta name="twitter:card" content="summary_large_image" />
+  <meta property="og:image" content="${escapeHtmlAttr(proxiedImageUrl)}" />
+  ${!hasExternalOrLocalImg ? '<meta property="og:image:type" content="image/png" />\n  <meta property="og:image:width" content="240" />\n  <meta property="og:image:height" content="240" />' : ''}
+  <meta name="twitter:card" content="summary" />
   <meta name="twitter:title" content="${escapeHtmlAttr(titleText)}" />
   <meta name="twitter:description" content="${escapeHtmlAttr(descText)}" />
-  <meta name="twitter:image" content="${escapeHtmlAttr(imageUrl)}" />
+  <meta name="twitter:image" content="${escapeHtmlAttr(proxiedImageUrl)}" />
 </head>
 <body>
   <h1>${escapeHtmlAttr(titleText)}</h1>
@@ -2226,6 +2477,7 @@ async function startServer() {
       disclosureNote: 'Реклама · Партнёрская подборка организатора',
       ozonSearchDeeplinkTemplate: '',
       wbSearchDeeplinkTemplate: '',
+      telegramPreviewMode: 'tracked' as const,
     };
     if (patch.affiliate && typeof patch.affiliate === 'object') {
       const ap = patch.affiliate as Record<string, unknown>;
@@ -2234,6 +2486,12 @@ async function startServer() {
         if (!s) return '';
         return /^https?:\/\//i.test(s) ? s : '';
       };
+      const nextPreviewMode: 'tracked' | 'direct' =
+        ap.telegramPreviewMode === 'direct'
+          ? 'direct'
+          : ap.telegramPreviewMode === 'tracked'
+            ? 'tracked'
+            : (nextAffiliate.telegramPreviewMode ?? 'tracked');
       nextAffiliate = {
         enabled: typeof ap.enabled === 'boolean' ? ap.enabled : nextAffiliate.enabled,
         disclosureNote:
@@ -2248,6 +2506,7 @@ async function startServer() {
           ap.wbSearchDeeplinkTemplate !== undefined
             ? sanitizeTpl(ap.wbSearchDeeplinkTemplate)
             : nextAffiliate.wbSearchDeeplinkTemplate,
+        telegramPreviewMode: nextPreviewMode,
       };
     }
 
@@ -3025,6 +3284,238 @@ async function startServer() {
       { limit: 3, affiliateSettings: settings.affiliate },
     );
     res.json({ interests, wishes, ...result });
+  });
+
+  app.post('/api/admin/offers/:id/photo', requireAdmin, async (req, res) => {
+    const offerId = String(req.params.id ?? '').trim().slice(0, 80);
+    const offer = await getAffiliateOfferById(offerId);
+    if (!offer) {
+      res.status(404).json({ error: 'Товар не найден.' });
+      return;
+    }
+
+    const rawDataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+    const match = rawDataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i);
+    if (!match) {
+      res.status(400).json({ error: 'Ожидается изображение JPEG, PNG или WebP.' });
+      return;
+    }
+
+    let buf: Buffer;
+    try {
+      buf = Buffer.from(match[2], 'base64');
+    } catch {
+      res.status(400).json({ error: 'Не удалось прочитать файл изображения.' });
+      return;
+    }
+    if (!buf.length || buf.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Размер фото не должен превышать 5 МБ.' });
+      return;
+    }
+
+    let mime = detectRawImageMime(buf);
+    if (!mime) {
+      res.status(400).json({ error: 'Файл не похож на корректное фото JPEG, PNG или WebP.' });
+      return;
+    }
+
+    if (mime === 'image/webp') {
+      const converted = await convertWebpToJpeg(buf);
+      if (converted) {
+        buf = converted;
+        mime = 'image/jpeg';
+      }
+    }
+
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+    const hash = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 12);
+    const fileName = `upload-${hash}.${ext}`;
+    const photosDir = path.join(process.cwd(), 'data', 'offer-photos');
+    fs.mkdirSync(photosDir, { recursive: true });
+    fs.writeFileSync(path.join(photosDir, fileName), buf);
+
+    const nextImageUrl = `${getPublicBaseUrl()}/api/gift-photo/${fileName}`;
+    giftImageProxyCache.delete(offer.id);
+
+    await upsertAffiliateOffer({
+      ...offer,
+      imageUrl: nextImageUrl,
+      sourceProvider: 'manual',
+    });
+
+    res.json({
+      ok: true,
+      imageUrl: nextImageUrl,
+      state: await buildAdminState(),
+    });
+  });
+
+  app.get('/api/admin/offers/tg-preview-status', requireAdmin, async (_req, res) => {
+    const settings = await getSettings();
+    res.json({
+      ok: true,
+      previewMode: settings.affiliate?.telegramPreviewMode === 'direct' ? 'direct' : 'tracked',
+      recentHits: tgCrawlerHits.slice(0, 15),
+    });
+  });
+
+  app.post('/api/admin/offers/test-tg-preview', requireAdmin, async (req, res) => {
+    const targetUsername =
+      String(req.body?.targetUsername ?? 'mondarink').trim().replace(/^@/, '') || 'mondarink';
+    const requestedOfferId = typeof req.body?.offerId === 'string' ? req.body.offerId.trim() : '';
+
+    const chatId = await resolveTelegramChatForUsername(targetUsername);
+    if (!isTelegramEnabled()) {
+      res.status(400).json({ error: 'Telegram-бот не включён на сервере.' });
+      return;
+    }
+    if (!chatId) {
+      const botHint = TELEGRAM_BOT_USERNAME ? `@${TELEGRAM_BOT_USERNAME}` : 'вашего Telegram-бота';
+      res.status(400).json({
+        error: `Бот ещё не знает chat_id для @${targetUsername}. Напишите ${botHint} /start или /test_draw.`,
+      });
+      return;
+    }
+
+    const [activeOffers, settings] = await Promise.all([
+      getActiveAffiliateOffers(),
+      getSettings(),
+    ]);
+    const offer =
+      (requestedOfferId ? activeOffers.find((o) => o.id === requestedOfferId) : undefined) ??
+      activeOffers.find((o) => Boolean(o.imageUrl?.trim())) ??
+      activeOffers[0];
+
+    if (!offer || !/^https?:\/\//i.test(offer.affiliateUrl)) {
+      res.status(400).json({ error: 'В каталоге нет активного товара с корректной ссылкой.' });
+      return;
+    }
+
+    const previewMode: 'tracked' | 'direct' =
+      settings.affiliate?.telegramPreviewMode === 'direct' ? 'direct' : 'tracked';
+    const hasRealPrice = offer.priceSource && offer.priceSource !== 'default';
+    const hasRealDelivery =
+      offer.deliverySource && offer.deliverySource !== 'default' && Boolean(offer.deliveryLabel?.trim());
+    const metaParts: string[] = [];
+    if (hasRealPrice) metaParts.push(`${offer.priceRub} ₽`);
+    else metaParts.push(offer.marketplace === 'wb' ? 'WB' : 'Ozon');
+    if (hasRealDelivery) metaParts.push(offer.deliveryLabel.trim());
+    else if (!hasRealPrice && offer.rating) metaParts.push(`★${offer.rating.toFixed(1)}`);
+
+    const targetUrl =
+      previewMode === 'direct'
+        ? offer.affiliateUrl.trim()
+        : buildOfferOutboundUrl({
+            id: offer.id,
+            title: offer.title,
+            marketplace: offer.marketplace,
+            priceRub: offer.priceRub,
+            priceSource: offer.priceSource,
+            rating: offer.rating,
+            reviewsCount: offer.reviewsCount,
+            deliveryDaysMax: offer.deliveryDaysMax,
+            deliveryLabel: offer.deliveryLabel,
+            deliverySource: offer.deliverySource,
+            affiliateUrl: offer.affiliateUrl,
+            matchReason: 'Тест превью',
+            imageUrl: offer.imageUrl,
+            legalText: offer.legalText,
+          });
+
+    const escHtml = (v: string) =>
+      v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const escAttr = (v: string) =>
+      v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const cleanTitle = offer.title.replace(/\s+/g, ' ').trim();
+    const shortTitle = cleanTitle.length > 62 ? `${cleanTitle.slice(0, 61)}…` : cleanTitle;
+    const linkLabel = `${shortTitle} · ${metaParts.join(' · ')}`;
+    const legalLine = offer.legalText?.trim() ? `\n<i>${escHtml(offer.legalText.trim())}</i>` : '';
+    const messageHtml = `1️⃣ <a href="${escAttr(targetUrl)}">${escHtml(linkLabel)}</a>${legalLine}`;
+
+    const beforeTs = Date.now();
+    const sendResult = await sendTelegramTextDetailed(
+      chatId,
+      messageHtml,
+      undefined,
+      'HTML',
+      {
+        is_disabled: false,
+        url: targetUrl,
+        prefer_small_media: true,
+        show_above_text: false,
+      },
+      true,
+    );
+
+    let recentForOffer: TgCrawlerHit[] = [];
+    if (sendResult.ok && previewMode === 'tracked') {
+      const deadline = Date.now() + 2200;
+      while (Date.now() < deadline) {
+        recentForOffer = tgCrawlerHits.filter(
+          (h) => h.ts >= beforeTs - 500 && h.offerId === offer.id,
+        );
+        const hasOg = recentForOffer.some((h) => h.kind === 'og');
+        const hasImg = recentForOffer.some((h) => h.kind === 'image');
+        if (hasOg && hasImg) break;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      recentForOffer = tgCrawlerHits.filter(
+        (h) => h.ts >= beforeTs - 500 && h.offerId === offer.id,
+      );
+    }
+
+    const ogHit = recentForOffer.some((h) => h.kind === 'og');
+    const imgHit = recentForOffer.some((h) => h.kind === 'image');
+
+    let verdict:
+      | 'ok_crawler'
+      | 'crawler_og_only'
+      | 'crawler_blocked'
+      | 'direct_sent'
+      | 'send_failed' = 'send_failed';
+    let verdictText = 'Не удалось отправить тестовую карточку через Telegram Bot API.';
+
+    if (!sendResult.ok) {
+      verdict = 'send_failed';
+      verdictText = `Ошибка отправки Telegram (${sendResult.status || 'сеть'}): ${sendResult.rawError || 'нет ответа'}`;
+    } else if (previewMode === 'direct') {
+      verdict = 'direct_sent';
+      verdictText =
+        'Карточка отправлена в режиме прямых ссылок Ozon/WB (без нашего сервера). Проверьте превью в Telegram — обычно сам Telegram показывает фото товара.';
+    } else if (ogHit && imgHit) {
+      verdict = 'ok_crawler';
+      verdictText =
+        'Отлично: краулер Telegram успешно скачал и страницу товара, и картинку с нашего сервера! Компактная карточка с миниатюрой должна отобразиться в боте.';
+    } else if (ogHit && !imgHit) {
+      verdict = 'crawler_og_only';
+      verdictText =
+        'Краулер Telegram открыл страницу товара, но ещё не скачал картинку (возможен кэш Telegram или таймаут). Проверьте сообщение в боте или переключитесь на прямые ссылки.';
+    } else if (sendResult.hasWebPagePreview) {
+      verdict = 'ok_crawler';
+      verdictText =
+        'Telegram вернул готовое веб-превью из своего кэша. Проверьте компактную карточку в чате с ботом.';
+    } else {
+      verdict = 'crawler_blocked';
+      verdictText =
+        'Карточка ушла, но краулер Telegram не достучался до нашего домена (возможна сетевая блокировка или кэш без превью). Рекомендуем в 1 тап переключить режим на «Прямые ссылки Ozon/WB».';
+    }
+
+    res.json({
+      ok: sendResult.ok,
+      previewMode,
+      targetUsername,
+      targetUrl,
+      offer: {
+        id: offer.id,
+        title: offer.title,
+        marketplace: offer.marketplace,
+        hasImage: Boolean(offer.imageUrl?.trim()),
+      },
+      sendResult,
+      crawlerHits: recentForOffer,
+      verdict,
+      verdictText,
+    });
   });
 
   app.delete('/api/admin/offers/:id', requireAdmin, async (req, res) => {

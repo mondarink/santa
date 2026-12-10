@@ -124,6 +124,7 @@ function defaultSettings(): EventSettings {
       disclosureNote: 'Реклама · Партнёрская подборка организатора',
       ozonSearchDeeplinkTemplate: '',
       wbSearchDeeplinkTemplate: '',
+      telegramPreviewMode: 'tracked',
     },
   };
 }
@@ -675,9 +676,18 @@ export async function getSettings(): Promise<EventSettings> {
   if (!parsed.affiliate) {
     parsed.affiliate = defaults.affiliate;
     changed = true;
-  } else if ('takprodamAutoSyncEnabled' in (parsed.affiliate as unknown as Record<string, unknown>)) {
-    delete (parsed.affiliate as unknown as Record<string, unknown>).takprodamAutoSyncEnabled;
-    changed = true;
+  } else {
+    if ('takprodamAutoSyncEnabled' in (parsed.affiliate as unknown as Record<string, unknown>)) {
+      delete (parsed.affiliate as unknown as Record<string, unknown>).takprodamAutoSyncEnabled;
+      changed = true;
+    }
+    if (
+      parsed.affiliate.telegramPreviewMode !== 'tracked' &&
+      parsed.affiliate.telegramPreviewMode !== 'direct'
+    ) {
+      parsed.affiliate.telegramPreviewMode = 'tracked';
+      changed = true;
+    }
   }
   if (changed) {
     await saveSettings(parsed);

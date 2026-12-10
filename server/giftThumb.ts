@@ -268,8 +268,8 @@ export function renderGiftOfferThumbPng(params: {
   const cached = thumbCache.get(cacheKey);
   if (cached) return cached;
 
-  const W = 320;
-  const H = 160;
+  const W = 240;
+  const H = 240;
   const buf = new Uint8Array(W * H * 4);
 
   const isOzon = params.marketplace === 'ozon';
@@ -293,24 +293,32 @@ export function renderGiftOfferThumbPng(params: {
 
   // Soft snow dots
   const snowPoints = [
-    [24, 20, 3],
-    [296, 22, 4],
-    [274, 140, 3],
-    [36, 142, 3],
-    [164, 14, 3],
+    [22, 20, 3],
+    [216, 24, 4],
+    [212, 214, 3],
+    [28, 218, 3],
+    [120, 10, 2.5],
   ];
   for (const [sx, sy, sr] of snowPoints) {
-    drawCircle(buf, W, H, sx, sy, sr, [255, 255, 255], 0.25);
+    drawCircle(buf, W, H, sx, sy, sr, [255, 255, 255], 0.28);
   }
 
-  // Warm cream inner card
-  drawRoundedRect(buf, W, H, 14, 14, W - 28, H - 28, 22, [255, 251, 244], 1);
+  // Warm cream inner square card
+  drawRoundedRect(buf, W, H, 14, 14, W - 28, H - 28, 24, [255, 251, 244], 1);
 
-  // Left soft backdrop circle + category icon art
-  const cx = 82;
-  const cy = 84;
+  // Top marketplace pill
+  const cx = 120;
+  const mpLabel = isOzon ? 'OZON' : 'WB';
+  const mpScale = 2.5;
+  const mpTextW = measureBitmapText(mpLabel, Math.round(mpScale));
+  const pillW = Math.max(88, mpTextW + 26);
+  drawRoundedRect(buf, W, H, cx - pillW / 2, 26, pillW, 30, 15, accent, 1);
+  drawBitmapText(buf, W, H, mpLabel, cx - mpTextW / 2, 34, Math.round(mpScale), [255, 255, 255]);
+
+  // Center category icon art
+  const cy = 118;
   drawCircle(buf, W, H, cx, cy, 46, accent, 0.09);
-  drawCircle(buf, W, H, cx, cy, 36, [229, 75, 94], 0.09);
+  drawCircle(buf, W, H, cx, cy, 35, [229, 75, 94], 0.09);
 
   if (theme === 'coffee') {
     drawRoundedRect(buf, W, H, cx - 28, cy + 20, 56, 9, 4, [120, 72, 44], 1);
@@ -362,20 +370,12 @@ export function renderGiftOfferThumbPng(params: {
     drawCircle(buf, W, H, cx + 10, cy - 23, 3.5, [255, 251, 244], 1);
   }
 
-  // Right side: Marketplace pill on top, price badge below
-  const rightCenter = 216;
-  const mpLabel = isOzon ? 'OZON' : 'WB';
-  const mpScale = 3;
-  const mpTextW = measureBitmapText(mpLabel, mpScale);
-  const pillW = Math.max(96, mpTextW + 28);
-  drawRoundedRect(buf, W, H, rightCenter - pillW / 2, 34, pillW, 38, 19, accent, 1);
-  drawBitmapText(buf, W, H, mpLabel, rightCenter - mpTextW / 2, 43, mpScale, [255, 255, 255]);
-
+  // Bottom price pill
   const pScale = 2;
   const pTextW = measureBitmapText(priceTag, pScale);
-  const pPillW = Math.min(156, Math.max(110, pTextW + 24));
-  drawRoundedRect(buf, W, H, rightCenter - pPillW / 2, 88, pPillW, 34, 17, [28, 25, 23], 0.92);
-  drawBitmapText(buf, W, H, priceTag, rightCenter - pTextW / 2, 98, pScale, [255, 255, 255]);
+  const pPillW = Math.min(184, Math.max(114, pTextW + 28));
+  drawRoundedRect(buf, W, H, cx - pPillW / 2, 180, pPillW, 32, 16, [28, 25, 23], 0.92);
+  drawBitmapText(buf, W, H, priceTag, cx - pTextW / 2, 189, pScale, [255, 255, 255]);
 
   const png = encodeRgbaPng(W, H, buf);
   if (thumbCache.size > 64) {

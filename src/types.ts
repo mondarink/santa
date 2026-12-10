@@ -149,6 +149,7 @@ export interface AffiliateSettings {
   disclosureNote: string;
   ozonSearchDeeplinkTemplate: string;
   wbSearchDeeplinkTemplate: string;
+  telegramPreviewMode?: 'tracked' | 'direct';
 }
 
 export interface EventSettings {

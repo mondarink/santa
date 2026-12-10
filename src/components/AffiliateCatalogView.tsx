@@ -20,6 +20,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type {
   AdminStateResponse,
@@ -82,6 +83,7 @@ const DEFAULT_AFFILIATE_SETTINGS: AffiliateSettings = {
   disclosureNote: 'Реклама · Партнёрская подборка организатора',
   ozonSearchDeeplinkTemplate: '',
   wbSearchDeeplinkTemplate: '',
+  telegramPreviewMode: 'tracked',
 };
 
 const QUICK_TAG_SUGGESTIONS = [
@@ -117,11 +119,28 @@ export function AffiliateCatalogView({
   const [disclosureNote, setDisclosureNote] = useState(affiliateCfg.disclosureNote);
   const [ozonTpl, setOzonTpl] = useState(affiliateCfg.ozonSearchDeeplinkTemplate);
   const [wbTpl, setWbTpl] = useState(affiliateCfg.wbSearchDeeplinkTemplate);
+  const [tgPreviewMode, setTgPreviewMode] = useState<'tracked' | 'direct'>(
+    affiliateCfg.telegramPreviewMode === 'direct' ? 'direct' : 'tracked',
+  );
   const [showAdvancedTpl, setShowAdvancedTpl] = useState(
     Boolean(affiliateCfg.ozonSearchDeeplinkTemplate || affiliateCfg.wbSearchDeeplinkTemplate),
   );
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState(false);
+
+  useEffect(() => {
+    setEnabled(affiliateCfg.enabled);
+    setDisclosureNote(affiliateCfg.disclosureNote);
+    setOzonTpl(affiliateCfg.ozonSearchDeeplinkTemplate);
+    setWbTpl(affiliateCfg.wbSearchDeeplinkTemplate);
+    setTgPreviewMode(affiliateCfg.telegramPreviewMode === 'direct' ? 'direct' : 'tracked');
+  }, [
+    affiliateCfg.enabled,
+    affiliateCfg.disclosureNote,
+    affiliateCfg.ozonSearchDeeplinkTemplate,
+    affiliateCfg.wbSearchDeeplinkTemplate,
+    affiliateCfg.telegramPreviewMode,
+  ]);
 
   const addFormRef = useRef<HTMLDivElement | null>(null);
   const coverageRef = useRef<HTMLDivElement | null>(null);
@@ -236,6 +255,17 @@ export function AffiliateCatalogView({
       ozonCount: number;
     }>
   >([]);
+  const [tgDiagBusy, setTgDiagBusy] = useState(false);
+  const [tgDiagResult, setTgDiagResult] = useState<{
+    ok: boolean;
+    previewMode: 'tracked' | 'direct';
+    verdict: 'ok_crawler' | 'crawler_og_only' | 'crawler_blocked' | 'direct_sent' | 'send_failed';
+    verdictText: string;
+    offer?: { id: string; title: string; marketplace: MarketplaceType; hasImage: boolean };
+    crawlerHits?: Array<{ ts: number; kind: 'og' | 'image'; imageMode?: string }>;
+  } | null>(null);
+  const [photoUploadingId, setPhotoUploadingId] = useState<string | null>(null);
+  const [photoUploadMsg, setPhotoUploadMsg] = useState<string | null>(null);
 
   const loadCoverage = useCallback(async () => {
     try {
@@ -320,7 +350,9 @@ export function AffiliateCatalogView({
     setFormError(null);
   };
 
-  const handleSaveSettings = async () => {
+  const handleSaveSettings = async (overrideMode?: 'tracked' | 'direct') => {
+    const modeToSave = overrideMode ?? tgPreviewMode;
+    if (overrideMode) setTgPreviewMode(overrideMode);
     setSettingsSaving(true);
     setSettingsSaved(false);
     try {
@@ -330,12 +362,94 @@ export function AffiliateCatalogView({
           disclosureNote: disclosureNote.trim() || DEFAULT_AFFILIATE_SETTINGS.disclosureNote,
           ozonSearchDeeplinkTemplate: ozonTpl.trim(),
           wbSearchDeeplinkTemplate: wbTpl.trim(),
+          telegramPreviewMode: modeToSave,
         },
       });
       setSettingsSaved(true);
       setTimeout(() => setSettingsSaved(false), 2500);
     } finally {
       setSettingsSaving(false);
+    }
+  };
+
+  const handleTestTgPreview = async (offerId?: string) => {
+    setTgDiagBusy(true);
+    setTgPreviewError(null);
+    setTgDiagResult(null);
+    try {
+      const res = await fetch('/api/admin/offers/test-tg-preview', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          targetUsername: tgPreviewUsername.trim() || 'mondarink',
+          ...(offerId ? { offerId } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTgPreviewError(data.error || 'Не удалось проверить превью в Telegram.');
+        return;
+      }
+      setTgDiagResult(data);
+    } catch {
+      setTgPreviewError('Ошибка соединения при проверке превью Telegram.');
+    } finally {
+      setTgDiagBusy(false);
+    }
+  };
+
+  const compressPhoneImageToDataUrl = async (file: File): Promise<string> => {
+    const rawUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Не удалось прочитать изображение'));
+        el.src = rawUrl;
+      });
+      const maxDim = 900;
+      const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+      const w = Math.max(1, Math.round((img.width || 1) * scale));
+      const h = Math.max(1, Math.round((img.height || 1) * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas недоступен');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      return canvas.toDataURL('image/jpeg', 0.86);
+    } finally {
+      URL.revokeObjectURL(rawUrl);
+    }
+  };
+
+  const handleUploadOfferPhoto = async (offerId: string, file: File | null) => {
+    if (!file) return;
+    setPhotoUploadingId(offerId);
+    setPhotoUploadMsg(null);
+    try {
+      const dataUrl = await compressPhoneImageToDataUrl(file);
+      const res = await fetch(`/api/admin/offers/${encodeURIComponent(offerId)}/photo`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ dataUrl }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPhotoUploadMsg(data.error || 'Не удалось загрузить фото товара.');
+        return;
+      }
+      if (data.state) {
+        onStateUpdated(data.state);
+      }
+      setPhotoUploadMsg('Фото товара загружено на сервер и готово для карточек Telegram.');
+      setTimeout(() => setPhotoUploadMsg(null), 3500);
+    } catch {
+      setPhotoUploadMsg('Не удалось обработать фото. Попробуйте другой скриншот или фото из галереи.');
+    } finally {
+      setPhotoUploadingId(null);
     }
   };
 
@@ -820,7 +934,7 @@ export function AffiliateCatalogView({
             </button>
           ))}
 
-          <div className="flex items-center gap-1.5 ml-auto">
+          <div className="flex flex-wrap items-center gap-1.5 ml-auto">
             <span className="text-xs text-slate-500">@</span>
             <input
               type="text"
@@ -829,6 +943,15 @@ export function AffiliateCatalogView({
               placeholder="mondarink"
               className="w-28 px-2.5 py-1.5 text-xs border border-slate-300 rounded-xl"
             />
+            <button
+              type="button"
+              disabled={tgPreviewBusy || tgDiagBusy}
+              onClick={() => void handleTestTgPreview()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-xl transition-colors"
+            >
+              <FlaskConical className="w-3.5 h-3.5" />
+              {tgDiagBusy ? 'Проверяем...' : 'Проверить превью ТГ'}
+            </button>
             <button
               type="button"
               disabled={tgPreviewBusy}
@@ -841,9 +964,74 @@ export function AffiliateCatalogView({
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[#F8F6F1] border border-stone-200 text-xs">
+          <span className="font-semibold text-slate-700">
+            Режим ссылок в Telegram (Вариант 2 — компактная карточка с миниатюрой):
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={settingsSaving}
+              onClick={() => void handleSaveSettings('tracked')}
+              className={`px-3 py-1 rounded-lg font-bold border transition-colors ${
+                tgPreviewMode === 'tracked'
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              Через сайт (фото + клики)
+            </button>
+            <button
+              type="button"
+              disabled={settingsSaving}
+              onClick={() => void handleSaveSettings('direct')}
+              className={`px-3 py-1 rounded-lg font-bold border transition-colors ${
+                tgPreviewMode === 'direct'
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              Прямые ссылки Ozon/WB
+            </button>
+          </div>
+        </div>
+
         {tgPreviewError && (
           <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950">
             {tgPreviewError}
+          </div>
+        )}
+
+        {tgDiagResult && (
+          <div
+            className={`p-3 rounded-xl border text-xs space-y-2 ${
+              tgDiagResult.verdict === 'ok_crawler' || tgDiagResult.verdict === 'direct_sent'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                : 'bg-amber-50 border-amber-200 text-amber-950'
+            }`}
+          >
+            <div className="font-bold">
+              Проверка 1 компактной карточки{tgDiagResult.offer ? ` («${tgDiagResult.offer.title}»)` : ''}:
+            </div>
+            <p className="leading-relaxed">{tgDiagResult.verdictText}</p>
+            {tgDiagResult.crawlerHits && tgDiagResult.crawlerHits.length > 0 && (
+              <div className="text-[11px] opacity-85">
+                Запросы краулера Telegram:{' '}
+                {tgDiagResult.crawlerHits
+                  .map((h) => (h.kind === 'og' ? 'страница товара' : `картинка (${h.imageMode || 'ok'})`))
+                  .join(' → ')}
+              </div>
+            )}
+            {tgDiagResult.verdict === 'crawler_blocked' && tgPreviewMode !== 'direct' && (
+              <button
+                type="button"
+                disabled={settingsSaving}
+                onClick={() => void handleSaveSettings('direct')}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-bold hover:bg-slate-800 transition-colors"
+              >
+                Переключить на «Прямые ссылки Ozon/WB» и сохранить
+              </button>
+            )}
           </div>
         )}
 
@@ -1667,6 +1855,12 @@ export function AffiliateCatalogView({
           </div>
         )}
 
+        {photoUploadMsg && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900">
+            {photoUploadMsg}
+          </div>
+        )}
+
         {filteredOffers.length === 0 ? (
           <div className="p-6 rounded-xl bg-[#F8F6F1] border border-dashed border-stone-300 text-center space-y-1.5">
             <div className="text-sm font-bold text-slate-800">Пока ни одного товара не добавлено</div>
@@ -1687,6 +1881,7 @@ export function AffiliateCatalogView({
               >
                 <div className="min-w-0 flex items-start gap-3">
                   <img
+                    key={`${offer.id}-${offer.imageUrl || 'thumb'}`}
                     src={
                       offer.imageUrl && /^https?:\/\//i.test(offer.imageUrl)
                         ? offer.imageUrl
@@ -1704,7 +1899,7 @@ export function AffiliateCatalogView({
                     title={
                       offer.imageUrl
                         ? 'Фото товара'
-                        : 'Обложка карточки для Telegram (реальное фото с Ozon можно вставить через «Таблица цен и сроков»)'
+                        : 'Обложка карточки для Telegram (нажмите иконку загрузки справа, чтобы добавить фото с телефона)'
                     }
                     className="w-12 h-12 rounded-lg object-cover bg-slate-100 border border-slate-200 shrink-0"
                   />
@@ -1777,6 +1972,27 @@ export function AffiliateCatalogView({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  <label
+                    title="Загрузить фото товара с телефона (JPEG/PNG/WebP)"
+                    className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                      photoUploadingId === offer.id
+                        ? 'text-[#E54B5E] bg-rose-50 animate-pulse'
+                        : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Upload className="w-4 h-4" />
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      disabled={photoUploadingId === offer.id}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] ?? null;
+                        e.target.value = '';
+                        void handleUploadOfferPhoto(offer.id, file);
+                      }}
+                    />
+                  </label>
                   <a
                     href={/^https?:\/\//i.test(offer.affiliateUrl) ? offer.affiliateUrl : '#'}
                     target="_blank"
@@ -2160,6 +2376,36 @@ export function AffiliateCatalogView({
           />
         </div>
 
+        <div className="space-y-1.5">
+          <div className="text-xs font-semibold text-slate-700">
+            Как формировать карточки в Telegram (Вариант 2)
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setTgPreviewMode('tracked')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-xl border transition-colors ${
+                tgPreviewMode === 'tracked'
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-[#F8F6F1] border-stone-200 text-slate-700 hover:bg-stone-200/70'
+              }`}
+            >
+              Через сайт (прокси фото + учёт переходов)
+            </button>
+            <button
+              type="button"
+              onClick={() => setTgPreviewMode('direct')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-xl border transition-colors ${
+                tgPreviewMode === 'direct'
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-[#F8F6F1] border-stone-200 text-slate-700 hover:bg-stone-200/70'
+              }`}
+            >
+              Прямые ссылки Ozon/WB (если краулер заблокирован)
+            </button>
+          </div>
+        </div>
+
         <div>
           <button
             type="button"
@@ -2213,7 +2459,7 @@ export function AffiliateCatalogView({
           <button
             type="button"
             disabled={settingsSaving}
-            onClick={handleSaveSettings}
+            onClick={() => void handleSaveSettings()}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#E54B5E] hover:bg-[#D43B4E] disabled:opacity-50 rounded-xl transition-colors"
           >
             {settingsSaved ? (
