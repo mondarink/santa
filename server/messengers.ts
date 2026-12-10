@@ -817,7 +817,8 @@ interface CachedOfferPhoto {
 }
 
 const offerPhotoCache = new Map<string, CachedOfferPhoto>();
-const offerEnrichCooldown = new Map<string, number>();
+const telegramFileIdCache = new Map<string, { fileId: string; cachedAt: number }>();
+const telegramRejectedPhotoUrls = new Map<string, number>();
 
 function detectImageFormat(buf: Buffer): { mime: string; ext: string } | null {
   if (!buf || buf.length < 200 || buf.length > 5 * 1024 * 1024) return null;
@@ -853,7 +854,7 @@ async function convertWebpBufferToJpeg(webpBuf: Buffer): Promise<{ buffer: Buffe
           // ignore
         }
         resolve(null);
-      }, 3500);
+      }, 1500);
       child.stdout.on('data', (c: Buffer) => {
         total += c.length;
         if (total <= 5 * 1024 * 1024) chunks.push(c);
@@ -902,61 +903,6 @@ async function convertWebpBufferToJpeg(webpBuf: Buffer): Promise<{ buffer: Buffe
   return null;
 }
 
-async function fetchImageBufferViaCurl(
-  targetUrl: string,
-  referer: string,
-): Promise<Buffer | null> {
-  const safe = await isPublicHttpUrlSafe(targetUrl);
-  if (!safe) return null;
-
-  return new Promise<Buffer | null>((resolve) => {
-    const args = [
-      '-sSL',
-      '--compressed',
-      '--max-redirs',
-      '4',
-      '-K',
-      '-',
-    ];
-    const child = spawn('curl', args, { stdio: ['pipe', 'pipe', 'ignore'] });
-    const chunks: Buffer[] = [];
-    let total = 0;
-    const timer = setTimeout(() => {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // ignore
-      }
-      resolve(null);
-    }, 5000);
-    child.stdout.on('data', (chunk: Buffer) => {
-      total += chunk.length;
-      if (total <= 5 * 1024 * 1024) chunks.push(chunk);
-    });
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolve(null);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (code !== 0 || chunks.length === 0 || total > 5 * 1024 * 1024) {
-        resolve(null);
-        return;
-      }
-      resolve(Buffer.concat(chunks));
-    });
-    const cfg = [
-      `url = "${escapeCurlConfigValue(safe.href)}"`,
-      'user-agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"',
-      'header = "Accept: image/jpeg,image/png,image/*;q=0.8"',
-      `header = "Referer: ${escapeCurlConfigValue(referer)}"`,
-      'max-time = "4"',
-    ].join('\n');
-    child.stdin.write(`${cfg}\n`);
-    child.stdin.end();
-  });
-}
-
 async function downloadProductImageBuffer(
   imageUrl: string,
   marketplace: 'ozon' | 'wb',
@@ -981,13 +927,15 @@ async function downloadProductImageBuffer(
         const fmt = detectImageFormat(buf);
         if (fmt) {
           const finalImg =
-            fmt.ext === 'webp' ? (await convertWebpBufferToJpeg(buf)) ?? { buffer: buf, ...fmt } : { buffer: buf, ...fmt };
+            fmt.ext === 'webp'
+              ? (await convertWebpBufferToJpeg(buf)) ?? { buffer: buf, ...fmt }
+              : { buffer: buf, ...fmt };
           offerPhotoCache.set(cleanUrl, { ...finalImg, cachedAt: Date.now() });
           return finalImg;
         }
       }
     } catch {
-      // fall through to HTTP fetch
+      // fall through
     }
   }
 
@@ -1012,7 +960,7 @@ async function downloadProductImageBuffer(
           Accept: 'image/jpeg,image/png,image/*;q=0.8',
           Referer: referer,
         },
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(1500),
       });
       if (res.ok) {
         const arr = await res.arrayBuffer();
@@ -1024,9 +972,6 @@ async function downloadProductImageBuffer(
       rawBuf = null;
     }
 
-    if (!rawBuf) {
-      rawBuf = await fetchImageBufferViaCurl(safe.href, referer);
-    }
     if (!rawBuf) continue;
 
     const fmt = detectImageFormat(rawBuf);
@@ -1035,7 +980,6 @@ async function downloadProductImageBuffer(
     let result: { buffer: Buffer; mime: string; ext: string } | null = null;
     if (fmt.ext === 'webp') {
       const converted = await convertWebpBufferToJpeg(rawBuf);
-      // Telegram sendPhoto rejects WebP when it can't decode; prefer converted JPEG if available
       if (converted) {
         result = converted;
       } else {
@@ -1056,6 +1000,187 @@ async function downloadProductImageBuffer(
   return null;
 }
 
+interface MediaGroupPhotoInput {
+  sourceUrl?: string;
+  fileId?: string;
+  externalUrl?: string;
+  file?: { buffer: Buffer; mime: string; ext: string; filename: string };
+  caption?: string;
+}
+
+async function sendTelegramMediaGroup(
+  chatId: string,
+  items: MediaGroupPhotoInput[],
+  disableNotification = true,
+): Promise<{ ok: boolean; fileIds: Array<string | null> }> {
+  if (!isTelegramEnabled() || items.length === 0) {
+    return { ok: false, fileIds: [] };
+  }
+
+  const mediaArray = items.map((entry, idx) => {
+    const mediaRef = entry.fileId
+      ? entry.fileId
+      : entry.file
+        ? `attach://p${idx}`
+        : entry.externalUrl || '';
+    return {
+      type: 'photo',
+      media: mediaRef,
+      ...(entry.caption
+        ? { caption: entry.caption.slice(0, 1000), parse_mode: 'HTML' }
+        : {}),
+    };
+  });
+
+  const url = `https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMediaGroup`;
+  const hasAttachments = items.some((it) => Boolean(it.file));
+  let ok = false;
+  let respText = '';
+
+  if (!TELEGRAM_INTERFACE) {
+    try {
+      let res: Response;
+      if (!hasAttachments) {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            media: mediaArray,
+            ...(disableNotification ? { disable_notification: true } : {}),
+          }),
+          signal: AbortSignal.timeout(15_000),
+        });
+      } else {
+        const form = new FormData();
+        form.append('chat_id', chatId);
+        form.append('media', JSON.stringify(mediaArray));
+        if (disableNotification) {
+          form.append('disable_notification', 'true');
+        }
+        items.forEach((entry, idx) => {
+          if (entry.file) {
+            form.append(
+              `p${idx}`,
+              new Blob([new Uint8Array(entry.file.buffer)], { type: entry.file.mime }),
+              entry.file.filename,
+            );
+          }
+        });
+        res = await fetch(url, {
+          method: 'POST',
+          body: form,
+          signal: AbortSignal.timeout(20_000),
+        });
+      }
+      ok = res.ok;
+      respText = await res.text().catch(() => '');
+      if (!ok) {
+        console.error(`[Telegram Bot] sendMediaGroup HTTP ${res.status}: ${respText.slice(0, 220)}`);
+      }
+    } catch (err) {
+      console.error('[Telegram Bot] sendMediaGroup fetch error:', err);
+      return { ok: false, fileIds: [] };
+    }
+  } else {
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const tmpFiles: string[] = [];
+    const tmpMedia = path.join(os.tmpdir(), `santa-media-${stamp}.json`);
+    try {
+      fs.writeFileSync(tmpMedia, JSON.stringify(mediaArray), 'utf8');
+      const args = ['-sS', '-4', '--interface', TELEGRAM_INTERFACE, '-K', '-', '-w', '\n%{http_code}'];
+      args.push('-F', `chat_id=${chatId}`, '-F', `media=<${tmpMedia}`);
+      if (disableNotification) {
+        args.push('-F', 'disable_notification=true');
+      }
+      items.forEach((entry, idx) => {
+        if (entry.file) {
+          const fp = path.join(os.tmpdir(), `santa-mg-${stamp}-${idx}.${entry.file.ext}`);
+          fs.writeFileSync(fp, entry.file.buffer);
+          tmpFiles.push(fp);
+          args.push('-F', `p${idx}=@${fp}`);
+        }
+      });
+
+      const curlOut = await new Promise<{ ok: boolean; body: string }>((resolve) => {
+        const child = spawn('curl', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk) => {
+          stdout += chunk.toString();
+        });
+        child.stderr.on('data', (chunk) => {
+          stderr += chunk.toString();
+        });
+        child.on('error', (err) => {
+          console.error('[Telegram Bot] sendMediaGroup spawn error:', err);
+          resolve({ ok: false, body: '' });
+        });
+        child.on('close', (code) => {
+          if (code !== 0) {
+            console.error(`[Telegram Bot] sendMediaGroup curl exit ${code}: ${stderr.slice(0, 200)}`);
+            resolve({ ok: false, body: '' });
+            return;
+          }
+          const idx = stdout.lastIndexOf('\n');
+          const bodyText = idx >= 0 ? stdout.slice(0, idx) : stdout;
+          const status = idx >= 0 ? Number(stdout.slice(idx + 1).trim()) || 0 : 0;
+          if (status < 200 || status >= 300) {
+            console.error(`[Telegram Bot] sendMediaGroup HTTP ${status}: ${bodyText.slice(0, 220)}`);
+            resolve({ ok: false, body: bodyText });
+            return;
+          }
+          resolve({ ok: true, body: bodyText });
+        });
+        child.stdin.write(`url = "${escapeCurlConfigValue(url)}"\nmax-time = "20"\n`);
+        child.stdin.end();
+      });
+      ok = curlOut.ok;
+      respText = curlOut.body;
+    } finally {
+      try {
+        if (fs.existsSync(tmpMedia)) fs.unlinkSync(tmpMedia);
+        for (const fp of tmpFiles) {
+          if (fs.existsSync(fp)) fs.unlinkSync(fp);
+        }
+      } catch {
+        // ignore cleanup
+      }
+    }
+  }
+
+  const fileIds: Array<string | null> = items.map(() => null);
+  if (ok && respText) {
+    try {
+      const parsed = JSON.parse(respText) as {
+        ok?: boolean;
+        result?: Array<{ photo?: Array<{ file_id?: string }> }>;
+      };
+      if (Array.isArray(parsed.result)) {
+        parsed.result.forEach((msg, idx) => {
+          const sizes = msg?.photo;
+          const fid = Array.isArray(sizes) && sizes.length > 0 ? sizes[sizes.length - 1]?.file_id : undefined;
+          if (fid) {
+            fileIds[idx] = fid;
+            const src = items[idx]?.sourceUrl;
+            if (src) {
+              if (telegramFileIdCache.size >= 150) {
+                const oldest = telegramFileIdCache.keys().next().value;
+                if (oldest) telegramFileIdCache.delete(oldest);
+              }
+              telegramFileIdCache.set(src, { fileId: fid, cachedAt: Date.now() });
+            }
+          }
+        });
+      }
+    } catch {
+      // ignore parse error
+    }
+  }
+
+  return { ok, fileIds };
+}
+
 export async function sendGiftRecommendationCards(
   channel: 'telegram' | 'max',
   chatId: string,
@@ -1072,161 +1197,269 @@ export async function sendGiftRecommendationCards(
   const numEmojis = ['1️⃣', '2️⃣', '3️⃣'];
 
   if (channel === 'telegram') {
-    let sent = 0;
-    let trailingDelivered = false;
+    const prepared = await Promise.all(
+      top.map(async (item, idx) => {
+        const num = numEmojis[idx] ?? `${idx + 1}.`;
+        const mpShort = item.marketplace === 'wb' ? 'WB' : 'Ozon';
+        const hasRealPrice = !item.isSearchFallback && item.priceSource !== 'default';
+        const hasRealDelivery =
+          !item.isSearchFallback &&
+          item.deliverySource !== 'default' &&
+          Boolean(item.deliveryLabel?.trim());
+        const outboundUrl = buildOfferOutboundUrl(item);
 
-    for (let idx = 0; idx < top.length; idx += 1) {
-      const item = top[idx];
-      const num = numEmojis[idx] ?? `${idx + 1}.`;
-      const mpShort = item.marketplace === 'wb' ? 'WB' : 'Ozon';
-      const hasRealPrice = !item.isSearchFallback && item.priceSource !== 'default';
-      const hasRealDelivery =
-        !item.isSearchFallback &&
-        item.deliverySource !== 'default' &&
-        Boolean(item.deliveryLabel?.trim());
+        const rawImageUrl = item.imageUrl?.trim() || '';
+        const cachedFid = rawImageUrl ? telegramFileIdCache.get(rawImageUrl) : undefined;
+        let fileId =
+          cachedFid && Date.now() - cachedFid.cachedAt < 6 * 60 * 60 * 1000
+            ? cachedFid.fileId
+            : undefined;
+        let downloaded: { buffer: Buffer; mime: string; ext: string } | null = null;
+        let externalUrl: string | undefined;
 
-      const outboundUrl = buildOfferOutboundUrl(item);
-      const safeHref = escapeTgAttr(outboundUrl);
-      const legalLine = item.legalText?.trim()
-        ? `\n<i>${escapeTgHtml(item.legalText.trim())}</i>`
-        : '';
-
-      const metaParts: string[] = [];
-      if (hasRealPrice) {
-        metaParts.push(`💰 <b>${item.priceRub} ₽</b>`);
-      } else if (item.isSearchFallback) {
-        metaParts.push('💰 ориентир 800–1000 ₽');
-      } else {
-        metaParts.push(`🏷 ${mpShort}`);
-      }
-      if (hasRealDelivery) {
-        metaParts.push(`🚚 ${escapeTgHtml(item.deliveryLabel.trim())}`);
-      }
-      if (item.rating) {
-        metaParts.push(`★${item.rating.toFixed(1)}`);
-      }
-      const titleDisplay = escapeTgHtml(shortenGiftLabel(item.title, 110));
-      const captionHtml = `${num} <b>${titleDisplay}</b>\n${metaParts.join(' · ')}${legalLine}`;
-
-      const isLast = idx === top.length - 1;
-      const cardBtnText = `🛒 Открыть на ${mpShort}${hasRealPrice ? ` · ${item.priceRub} ₽` : ''}`;
-      const cardRows: ButtonRows = [[{ text: cardBtnText, url: outboundUrl }]];
-      if (isLast && trailingButtons && trailingButtons.length > 0) {
-        cardRows.push(...trailingButtons);
-      }
-      const replyMarkup = toTgKeyboard(cardRows);
-
-      // Resolve product image URL (if missing on a catalog offer, quick non-blocking attempt once per 10m)
-      let imageUrlToTry = item.imageUrl?.trim() || '';
-      if (!imageUrlToTry && !item.isSearchFallback && item.id && !item.id.startsWith('fallback-')) {
-        const lastTry = offerEnrichCooldown.get(item.id) ?? 0;
-        if (Date.now() - lastTry > 10 * 60 * 1000) {
-          offerEnrichCooldown.set(item.id, Date.now());
-          try {
-            const meta = await Promise.race([
-              enrichOfferMetadataFromUrl(item.affiliateUrl, item.marketplace),
-              new Promise<null>((r) => setTimeout(() => r(null), 1800)),
-            ]);
-            if (meta?.imageUrl) {
-              imageUrlToTry = meta.imageUrl;
+        if (!fileId && rawImageUrl && /^https?:\/\//i.test(rawImageUrl)) {
+          downloaded = await downloadProductImageBuffer(rawImageUrl, item.marketplace);
+          if (!downloaded && !/santa\.cuddle\.su/i.test(rawImageUrl)) {
+            const rejectedAt = telegramRejectedPhotoUrls.get(rawImageUrl) ?? 0;
+            if (Date.now() - rejectedAt > 30 * 60 * 1000) {
+              externalUrl = rawImageUrl;
             }
-          } catch {
-            // ignore
           }
         }
-      }
 
-      let ok = false;
+        const buildFallbackPng = () => {
+          const png = renderGiftOfferThumbPng({
+            id: item.id,
+            title: item.title,
+            keywords: item.matchReason || item.shortDescription || '',
+            marketplace: item.marketplace === 'wb' ? 'wb' : 'ozon',
+            priceRub: item.priceRub,
+            priceSource: item.priceSource,
+          });
+          return { buffer: png, mime: 'image/png', ext: 'png', filename: `gift-${idx + 1}.png` };
+        };
 
-      // Tier 1: Download real image on server and upload bytes directly to Telegram sendPhoto
-      if (imageUrlToTry && /^https?:\/\//i.test(imageUrlToTry)) {
-        const downloaded = await downloadProductImageBuffer(imageUrlToTry, item.marketplace);
-        if (downloaded) {
-          ok = await sendTelegramPhotoBuffer(
-            chatId,
-            { ...downloaded, filename: `gift-${idx + 1}.${downloaded.ext}` },
-            captionHtml,
-            replyMarkup,
-            'HTML',
-            true,
-          );
+        return {
+          item,
+          idx,
+          num,
+          mpShort,
+          hasRealPrice,
+          hasRealDelivery,
+          outboundUrl,
+          rawImageUrl,
+          fileId,
+          downloaded,
+          externalUrl,
+          buildFallbackPng,
+        };
+      }),
+    );
+
+    // Compact multi-photo mosaic (2-3 items) + 1 compact clickable action message below
+    if (prepared.length >= 2) {
+      const summaryLines = prepared.map((p) => {
+        const meta: string[] = [];
+        if (p.hasRealPrice) {
+          meta.push(`<b>${p.item.priceRub} ₽</b>`);
+        } else if (p.item.isSearchFallback) {
+          meta.push('800–1000 ₽');
+        } else {
+          meta.push(p.mpShort);
         }
+        if (p.hasRealDelivery) {
+          meta.push(escapeTgHtml(p.item.deliveryLabel.trim()));
+        }
+        if (p.item.rating) {
+          meta.push(`★${p.item.rating.toFixed(1)}`);
+        }
+        const shortName = escapeTgHtml(shortenGiftLabel(p.item.title, 60));
+        return `${p.num} <b>${shortName}</b> · ${meta.join(' · ')}`;
+      });
 
-        // Tier 2: Let Telegram's own CDN fetch the external URL directly if our VPS couldn't download it
-        if (!ok && !/santa\.cuddle\.su/i.test(imageUrlToTry)) {
-          try {
-            const urlPhotoRes = await tgApiRequest(
-              'sendPhoto',
-              {
-                chat_id: chatId,
-                photo: imageUrlToTry,
-                caption: captionHtml.slice(0, 1000),
-                parse_mode: 'HTML',
-                disable_notification: true,
-                reply_markup: replyMarkup,
-              },
-              12,
-            );
-            ok = urlPhotoRes.ok;
-          } catch {
-            ok = false;
+      const legalNotes = Array.from(
+        new Set(prepared.map((p) => p.item.legalText?.trim()).filter(Boolean) as string[]),
+      );
+      const legalFooter = legalNotes.length > 0 ? `\n\n<i>${escapeTgHtml(legalNotes[0])}</i>` : '';
+      const albumCaption = `🎁 <b>Подборка подарков:</b>\n\n${summaryLines.join('\n')}${legalFooter}`;
+
+      const attempt1Media: MediaGroupPhotoInput[] = prepared.map((p, idx) => ({
+        sourceUrl: p.rawImageUrl || undefined,
+        fileId: p.fileId,
+        externalUrl: !p.fileId && !p.downloaded ? p.externalUrl : undefined,
+        file:
+          !p.fileId && p.downloaded
+            ? { ...p.downloaded, filename: `gift-${idx + 1}.${p.downloaded.ext}` }
+            : !p.fileId && !p.downloaded && !p.externalUrl
+              ? p.buildFallbackPng()
+              : undefined,
+        caption: idx === 0 ? albumCaption : undefined,
+      }));
+
+      let mediaRes = await sendTelegramMediaGroup(chatId, attempt1Media, true);
+
+      // If any unverified external URL caused Telegram 400, remember & retry cleanly with compact PNGs
+      if (!mediaRes.ok && attempt1Media.some((m) => Boolean(m.externalUrl))) {
+        prepared.forEach((p) => {
+          if (p.externalUrl) {
+            telegramRejectedPhotoUrls.set(p.externalUrl, Date.now());
           }
-        }
-      }
-
-      // Tier 3: Instant guaranteed PNG card uploaded via multipart sendPhoto
-      if (!ok) {
-        const png = renderGiftOfferThumbPng({
-          id: item.id,
-          title: item.title,
-          keywords: item.matchReason || item.shortDescription || '',
-          marketplace: item.marketplace === 'wb' ? 'wb' : 'ozon',
-          priceRub: item.priceRub,
-          priceSource: item.priceSource,
         });
-        ok = await sendTelegramPhotoBuffer(
-          chatId,
-          { buffer: png, mime: 'image/png', ext: 'png', filename: `gift-${idx + 1}.png` },
-          captionHtml,
-          replyMarkup,
-          'HTML',
-          true,
-        );
+        const attempt2Media: MediaGroupPhotoInput[] = prepared.map((p, idx) => ({
+          sourceUrl: !p.fileId && p.downloaded ? p.rawImageUrl || undefined : undefined,
+          fileId: p.fileId,
+          file:
+            !p.fileId && p.downloaded
+              ? { ...p.downloaded, filename: `gift-${idx + 1}.${p.downloaded.ext}` }
+              : !p.fileId
+                ? p.buildFallbackPng()
+                : undefined,
+          caption: idx === 0 ? albumCaption : undefined,
+        }));
+        mediaRes = await sendTelegramMediaGroup(chatId, attempt2Media, true);
       }
 
-      // Tier 4: Text safety net only if all photo uploads failed
-      if (!ok) {
-        const fallbackHtml = `${num} <a href="${safeHref}">${titleDisplay}</a>\n${metaParts.join(' · ')}${legalLine}`;
-        ok = await sendTelegramText(
-          chatId,
-          fallbackHtml,
-          replyMarkup,
-          'HTML',
+      const giftRows: ButtonRows = prepared.map((p) => {
+        const priceSuffix = p.hasRealPrice ? ` · ${p.item.priceRub} ₽` : '';
+        const shortBtnTitle = shortenGiftLabel(p.item.title, 28);
+        return [
           {
-            is_disabled: false,
-            url: outboundUrl,
-            prefer_small_media: true,
-            show_above_text: false,
+            text: `${p.num} ${shortBtnTitle} (${p.mpShort}${priceSuffix})`,
+            url: p.outboundUrl,
           },
+        ];
+      });
+      const allButtons: ButtonRows = trailingButtons?.length
+        ? [...giftRows, ...trailingButtons]
+        : giftRows;
+
+      if (mediaRes.ok) {
+        const btnOk = await sendTelegramText(
+          chatId,
+          '👇 Нажмите на нужный товар, а после оформления отметьтесь:',
+          toTgKeyboard(allButtons),
+          'HTML',
+          { is_disabled: true },
           true,
         );
+        return btnOk ? prepared.length : 1;
       }
 
-      if (ok) {
-        sent += 1;
-        if (isLast && trailingButtons && trailingButtons.length > 0) {
-          trailingDelivered = true;
-        }
-      }
-      if (!isLast) {
-        await new Promise((r) => setTimeout(r, 140));
+      // Safety fallback if media group failed completely
+      const fallbackText =
+        `🎁 <b>Подборка подарков:</b>\n\n` +
+        prepared
+          .map((p) => {
+            const safeHref = escapeTgAttr(p.outboundUrl);
+            const priceLabel = p.hasRealPrice ? ` · ${p.item.priceRub} ₽` : '';
+            return `${p.num} <a href="${safeHref}">${escapeTgHtml(shortenGiftLabel(p.item.title, 70))} (${p.mpShort}${priceLabel})</a>`;
+          })
+          .join('\n') +
+        legalFooter;
+      const textOk = await sendTelegramText(
+        chatId,
+        fallbackText,
+        toTgKeyboard(allButtons),
+        'HTML',
+        { is_disabled: true },
+        true,
+      );
+      return textOk ? prepared.length : 0;
+    }
+
+    // Single gift card (prepared.length === 1)
+    const p = prepared[0];
+    const metaParts: string[] = [];
+    if (p.hasRealPrice) {
+      metaParts.push(`💰 <b>${p.item.priceRub} ₽</b>`);
+    } else if (p.item.isSearchFallback) {
+      metaParts.push('💰 800–1000 ₽');
+    } else {
+      metaParts.push(`🏷 ${p.mpShort}`);
+    }
+    if (p.hasRealDelivery) {
+      metaParts.push(`🚚 ${escapeTgHtml(p.item.deliveryLabel.trim())}`);
+    }
+    if (p.item.rating) {
+      metaParts.push(`★${p.item.rating.toFixed(1)}`);
+    }
+    const legalLine = p.item.legalText?.trim()
+      ? `\n<i>${escapeTgHtml(p.item.legalText.trim())}</i>`
+      : '';
+    const titleDisplay = escapeTgHtml(shortenGiftLabel(p.item.title, 100));
+    const captionHtml = `${p.num} <b>${titleDisplay}</b>\n${metaParts.join(' · ')}${legalLine}`;
+
+    const cardRows: ButtonRows = [
+      [{ text: `🛒 Открыть на ${p.mpShort}${p.hasRealPrice ? ` · ${p.item.priceRub} ₽` : ''}`, url: p.outboundUrl }],
+      ...(trailingButtons ?? []),
+    ];
+    const replyMarkup = toTgKeyboard(cardRows);
+
+    let ok = false;
+    if (p.fileId) {
+      const fidRes = await tgApiRequest(
+        'sendPhoto',
+        {
+          chat_id: chatId,
+          photo: p.fileId,
+          caption: captionHtml.slice(0, 1000),
+          parse_mode: 'HTML',
+          disable_notification: true,
+          reply_markup: replyMarkup,
+        },
+        12,
+      );
+      ok = fidRes.ok;
+    } else if (p.downloaded) {
+      ok = await sendTelegramPhotoBuffer(
+        chatId,
+        { ...p.downloaded, filename: `gift-1.${p.downloaded.ext}` },
+        captionHtml,
+        replyMarkup,
+        'HTML',
+        true,
+      );
+    } else if (p.externalUrl) {
+      const urlRes = await tgApiRequest(
+        'sendPhoto',
+        {
+          chat_id: chatId,
+          photo: p.externalUrl,
+          caption: captionHtml.slice(0, 1000),
+          parse_mode: 'HTML',
+          disable_notification: true,
+          reply_markup: replyMarkup,
+        },
+        12,
+      );
+      ok = urlRes.ok;
+      if (!ok) {
+        telegramRejectedPhotoUrls.set(p.externalUrl, Date.now());
       }
     }
 
-    if (sent > 0 && trailingButtons && trailingButtons.length > 0 && !trailingDelivered) {
-      await sendTelegramText(chatId, '👇 Отметить заказ и статус:', toTgKeyboard(trailingButtons));
+    if (!ok) {
+      ok = await sendTelegramPhotoBuffer(
+        chatId,
+        p.buildFallbackPng(),
+        captionHtml,
+        replyMarkup,
+        'HTML',
+        true,
+      );
     }
-    return sent;
+
+    if (!ok) {
+      ok = await sendTelegramText(
+        chatId,
+        `${p.num} <a href="${escapeTgAttr(p.outboundUrl)}">${titleDisplay}</a>\n${metaParts.join(' · ')}${legalLine}`,
+        replyMarkup,
+        'HTML',
+        { is_disabled: true },
+        true,
+      );
+    }
+    return ok ? 1 : 0;
   }
 
   const giftButtons: ButtonRows = top.map((item, idx) => {

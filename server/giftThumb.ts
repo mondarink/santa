@@ -269,7 +269,7 @@ export function renderGiftOfferThumbPng(params: {
   if (cached) return cached;
 
   const W = 320;
-  const H = 320;
+  const H = 160;
   const buf = new Uint8Array(W * H * 4);
 
   const isOzon = params.marketplace === 'ozon';
@@ -291,100 +291,91 @@ export function renderGiftOfferThumbPng(params: {
     }
   }
 
-  // Soft snow dots in header/footer
+  // Soft snow dots
   const snowPoints = [
-    [32, 34, 4],
-    [282, 44, 5],
-    [264, 24, 3],
-    [48, 286, 4],
-    [276, 282, 4],
-    [164, 24, 3],
+    [24, 20, 3],
+    [296, 22, 4],
+    [274, 140, 3],
+    [36, 142, 3],
+    [164, 14, 3],
   ];
   for (const [sx, sy, sr] of snowPoints) {
     drawCircle(buf, W, H, sx, sy, sr, [255, 255, 255], 0.25);
   }
 
   // Warm cream inner card
-  drawRoundedRect(buf, W, H, 22, 22, W - 44, H - 44, 28, [255, 251, 244], 1);
+  drawRoundedRect(buf, W, H, 14, 14, W - 28, H - 28, 22, [255, 251, 244], 1);
 
-  // Marketplace pill badge at top center
+  // Left soft backdrop circle + category icon art
+  const cx = 82;
+  const cy = 84;
+  drawCircle(buf, W, H, cx, cy, 46, accent, 0.09);
+  drawCircle(buf, W, H, cx, cy, 36, [229, 75, 94], 0.09);
+
+  if (theme === 'coffee') {
+    drawRoundedRect(buf, W, H, cx - 28, cy + 20, 56, 9, 4, [120, 72, 44], 1);
+    drawRoundedRect(buf, W, H, cx - 22, cy - 8, 44, 32, 9, [92, 50, 28], 1);
+    drawCircle(buf, W, H, cx + 23, cy + 7, 10, [92, 50, 28], 1);
+    drawCircle(buf, W, H, cx + 23, cy + 7, 5, [255, 251, 244], 1);
+    drawLineCapsule(buf, W, H, cx - 10, cy - 16, cx - 6, cy - 28, 2.5, [205, 130, 82], 0.9);
+    drawLineCapsule(buf, W, H, cx + 1, cy - 18, cx + 5, cy - 30, 2.5, [205, 130, 82], 0.9);
+    drawLineCapsule(buf, W, H, cx + 12, cy - 15, cx + 15, cy - 26, 2.5, [205, 130, 82], 0.9);
+  } else if (theme === 'auto') {
+    for (let k = 0; k < 3; k += 1) {
+      const ang = (k * Math.PI) / 3;
+      const dx = Math.cos(ang) * 30;
+      const dy = Math.sin(ang) * 30;
+      drawLineCapsule(buf, W, H, cx - dx, cy - dy, cx + dx, cy + dy, 3.5, [2, 132, 199], 1);
+    }
+    drawCircle(buf, W, H, cx, cy, 9, [14, 165, 233], 1);
+    drawCircle(buf, W, H, cx, cy, 4, [255, 251, 244], 1);
+  } else if (theme === 'candle') {
+    drawCircle(buf, W, H, cx, cy - 20, 17, [251, 191, 36], 0.35);
+    drawCircle(buf, W, H, cx, cy - 20, 8, [245, 158, 11], 1);
+    drawCircle(buf, W, H, cx, cy - 18, 3.5, [254, 243, 199], 1);
+    drawRoundedRect(buf, W, H, cx - 16, cy - 6, 32, 36, 6, [229, 75, 94], 1);
+    drawRoundedRect(buf, W, H, cx - 16, cy - 6, 32, 10, 5, [253, 230, 138], 1);
+  } else if (theme === 'cozy') {
+    drawRoundedRect(buf, W, H, cx - 24, cy - 10, 48, 36, 10, [229, 75, 94], 1);
+    drawCircle(buf, W, H, cx + 25, cy + 7, 10, [229, 75, 94], 1);
+    drawCircle(buf, W, H, cx + 25, cy + 7, 5, [255, 251, 244], 1);
+    drawRoundedRect(buf, W, H, cx - 24, cy + 1, 48, 9, 3, [253, 224, 71], 0.9);
+    drawCircle(buf, W, H, cx - 8, cy - 21, 5, [251, 191, 36], 1);
+    drawCircle(buf, W, H, cx + 10, cy - 25, 4, [251, 191, 36], 1);
+  } else if (theme === 'sweet') {
+    drawCircle(buf, W, H, cx - 12, cy + 5, 17, [217, 70, 239], 1);
+    drawCircle(buf, W, H, cx + 12, cy - 7, 17, [229, 75, 94], 1);
+    drawCircle(buf, W, H, cx + 10, cy + 14, 14, [245, 158, 11], 1);
+    drawCircle(buf, W, H, cx, cy + 1, 10, [255, 251, 244], 0.45);
+  } else if (theme === 'beauty') {
+    drawRoundedRect(buf, W, H, cx - 16, cy - 5, 32, 36, 9, [16, 185, 129], 1);
+    drawRoundedRect(buf, W, H, cx - 7, cy - 18, 14, 14, 3, [217, 119, 6], 1);
+    drawCircle(buf, W, H, cx + 24, cy - 16, 5, [251, 191, 36], 1);
+    drawCircle(buf, W, H, cx - 24, cy - 12, 4, [251, 191, 36], 1);
+  } else {
+    drawRoundedRect(buf, W, H, cx - 26, cy - 8, 52, 38, 8, [229, 75, 94], 1);
+    drawRoundedRect(buf, W, H, cx - 30, cy - 16, 60, 14, 6, [210, 56, 76], 1);
+    drawRoundedRect(buf, W, H, cx - 5, cy - 16, 10, 46, 2, [251, 191, 36], 1);
+    drawCircle(buf, W, H, cx - 10, cy - 23, 8, [251, 191, 36], 1);
+    drawCircle(buf, W, H, cx + 10, cy - 23, 8, [251, 191, 36], 1);
+    drawCircle(buf, W, H, cx - 10, cy - 23, 3.5, [255, 251, 244], 1);
+    drawCircle(buf, W, H, cx + 10, cy - 23, 3.5, [255, 251, 244], 1);
+  }
+
+  // Right side: Marketplace pill on top, price badge below
+  const rightCenter = 216;
   const mpLabel = isOzon ? 'OZON' : 'WB';
   const mpScale = 3;
   const mpTextW = measureBitmapText(mpLabel, mpScale);
-  const pillW = mpTextW + 34;
-  drawRoundedRect(buf, W, H, (W - pillW) / 2, 38, pillW, 38, 19, accent, 1);
-  drawBitmapText(buf, W, H, mpLabel, (W - mpTextW) / 2, 47, mpScale, [255, 255, 255]);
+  const pillW = Math.max(96, mpTextW + 28);
+  drawRoundedRect(buf, W, H, rightCenter - pillW / 2, 34, pillW, 38, 19, accent, 1);
+  drawBitmapText(buf, W, H, mpLabel, rightCenter - mpTextW / 2, 43, mpScale, [255, 255, 255]);
 
-  // Center soft backdrop circle
-  const cx = 160;
-  const cy = 162;
-  drawCircle(buf, W, H, cx, cy, 68, accent, 0.08);
-  drawCircle(buf, W, H, cx, cy, 56, [229, 75, 94], 0.09);
-
-  // Category icon art
-  if (theme === 'coffee') {
-    // Saucer + mug + steam
-    drawRoundedRect(buf, W, H, cx - 42, cy + 32, 84, 12, 6, [120, 72, 44], 1);
-    drawRoundedRect(buf, W, H, cx - 32, cy - 12, 64, 48, 12, [92, 50, 28], 1);
-    drawCircle(buf, W, H, cx + 34, cy + 10, 14, [92, 50, 28], 1);
-    drawCircle(buf, W, H, cx + 34, cy + 10, 7, [255, 251, 244], 1);
-    drawLineCapsule(buf, W, H, cx - 14, cy - 26, cx - 8, cy - 42, 3.5, [205, 130, 82], 0.9);
-    drawLineCapsule(buf, W, H, cx + 2, cy - 28, cx + 8, cy - 46, 3.5, [205, 130, 82], 0.9);
-    drawLineCapsule(buf, W, H, cx + 18, cy - 24, cx + 22, cy - 40, 3.5, [205, 130, 82], 0.9);
-  } else if (theme === 'auto') {
-    // Crisp winter snowflake + scraper handle
-    for (let k = 0; k < 3; k += 1) {
-      const ang = (k * Math.PI) / 3;
-      const dx = Math.cos(ang) * 44;
-      const dy = Math.sin(ang) * 44;
-      drawLineCapsule(buf, W, H, cx - dx, cy - dy, cx + dx, cy + dy, 4.5, [2, 132, 199], 1);
-    }
-    drawCircle(buf, W, H, cx, cy, 12, [14, 165, 233], 1);
-    drawCircle(buf, W, H, cx, cy, 5, [255, 251, 244], 1);
-  } else if (theme === 'candle') {
-    // Warm candle + flame glow
-    drawCircle(buf, W, H, cx, cy - 30, 24, [251, 191, 36], 0.35);
-    drawCircle(buf, W, H, cx, cy - 30, 11, [245, 158, 11], 1);
-    drawCircle(buf, W, H, cx, cy - 28, 5, [254, 243, 199], 1);
-    drawRoundedRect(buf, W, H, cx - 22, cy - 10, 44, 54, 8, [229, 75, 94], 1);
-    drawRoundedRect(buf, W, H, cx - 22, cy - 10, 44, 14, 7, [253, 230, 138], 1);
-  } else if (theme === 'cozy') {
-    // Warm cup + stars
-    drawRoundedRect(buf, W, H, cx - 34, cy - 14, 68, 52, 14, [229, 75, 94], 1);
-    drawCircle(buf, W, H, cx + 36, cy + 10, 14, [229, 75, 94], 1);
-    drawCircle(buf, W, H, cx + 36, cy + 10, 7, [255, 251, 244], 1);
-    drawRoundedRect(buf, W, H, cx - 34, cy + 2, 68, 12, 3, [253, 224, 71], 0.9);
-    drawCircle(buf, W, H, cx - 12, cy - 30, 7, [251, 191, 36], 1);
-    drawCircle(buf, W, H, cx + 14, cy - 36, 5, [251, 191, 36], 1);
-  } else if (theme === 'sweet') {
-    // Candy / star cluster
-    drawCircle(buf, W, H, cx - 18, cy + 8, 24, [217, 70, 239], 1);
-    drawCircle(buf, W, H, cx + 18, cy - 10, 24, [229, 75, 94], 1);
-    drawCircle(buf, W, H, cx + 14, cy + 20, 20, [245, 158, 11], 1);
-    drawCircle(buf, W, H, cx, cy + 2, 14, [255, 251, 244], 0.45);
-  } else if (theme === 'beauty') {
-    // Spa bottle + sparkles
-    drawRoundedRect(buf, W, H, cx - 22, cy - 8, 44, 52, 12, [16, 185, 129], 1);
-    drawRoundedRect(buf, W, H, cx - 10, cy - 26, 20, 20, 4, [217, 119, 6], 1);
-    drawCircle(buf, W, H, cx + 34, cy - 24, 7, [251, 191, 36], 1);
-    drawCircle(buf, W, H, cx - 34, cy - 18, 5, [251, 191, 36], 1);
-  } else {
-    // Classic wrapped holiday gift box + ribbon bow
-    drawRoundedRect(buf, W, H, cx - 38, cy - 12, 76, 54, 10, [229, 75, 94], 1);
-    drawRoundedRect(buf, W, H, cx - 44, cy - 24, 88, 20, 8, [210, 56, 76], 1);
-    drawRoundedRect(buf, W, H, cx - 7, cy - 24, 14, 66, 3, [251, 191, 36], 1);
-    drawCircle(buf, W, H, cx - 14, cy - 34, 12, [251, 191, 36], 1);
-    drawCircle(buf, W, H, cx + 14, cy - 34, 12, [251, 191, 36], 1);
-    drawCircle(buf, W, H, cx - 14, cy - 34, 5, [255, 251, 244], 1);
-    drawCircle(buf, W, H, cx + 14, cy - 34, 5, [255, 251, 244], 1);
-  }
-
-  // Bottom price pill badge
-  const pScale = 3;
+  const pScale = 2;
   const pTextW = measureBitmapText(priceTag, pScale);
-  const pPillW = Math.min(W - 64, pTextW + 32);
-  drawRoundedRect(buf, W, H, (W - pPillW) / 2, 242, pPillW, 38, 19, [28, 25, 23], 0.92);
-  drawBitmapText(buf, W, H, priceTag, (W - pTextW) / 2, 251, pScale, [255, 255, 255]);
+  const pPillW = Math.min(156, Math.max(110, pTextW + 24));
+  drawRoundedRect(buf, W, H, rightCenter - pPillW / 2, 88, pPillW, 34, 17, [28, 25, 23], 0.92);
+  drawBitmapText(buf, W, H, priceTag, rightCenter - pTextW / 2, 98, pScale, [255, 255, 255]);
 
   const png = encodeRgbaPng(W, H, buf);
   if (thumbCache.size > 64) {

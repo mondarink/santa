@@ -840,7 +840,7 @@ async function startServer() {
   <meta property="og:description" content="${escapeHtmlAttr(descText)}" />
   <meta property="og:url" content="${escapeHtmlAttr(selfUrl)}" />
   <meta property="og:image" content="${escapeHtmlAttr(imageUrl)}" />
-  ${isGeneratedThumb ? '<meta property="og:image:type" content="image/png" />\n  <meta property="og:image:width" content="320" />\n  <meta property="og:image:height" content="320" />' : ''}
+  ${isGeneratedThumb ? '<meta property="og:image:type" content="image/png" />\n  <meta property="og:image:width" content="320" />\n  <meta property="og:image:height" content="160" />' : ''}
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="${escapeHtmlAttr(titleText)}" />
   <meta name="twitter:description" content="${escapeHtmlAttr(descText)}" />
