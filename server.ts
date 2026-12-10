@@ -88,6 +88,7 @@ import {
   buildWaveSummaryForParticipant,
   formatGiftStatusRussian,
   formatMarketplaceLabel,
+  getBotDiagnostics,
   getEffectiveMaxBotUsername,
   getPublicBaseUrl,
   isMaxEnabled,
@@ -115,6 +116,7 @@ import {
   startMaxPolling,
   startPickupDayReminderLoop,
   startTelegramPolling,
+  stopBotPolling,
   syncConnectedTelegramUsernames,
   TELEGRAM_BOT_USERNAME,
   type DrawPreviewScenario,
@@ -402,6 +404,7 @@ async function buildAdminState(): Promise<AdminStateResponse & { dbEngine: 'post
     usingDefaultPassword: USING_DEFAULT_PASSWORD,
     dbEngine: DB_ENGINE,
     adminTelegramConfigured: Boolean(process.env.TELEGRAM_ADMIN_CHAT_ID?.trim()),
+    botDiagnostics: getBotDiagnostics(),
   };
 }
 
@@ -471,7 +474,60 @@ async function startServer() {
   await initDatabase();
 
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '8mb' }));
+
+  // Express 4 does not catch rejected promises returned by async route handlers.
+  // Wrap async route registrations so any unhandled rejection routes cleanly to error middleware
+  // instead of hanging requests until Nginx returns 502/504.
+  const wrapAsyncHandler = (fn: unknown): unknown => {
+    if (typeof fn !== 'function' || fn.length >= 4) return fn;
+    return function wrappedHandler(
+      this: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction,
+    ) {
+      try {
+        const result = (fn as express.RequestHandler).call(this, req, res, next) as unknown;
+        if (result && typeof (result as Promise<unknown>).catch === 'function') {
+          (result as Promise<unknown>).catch(next);
+        }
+      } catch (err) {
+        next(err);
+      }
+    };
+  };
+
+  for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
+    const orig = app[method].bind(app);
+    (app as unknown as Record<string, (...args: unknown[]) => unknown>)[method] = (
+      routePath: unknown,
+      ...handlers: unknown[]
+    ) => {
+      if (method === 'get' && handlers.length === 0) {
+        return (orig as (key: unknown) => unknown)(routePath);
+      }
+      const wrapped = handlers.map((h) =>
+        Array.isArray(h) ? h.map(wrapAsyncHandler) : wrapAsyncHandler(h),
+      );
+      return (orig as (path: unknown, ...rest: unknown[]) => unknown)(routePath, ...wrapped);
+    };
+  }
+
+  app.get('/sw.js', (_req, res) => {
+    const distSw = path.join(__dirname, 'dist', 'sw.js');
+    const publicSw = path.join(__dirname, 'public', 'sw.js');
+    const swPath =
+      process.env.NODE_ENV === 'production' && fs.existsSync(distSw) ? distSw : publicSw;
+    if (!fs.existsSync(swPath)) {
+      res.status(404).type('application/javascript').send('// sw not found');
+      return;
+    }
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(swPath);
+  });
 
   if (isTelegramEnabled()) {
     startTelegramPolling();
@@ -1254,7 +1310,20 @@ async function startServer() {
     const p256dh = typeof sub?.keys?.p256dh === 'string' ? sub.keys.p256dh.trim() : '';
     const auth = typeof sub?.keys?.auth === 'string' ? sub.keys.auth.trim() : '';
 
-    if (!/^https:\/\/\S+$/i.test(endpoint) || !p256dh || !auth) {
+    const decodeKeyLen = (val: string) => {
+      try {
+        const b64 = val.replace(/-/g, '+').replace(/_/g, '/');
+        return Buffer.from(b64, 'base64').length;
+      } catch {
+        return 0;
+      }
+    };
+
+    if (
+      !/^https:\/\/\S+$/i.test(endpoint) ||
+      decodeKeyLen(p256dh) !== 65 ||
+      decodeKeyLen(auth) < 16
+    ) {
       res.status(400).json({ error: 'Некорректная подписка на push-уведомления.' });
       return;
     }
@@ -1267,13 +1336,19 @@ async function startServer() {
       userAgent: String(req.headers['user-agent'] ?? ''),
     });
 
+    // Respond immediately without waiting on external FCM/Apple/Mozilla push endpoints
+    // so slow or blocked outbound push connections can never stall the site or trigger 502/504.
     if (req.body?.sendWelcome) {
-      await sendWebPushToParticipant(row.id, {
-        title: 'Тайный Санта — уведомления включены',
-        body: 'Теперь важные сообщения по игре (и напоминания о боте) придут прямо в браузер!',
-        url: '/',
-        tag: 'santa-welcome',
-      });
+      void sendWebPushToParticipant(
+        row.id,
+        {
+          title: 'Тайный Санта — уведомления включены',
+          body: 'Теперь важные сообщения по игре (и напоминания о боте) придут прямо в браузер!',
+          url: '/',
+          tag: 'santa-welcome',
+        },
+        { timeoutMs: 4500 },
+      ).catch(() => 0);
     }
 
     res.json({ ok: true });
@@ -3693,10 +3768,17 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, dbEngine: DB_ENGINE });
+    res.json({
+      ok: true,
+      dbEngine: DB_ENGINE,
+      bots: getBotDiagnostics(),
+    });
   });
 
   const httpServer = http.createServer(app);
+  httpServer.on('error', (err) => {
+    console.error('[HTTP Server] Error:', err);
+  });
 
   const isPreoRequest = (req: express.Request): boolean => {
     const p = req.path.toLowerCase();
@@ -3756,13 +3838,44 @@ async function startServer() {
     const distPath = path.join(__dirname, 'dist');
     app.use(express.static(distPath, { index: false }));
     app.get('*', (req, res) => {
-      const html = fs.readFileSync(path.join(distPath, 'index.html'), 'utf-8');
+      const indexPath = path.join(distPath, 'index.html');
+      if (!fs.existsSync(indexPath)) {
+        res
+          .status(503)
+          .type('text/plain; charset=utf-8')
+          .send('Сборка приложения не найдена (dist/index.html). Выполните npm run build.');
+        return;
+      }
+      const html = fs.readFileSync(indexPath, 'utf-8');
       res
         .status(200)
         .setHeader('Content-Type', 'text/html; charset=utf-8')
         .send(rewriteHtmlForDistrict(html, isPreoRequest(req)));
     });
   }
+
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction,
+    ) => {
+      console.error(
+        `[Express Error] ${req.method} ${req.originalUrl}:`,
+        err instanceof Error ? err.stack || err.message : err,
+      );
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      if (req.path.startsWith('/api/')) {
+        res.status(500).json({ error: 'Внутренняя ошибка сервера. Попробуйте ещё раз.' });
+        return;
+      }
+      res.status(500).type('text/plain; charset=utf-8').send('Internal Server Error');
+    },
+  );
 
   const portArgIdx = process.argv.indexOf('--port');
   const cliPort = portArgIdx >= 0 ? Number(process.argv[portArgIdx + 1]) : NaN;
@@ -3779,6 +3892,34 @@ async function startServer() {
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://localhost:${PORT} (DB: ${DB_ENGINE})`);
   });
+
+  let shuttingDown = false;
+  const handleShutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Process] ${signal} received, shutting down bots and HTTP server cleanly...`);
+    const forceTimer = setTimeout(() => {
+      process.exit(0);
+    }, 2500);
+    forceTimer.unref();
+
+    try {
+      await stopBotPolling();
+    } catch {
+      // ignore
+    }
+    httpServer.close(() => {
+      clearTimeout(forceTimer);
+      process.exit(0);
+    });
+  };
+
+  process.once('SIGINT', () => {
+    void handleShutdown('SIGINT');
+  });
+  process.once('SIGTERM', () => {
+    void handleShutdown('SIGTERM');
+  });
 }
 
 process.on('unhandledRejection', (reason) => {
@@ -3789,4 +3930,7 @@ process.on('uncaughtException', (err) => {
   console.error('[Process] Uncaught exception:', err);
 });
 
-startServer();
+startServer().catch((err) => {
+  console.error('[Server] Fatal startup error:', err);
+  process.exit(1);
+});

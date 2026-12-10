@@ -33,6 +33,7 @@ import {
   markGiftArrivedPvz,
   markGiftOrdered,
   markGiftPickedUp,
+  releasePgPollerLock,
   reportIssueById,
   resetWaveEscrowForTomorrow,
   resolveWaveAgreedDay,
@@ -43,6 +44,7 @@ import {
   setRecipientPickupDay,
   setSantaRemindedDay,
   setWaveVoteWindow,
+  tryAcquirePgPollerLock,
   unlockWaveMembers,
   updateParticipantMessengerProfile,
   upsertAffiliateOffer,
@@ -97,6 +99,81 @@ const CONFIGURED_MAX_API_BASE = (process.env.MAX_API_BASE?.trim() || '').replace
 let activeMaxApiBase = CONFIGURED_MAX_API_BASE || 'https://platform-api.max.ru';
 let detectedMaxUsername: string | null = MAX_BOT_USERNAME;
 
+const BOT_POLLING_DISABLED =
+  /^(1|true|yes|off)$/i.test((process.env.DISABLE_BOT_POLLING ?? '').trim()) ||
+  /^(0|false|no|off)$/i.test((process.env.BOT_POLLING_ENABLED ?? '').trim());
+
+export type BotPollerStatus =
+  | 'unconfigured'
+  | 'disabled'
+  | 'starting'
+  | 'polling'
+  | 'conflict_409'
+  | 'standby_lock'
+  | 'error';
+
+export interface BotChannelDiagnostics {
+  enabled: boolean;
+  pollingEnabled: boolean;
+  status: BotPollerStatus;
+  username: string | null;
+  apiBase?: string;
+  conflictCount: number;
+  lastError: string | null;
+  lastErrorAt: string | null;
+  lastOkAt: string | null;
+  lastUpdateAt: string | null;
+}
+
+export interface BotDiagnosticsSnapshot {
+  pid: number;
+  pollingDisabledByEnv: boolean;
+  telegram: BotChannelDiagnostics;
+  max: BotChannelDiagnostics;
+}
+
+const botDiag: {
+  telegram: Omit<BotChannelDiagnostics, 'enabled' | 'pollingEnabled' | 'username'>;
+  max: Omit<BotChannelDiagnostics, 'enabled' | 'pollingEnabled' | 'username' | 'apiBase'>;
+} = {
+  telegram: {
+    status: TG_BOT_TOKEN.length > 10 ? (BOT_POLLING_DISABLED ? 'disabled' : 'starting') : 'unconfigured',
+    conflictCount: 0,
+    lastError: null,
+    lastErrorAt: null,
+    lastOkAt: null,
+    lastUpdateAt: null,
+  },
+  max: {
+    status: MAX_BOT_TOKEN.length > 10 ? (BOT_POLLING_DISABLED ? 'disabled' : 'starting') : 'unconfigured',
+    conflictCount: 0,
+    lastError: null,
+    lastErrorAt: null,
+    lastOkAt: null,
+    lastUpdateAt: null,
+  },
+};
+
+export function getBotDiagnostics(): BotDiagnosticsSnapshot {
+  return {
+    pid: process.pid,
+    pollingDisabledByEnv: BOT_POLLING_DISABLED,
+    telegram: {
+      enabled: isTelegramEnabled(),
+      pollingEnabled: isTelegramEnabled() && !BOT_POLLING_DISABLED,
+      username: TELEGRAM_BOT_USERNAME,
+      ...botDiag.telegram,
+    },
+    max: {
+      enabled: isMaxEnabled(),
+      pollingEnabled: isMaxEnabled() && !BOT_POLLING_DISABLED,
+      username: getEffectiveMaxBotUsername(),
+      apiBase: activeMaxApiBase,
+      ...botDiag.max,
+    },
+  };
+}
+
 export function getEffectiveMaxBotUsername(): string | null {
   return detectedMaxUsername || MAX_BOT_USERNAME;
 }
@@ -130,17 +207,34 @@ export function formatGiftStatusRussian(status: string): string {
   }
 }
 
+function isAbortLikeError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof Error) {
+    if (err.name === 'AbortError') return true;
+    if (/aborted|abort/i.test(err.message)) return true;
+  }
+  return false;
+}
+
 async function maxApiRequest(
   baseUrl: string,
   pathAndQuery: string,
   method: 'GET' | 'POST' = 'GET',
   body?: unknown,
   timeoutSec = 15,
+  abortSignal?: AbortSignal,
 ): Promise<{ ok: boolean; status: number; text: string }> {
   const fullUrl = `${baseUrl}/${pathAndQuery.replace(/^\/+/, '')}`;
   const payloadStr = body !== undefined ? JSON.stringify(body) : undefined;
 
   return new Promise((resolve, reject) => {
+    if (abortSignal?.aborted) {
+      const abortErr = new Error('MAX API request aborted');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+      return;
+    }
+
     const args = ['-sS', '-K', '-', '-w', '\n%{http_code}'];
     if (method === 'POST') {
       args.push('-X', 'POST');
@@ -152,14 +246,44 @@ async function maxApiRequest(
     const child = spawn('curl', args, { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
+    let settled = false;
+
+    const onAbort = () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      if (!settled) {
+        settled = true;
+        const abortErr = new Error('MAX API request aborted');
+        abortErr.name = 'AbortError';
+        reject(abortErr);
+      }
+    };
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
+
+    const cleanup = () => {
+      abortSignal?.removeEventListener('abort', onAbort);
+    };
+
     child.stdout.on('data', (chunk) => {
       stdout += chunk.toString();
     });
     child.stderr.on('data', (chunk) => {
       stderr += chunk.toString();
     });
-    child.on('error', reject);
+    child.on('error', (err) => {
+      cleanup();
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
     child.on('close', (code) => {
+      cleanup();
+      if (settled) return;
+      settled = true;
       if (code !== 0) {
         reject(new Error(`curl exited ${code}: ${stderr.trim() || 'network error'}`));
         return;
@@ -194,10 +318,14 @@ async function tgApiRequest(
   pathAndQuery: string,
   body?: unknown,
   timeoutSec = 15,
+  abortSignal?: AbortSignal,
 ): Promise<TgResponse> {
   const url = `https://api.telegram.org/bot${TG_BOT_TOKEN}/${pathAndQuery}`;
 
   if (!TELEGRAM_INTERFACE) {
+    const signal = abortSignal
+      ? AbortSignal.any([AbortSignal.timeout(timeoutSec * 1000), abortSignal])
+      : AbortSignal.timeout(timeoutSec * 1000);
     const res = await fetch(url, {
       method: body !== undefined ? 'POST' : 'GET',
       ...(body !== undefined
@@ -206,13 +334,20 @@ async function tgApiRequest(
             body: JSON.stringify(body),
           }
         : {}),
-      signal: AbortSignal.timeout(timeoutSec * 1000),
+      signal,
     });
     const text = await res.text();
     return { ok: res.ok, status: res.status, text };
   }
 
   return new Promise<TgResponse>((resolve, reject) => {
+    if (abortSignal?.aborted) {
+      const abortErr = new Error('Telegram API request aborted');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+      return;
+    }
+
     const args = ['-sS', '-4', '--interface', TELEGRAM_INTERFACE, '-K', '-', '-w', '\n%{http_code}'];
     if (body !== undefined) {
       args.push('-X', 'POST', '-H', 'Content-Type: application/json', '--data-binary', JSON.stringify(body));
@@ -221,14 +356,44 @@ async function tgApiRequest(
     const child = spawn('curl', args, { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
+    let settled = false;
+
+    const onAbort = () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      if (!settled) {
+        settled = true;
+        const abortErr = new Error('Telegram API request aborted');
+        abortErr.name = 'AbortError';
+        reject(abortErr);
+      }
+    };
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
+
+    const cleanup = () => {
+      abortSignal?.removeEventListener('abort', onAbort);
+    };
+
     child.stdout.on('data', (chunk) => {
       stdout += chunk.toString();
     });
     child.stderr.on('data', (chunk) => {
       stderr += chunk.toString();
     });
-    child.on('error', reject);
+    child.on('error', (err) => {
+      cleanup();
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
     child.on('close', (code) => {
+      cleanup();
+      if (settled) return;
+      settled = true;
       if (code !== 0) {
         reject(new Error(`curl exited ${code}: ${stderr.trim() || 'network error'}`));
         return;
@@ -1033,7 +1198,9 @@ export async function sendGiftRecommendationCards(
 export async function sendWebPushToParticipant(
   participantId: string,
   payload: { title: string; body: string; url?: string; tag?: string },
+  options?: { timeoutMs?: number },
 ): Promise<number> {
+  const timeoutMs = Math.max(1500, Math.min(10_000, options?.timeoutMs ?? 4500));
   try {
     const subs = await getPushSubscriptionsForParticipant(participantId);
     if (subs.length === 0) return 0;
@@ -1046,38 +1213,60 @@ export async function sendWebPushToParticipant(
       tag: payload.tag || 'santa-notice',
     });
 
-    let sent = 0;
-    for (const sub of subs) {
-      try {
-        await sendWebPushNotification(
-          {
-            endpoint: sub.endpoint,
-            keys: { p256dh: sub.p256dh, auth: sub.auth },
-          },
-          jsonPayload,
-          {
-            TTL: 86400,
-            vapidDetails: {
-              subject: vapid.subject,
-              publicKey: vapid.publicKey,
-              privateKey: vapid.privateKey,
+    const results = await Promise.allSettled(
+      subs.map(async (sub) => {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          const sendPromise = sendWebPushNotification(
+            {
+              endpoint: sub.endpoint,
+              keys: { p256dh: sub.p256dh, auth: sub.auth },
             },
-          },
-        );
-        sent += 1;
-      } catch (err: unknown) {
-        const statusCode =
-          typeof err === 'object' && err !== null && 'statusCode' in err
-            ? Number((err as { statusCode?: unknown }).statusCode)
-            : 0;
-        if (statusCode === 404 || statusCode === 410) {
-          await deletePushSubscriptionByEndpoint(sub.endpoint);
-        } else {
-          console.warn('[WebPush] Send error:', err instanceof Error ? err.message : err);
+            jsonPayload,
+            {
+              TTL: 86400,
+              timeout: timeoutMs,
+              vapidDetails: {
+                subject: vapid.subject,
+                publicKey: vapid.publicKey,
+                privateKey: vapid.privateKey,
+              },
+            },
+          );
+          // Prevent unhandled rejection if timeout triggers before sendPromise settles
+          sendPromise.catch(() => {});
+
+          await Promise.race([
+            sendPromise,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => {
+                reject(new Error(`WebPush request timeout (${timeoutMs}ms)`));
+              }, timeoutMs + 500);
+            }),
+          ]);
+          return true;
+        } catch (err: unknown) {
+          const statusCode =
+            typeof err === 'object' && err !== null && 'statusCode' in err
+              ? Number((err as { statusCode?: unknown }).statusCode)
+              : 0;
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const isMalformedSub =
+            /p256dh|auth|endpoint|VAPID|not a valid/i.test(errMsg) &&
+            !/timeout/i.test(errMsg);
+          if (statusCode === 400 || statusCode === 404 || statusCode === 410 || isMalformedSub) {
+            await deletePushSubscriptionByEndpoint(sub.endpoint).catch(() => {});
+          } else {
+            console.warn('[WebPush] Send error:', errMsg);
+          }
+          return false;
+        } finally {
+          if (timer) clearTimeout(timer);
         }
-      }
-    }
-    return sent;
+      }),
+    );
+
+    return results.filter((r) => r.status === 'fulfilled' && r.value).length;
   } catch (err) {
     console.warn('[WebPush] Unexpected error:', err instanceof Error ? err.message : err);
     return 0;
@@ -1238,12 +1427,25 @@ export async function notifyParticipant(params: {
     });
   }
 
-  const deliveredPush = await sendWebPushToParticipant(params.participantId, {
-    title: effectiveTitle,
-    body: params.body,
-    url: '/',
-    tag: 'santa-notice',
-  });
+  const pushPromise = sendWebPushToParticipant(
+    params.participantId,
+    {
+      title: effectiveTitle,
+      body: params.body,
+      url: '/',
+      tag: 'santa-notice',
+    },
+    { timeoutMs: 4000 },
+  ).catch(() => 0);
+
+  let pushTimer: ReturnType<typeof setTimeout> | null = null;
+  const deliveredPush = await Promise.race([
+    pushPromise,
+    new Promise<number>((resolve) => {
+      pushTimer = setTimeout(() => resolve(0), 1200);
+    }),
+  ]);
+  if (pushTimer) clearTimeout(pushTimer);
 
   return { deliveredTelegram, deliveredMax, deliveredPush };
 }
@@ -4073,21 +4275,132 @@ function queueTelegramImportBatchSummary(
 }
 
 // ============================================================================
+// POLLING LOCKS & SHUTDOWN COORDINATION
+// ============================================================================
+
+const PG_LOCK_ID_TELEGRAM = 84729101;
+const PG_LOCK_ID_MAX = 84729102;
+const heldLockFiles = new Set<string>();
+
+function getBotLockFilePath(channel: 'telegram' | 'max', token: string): string {
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex').slice(0, 10);
+  return path.join(process.cwd(), 'data', `.bot-poller-${channel}-${tokenHash}.pid`);
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    return code === 'EPERM';
+  }
+}
+
+function tryAcquireLocalBotLock(channel: 'telegram' | 'max', token: string): boolean {
+  const lockPath = getBotLockFilePath(channel, token);
+  try {
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+    if (fs.existsSync(lockPath)) {
+      const existingRaw = fs.readFileSync(lockPath, 'utf-8').trim();
+      const existingPid = Number(existingRaw);
+      if (existingPid === process.pid) {
+        heldLockFiles.add(lockPath);
+        return true;
+      }
+      if (Number.isInteger(existingPid) && existingPid > 0 && isProcessAlive(existingPid)) {
+        return false;
+      }
+      try {
+        fs.unlinkSync(lockPath);
+      } catch {
+        // ignore race
+      }
+    }
+    fs.writeFileSync(lockPath, `${process.pid}\n`, { flag: 'wx' });
+    heldLockFiles.add(lockPath);
+    return true;
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (code === 'EEXIST') {
+      try {
+        const currentPid = Number(fs.readFileSync(lockPath, 'utf-8').trim());
+        return currentPid === process.pid;
+      } catch {
+        return false;
+      }
+    }
+    // Fail-open on read-only filesystems
+    return true;
+  }
+}
+
+function releaseLocalBotLocks(): void {
+  for (const lockPath of heldLockFiles) {
+    try {
+      if (fs.existsSync(lockPath)) {
+        const pid = Number(fs.readFileSync(lockPath, 'utf-8').trim());
+        if (pid === process.pid) {
+          fs.unlinkSync(lockPath);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  heldLockFiles.clear();
+}
+
+// ============================================================================
 // TELEGRAM POLLING LOOP
 // ============================================================================
 
 let tgPollingStarted = false;
+let tgShutdownRequested = false;
 let tgOffset = 0;
+let tgPollTimer: ReturnType<typeof setTimeout> | null = null;
+let tgPollAbortController: AbortController | null = null;
 
 export function startTelegramPolling(): void {
-  if (!isTelegramEnabled() || tgPollingStarted) return;
+  if (!isTelegramEnabled()) {
+    botDiag.telegram.status = 'unconfigured';
+    return;
+  }
+  if (BOT_POLLING_DISABLED) {
+    botDiag.telegram.status = 'disabled';
+    console.log('[Telegram Bot] Polling disabled via DISABLE_BOT_POLLING (send-only mode).');
+    return;
+  }
+  if (tgPollingStarted) return;
   tgPollingStarted = true;
+  tgShutdownRequested = false;
+  botDiag.telegram.status = 'starting';
 
   const allowedUpdates = encodeURIComponent(JSON.stringify(['message', 'callback_query']));
+  let tgCommandsInitialized = false;
+  let tgConsecutiveErrors = 0;
+  let lastLoggedTgErrorAt = 0;
+  let loggedStandbyLock = false;
+
+  const acquireBothLocks = async (): Promise<boolean> => {
+    const localOk = tryAcquireLocalBotLock('telegram', TG_BOT_TOKEN);
+    if (!localOk) return false;
+    const pgOk = await tryAcquirePgPollerLock(PG_LOCK_ID_TELEGRAM);
+    if (!pgOk) return false;
+    return true;
+  };
 
   const initBot = async () => {
+    if (tgShutdownRequested || tgCommandsInitialized) return;
     try {
-      await tgApiRequest('deleteWebhook?drop_pending_updates=false', undefined, 15);
+      await tgApiRequest('deleteWebhook?drop_pending_updates=false', undefined, 15, tgPollAbortController?.signal);
       await tgApiRequest(
         'setMyCommands',
         {
@@ -4102,24 +4415,68 @@ export function startTelegramPolling(): void {
           ],
         },
         15,
+        tgPollAbortController?.signal,
       );
+      tgCommandsInitialized = true;
       console.log(
         `[Telegram Bot] Polling started (@${TELEGRAM_BOT_USERNAME || 'bot'}, iface=${TELEGRAM_INTERFACE || 'default'})`,
       );
       void syncConnectedTelegramUsernames(false);
     } catch (err) {
-      console.error('[Telegram Bot] Init error:', err);
+      if (!isAbortLikeError(err)) {
+        console.error('[Telegram Bot] Init error:', err);
+      }
     }
   };
 
+  const scheduleNext = (delayMs: number) => {
+    if (tgShutdownRequested) return;
+    if (tgPollTimer) clearTimeout(tgPollTimer);
+    tgPollTimer = setTimeout(() => {
+      void poll();
+    }, delayMs);
+  };
+
   const poll = async () => {
+    if (tgShutdownRequested) return;
+
+    const locked = await acquireBothLocks();
+    if (!locked) {
+      botDiag.telegram.status = 'standby_lock';
+      botDiag.telegram.lastError =
+        'Другой процесс на этом сервере/БД уже опрашивает Telegram (режим ожидания без 409).';
+      if (!loggedStandbyLock) {
+        loggedStandbyLock = true;
+        console.warn('[Telegram Bot] Poller lock held by another process — staying in standby mode.');
+      }
+      scheduleNext(30_000);
+      return;
+    }
+    loggedStandbyLock = false;
+
+    if (!tgCommandsInitialized) {
+      await initBot();
+    }
+    if (tgShutdownRequested) return;
+
+    tgPollAbortController = new AbortController();
+    let nextDelayMs = 800;
+
     try {
       const res = await tgApiRequest(
         `getUpdates?timeout=25&offset=${tgOffset}&allowed_updates=${allowedUpdates}`,
         undefined,
         35,
+        tgPollAbortController.signal,
       );
+      if (tgShutdownRequested) return;
+
       if (res.ok) {
+        tgConsecutiveErrors = 0;
+        botDiag.telegram.status = 'polling';
+        botDiag.telegram.lastError = null;
+        botDiag.telegram.lastOkAt = new Date().toISOString();
+
         const data = JSON.parse(res.text) as {
           ok: boolean;
           result?: Array<{
@@ -4152,6 +4509,10 @@ export function startTelegramPolling(): void {
             };
           }>;
         };
+
+        if ((data.result?.length ?? 0) > 0) {
+          botDiag.telegram.lastUpdateAt = new Date().toISOString();
+        }
 
         for (const upd of data.result ?? []) {
           tgOffset = upd.update_id + 1;
@@ -4528,16 +4889,56 @@ export function startTelegramPolling(): void {
             console.error('[Telegram Bot] Update handling error:', updErr);
           }
         }
+      } else if (res.status === 409) {
+        tgConsecutiveErrors += 1;
+        botDiag.telegram.conflictCount += 1;
+        botDiag.telegram.status = 'conflict_409';
+        botDiag.telegram.lastErrorAt = new Date().toISOString();
+        botDiag.telegram.lastError =
+          'Telegram 409 Conflict: другой сервер или процесс уже опрашивает этот же TELEGRAM_BOT_TOKEN.';
+        if (tgConsecutiveErrors === 1 || tgConsecutiveErrors % 5 === 0) {
+          console.error(
+            `[Telegram Bot] 409 Conflict (#${botDiag.telegram.conflictCount}): another instance is polling the same bot token. Backing off cleanly.`,
+          );
+          await tgApiRequest('deleteWebhook?drop_pending_updates=false', undefined, 10, tgPollAbortController.signal).catch(
+            () => {},
+          );
+        }
+        nextDelayMs =
+          Math.min(60_000, Math.round(10_000 * Math.pow(1.6, Math.min(4, tgConsecutiveErrors - 1)))) +
+          Math.floor(Math.random() * 2000);
       } else {
-        console.error(`[Telegram Bot] getUpdates HTTP ${res.status}: ${res.text.slice(0, 200)}`);
+        tgConsecutiveErrors += 1;
+        botDiag.telegram.status = 'error';
+        botDiag.telegram.lastErrorAt = new Date().toISOString();
+        botDiag.telegram.lastError = `HTTP ${res.status}: ${res.text.slice(0, 160)}`;
+        if (Date.now() - lastLoggedTgErrorAt > 30_000) {
+          lastLoggedTgErrorAt = Date.now();
+          console.error(`[Telegram Bot] getUpdates HTTP ${res.status}: ${res.text.slice(0, 200)}`);
+        }
+        nextDelayMs = Math.min(30_000, 2000 * Math.pow(2, Math.min(4, tgConsecutiveErrors - 1)));
       }
     } catch (err) {
-      console.error('[Telegram Bot] Poll error:', err);
+      if (tgShutdownRequested || isAbortLikeError(err)) {
+        return;
+      }
+      tgConsecutiveErrors += 1;
+      botDiag.telegram.status = 'error';
+      botDiag.telegram.lastErrorAt = new Date().toISOString();
+      botDiag.telegram.lastError = err instanceof Error ? err.message : String(err);
+      if (Date.now() - lastLoggedTgErrorAt > 30_000) {
+        lastLoggedTgErrorAt = Date.now();
+        console.error('[Telegram Bot] Poll error:', err);
+      }
+      nextDelayMs = Math.min(30_000, 2000 * Math.pow(2, Math.min(4, tgConsecutiveErrors - 1)));
+    } finally {
+      tgPollAbortController = null;
     }
-    setTimeout(poll, 1500);
+
+    scheduleNext(nextDelayMs);
   };
 
-  initBot().then(poll);
+  void poll();
 }
 
 // ============================================================================
@@ -4545,26 +4946,56 @@ export function startTelegramPolling(): void {
 // ============================================================================
 
 let maxPollingStarted = false;
+let maxShutdownRequested = false;
 let maxMarker: number | null = null;
+let maxPollTimer: ReturnType<typeof setTimeout> | null = null;
+let maxPollAbortController: AbortController | null = null;
 
 export function startMaxPolling(): void {
-  if (!isMaxEnabled() || maxPollingStarted) return;
+  if (!isMaxEnabled()) {
+    botDiag.max.status = 'unconfigured';
+    return;
+  }
+  if (BOT_POLLING_DISABLED) {
+    botDiag.max.status = 'disabled';
+    console.log('[MAX Bot] Polling disabled via DISABLE_BOT_POLLING (send-only mode).');
+    return;
+  }
+  if (maxPollingStarted) return;
   maxPollingStarted = true;
+  maxShutdownRequested = false;
+  botDiag.max.status = 'starting';
+
+  let maxInitialized = false;
+  let maxConsecutiveErrors = 0;
+  let lastLoggedMaxErrorAt = 0;
+  let loggedMaxStandby = false;
+
+  const acquireBothLocks = async (): Promise<boolean> => {
+    const localOk = tryAcquireLocalBotLock('max', MAX_BOT_TOKEN);
+    if (!localOk) return false;
+    const pgOk = await tryAcquirePgPollerLock(PG_LOCK_ID_MAX);
+    if (!pgOk) return false;
+    return true;
+  };
 
   const initMaxBot = async () => {
+    if (maxShutdownRequested || maxInitialized) return;
     const candidates = CONFIGURED_MAX_API_BASE
       ? [CONFIGURED_MAX_API_BASE]
       : ['https://platform-api.max.ru', 'https://botapi.max.ru', 'https://platform-api2.max.ru'];
 
     for (const base of candidates) {
+      if (maxShutdownRequested) return;
       try {
-        const res = await maxApiRequest(base, 'me', 'GET', undefined, 10);
+        const res = await maxApiRequest(base, 'me', 'GET', undefined, 10, maxPollAbortController?.signal);
         if (res.ok) {
           const meData = JSON.parse(res.text) as { username?: string; name?: string };
           activeMaxApiBase = base;
           if (!detectedMaxUsername && meData.username) {
             detectedMaxUsername = meData.username.replace(/^@/, '');
           }
+          maxInitialized = true;
           console.log(
             `[MAX Bot] Polling started (@${detectedMaxUsername || meData.name || 'bot'}, api=${activeMaxApiBase})`,
           );
@@ -4572,12 +5003,44 @@ export function startMaxPolling(): void {
         }
         console.error(`[MAX Bot] /me on ${base} HTTP ${res.status}: ${res.text.slice(0, 160)}`);
       } catch (err) {
+        if (isAbortLikeError(err)) return;
         console.error(`[MAX Bot] /me on ${base} error:`, err);
       }
     }
   };
 
+  const scheduleNext = (delayMs: number) => {
+    if (maxShutdownRequested) return;
+    if (maxPollTimer) clearTimeout(maxPollTimer);
+    maxPollTimer = setTimeout(() => {
+      void poll();
+    }, delayMs);
+  };
+
   const poll = async () => {
+    if (maxShutdownRequested) return;
+
+    const locked = await acquireBothLocks();
+    if (!locked) {
+      botDiag.max.status = 'standby_lock';
+      botDiag.max.lastError = 'Другой процесс на этом сервере/БД уже опрашивает MAX.';
+      if (!loggedMaxStandby) {
+        loggedMaxStandby = true;
+        console.warn('[MAX Bot] Poller lock held by another process — staying in standby mode.');
+      }
+      scheduleNext(30_000);
+      return;
+    }
+    loggedMaxStandby = false;
+
+    if (!maxInitialized) {
+      await initMaxBot();
+    }
+    if (maxShutdownRequested) return;
+
+    maxPollAbortController = new AbortController();
+    let nextDelayMs = 800;
+
     try {
       const markerParam = maxMarker !== null ? `&marker=${maxMarker}` : '';
       const res = await maxApiRequest(
@@ -4586,9 +5049,16 @@ export function startMaxPolling(): void {
         'GET',
         undefined,
         35,
+        maxPollAbortController.signal,
       );
+      if (maxShutdownRequested) return;
 
       if (res.ok) {
+        maxConsecutiveErrors = 0;
+        botDiag.max.status = 'polling';
+        botDiag.max.lastError = null;
+        botDiag.max.lastOkAt = new Date().toISOString();
+
         const data = JSON.parse(res.text) as {
           marker?: number | null;
           updates?: Array<{
@@ -4632,6 +5102,10 @@ export function startMaxPolling(): void {
             };
           }>;
         };
+
+        if ((data.updates?.length ?? 0) > 0) {
+          botDiag.max.lastUpdateAt = new Date().toISOString();
+        }
 
         if (typeof data.marker === 'number') {
           maxMarker = data.marker;
@@ -4872,13 +5346,76 @@ export function startMaxPolling(): void {
           }
         }
       } else {
-        console.error(`[MAX Bot] updates HTTP ${res.status}: ${res.text.slice(0, 200)}`);
+        maxConsecutiveErrors += 1;
+        if (res.status === 409) {
+          botDiag.max.conflictCount += 1;
+          botDiag.max.status = 'conflict_409';
+          botDiag.max.lastError = 'MAX 409 Conflict: другой экземпляр использует этот MAX_BOT_TOKEN.';
+        } else {
+          botDiag.max.status = 'error';
+          botDiag.max.lastError = `HTTP ${res.status}: ${res.text.slice(0, 160)}`;
+        }
+        botDiag.max.lastErrorAt = new Date().toISOString();
+        if (Date.now() - lastLoggedMaxErrorAt > 30_000) {
+          lastLoggedMaxErrorAt = Date.now();
+          console.error(`[MAX Bot] updates HTTP ${res.status}: ${res.text.slice(0, 200)}`);
+        }
+        nextDelayMs =
+          res.status === 409 || res.status === 429
+            ? Math.min(60_000, 10_000 * Math.pow(1.5, Math.min(4, maxConsecutiveErrors - 1)))
+            : Math.min(30_000, 2000 * Math.pow(2, Math.min(4, maxConsecutiveErrors - 1)));
       }
     } catch (err) {
-      console.error('[MAX Bot] Poll error:', err);
+      if (maxShutdownRequested || isAbortLikeError(err)) {
+        return;
+      }
+      maxConsecutiveErrors += 1;
+      botDiag.max.status = 'error';
+      botDiag.max.lastErrorAt = new Date().toISOString();
+      botDiag.max.lastError = err instanceof Error ? err.message : String(err);
+      if (Date.now() - lastLoggedMaxErrorAt > 30_000) {
+        lastLoggedMaxErrorAt = Date.now();
+        console.error('[MAX Bot] Poll error:', err);
+      }
+      nextDelayMs = Math.min(30_000, 2000 * Math.pow(2, Math.min(4, maxConsecutiveErrors - 1)));
+    } finally {
+      maxPollAbortController = null;
     }
-    setTimeout(poll, 1500);
+
+    scheduleNext(nextDelayMs);
   };
 
-  initMaxBot().then(poll);
+  void poll();
+}
+
+export async function stopBotPolling(): Promise<void> {
+  tgShutdownRequested = true;
+  maxShutdownRequested = true;
+  tgPollingStarted = false;
+  maxPollingStarted = false;
+
+  if (tgPollTimer) {
+    clearTimeout(tgPollTimer);
+    tgPollTimer = null;
+  }
+  if (maxPollTimer) {
+    clearTimeout(maxPollTimer);
+    maxPollTimer = null;
+  }
+
+  try {
+    tgPollAbortController?.abort();
+  } catch {
+    // ignore
+  }
+  try {
+    maxPollAbortController?.abort();
+  } catch {
+    // ignore
+  }
+  tgPollAbortController = null;
+  maxPollAbortController = null;
+
+  releaseLocalBotLocks();
+  await releasePgPollerLock().catch(() => {});
 }

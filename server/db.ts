@@ -228,6 +228,7 @@ export const DB_ENGINE: 'postgres' | 'sqlite' = DATABASE_URL ? 'postgres' : 'sql
 
 let pgPool: pg.Pool | null = null;
 let sqliteDb: DatabaseSync | null = null;
+let pgLockClient: pg.PoolClient | null = null;
 
 function getSqlite(): DatabaseSync {
   if (!sqliteDb) {
@@ -236,6 +237,11 @@ function getSqlite(): DatabaseSync {
       fs.mkdirSync(dbDir, { recursive: true });
     }
     sqliteDb = new DatabaseSync(DB_FILE);
+    try {
+      sqliteDb.exec('PRAGMA busy_timeout = 5000;');
+    } catch {
+      // Ignore if database is not yet initialized
+    }
   }
   return sqliteDb;
 }
@@ -243,8 +249,57 @@ function getSqlite(): DatabaseSync {
 function getPg(): pg.Pool {
   if (!pgPool) {
     pgPool = new pg.Pool({ connectionString: DATABASE_URL });
+    pgPool.on('error', (err) => {
+      console.error('[Postgres Pool] Idle client error (kept alive):', err.message);
+    });
   }
   return pgPool;
+}
+
+export async function tryAcquirePgPollerLock(lockId: number): Promise<boolean> {
+  if (DB_ENGINE !== 'postgres') return true;
+  try {
+    if (pgLockClient) {
+      const res = await pgLockClient.query('SELECT pg_try_advisory_lock($1) AS locked', [lockId]);
+      return Boolean(res.rows[0]?.locked);
+    }
+    const client = await getPg().connect();
+    client.on('error', (err) => {
+      console.warn('[Postgres Lock Client] Connection error:', err.message);
+      try {
+        client.release(true);
+      } catch {
+        // ignore
+      }
+      if (pgLockClient === client) pgLockClient = null;
+    });
+    const res = await client.query('SELECT pg_try_advisory_lock($1) AS locked', [lockId]);
+    if (res.rows[0]?.locked) {
+      pgLockClient = client;
+      return true;
+    }
+    client.release();
+    return false;
+  } catch (err) {
+    console.warn('[Postgres Lock] Advisory lock check failed:', err instanceof Error ? err.message : err);
+    return true;
+  }
+}
+
+export async function releasePgPollerLock(): Promise<void> {
+  if (!pgLockClient) return;
+  const client = pgLockClient;
+  pgLockClient = null;
+  try {
+    await client.query('SELECT pg_advisory_unlock_all()');
+  } catch {
+    // ignore
+  }
+  try {
+    client.release();
+  } catch {
+    // ignore
+  }
 }
 
 export async function initDatabase(): Promise<void> {
@@ -2972,6 +3027,16 @@ export interface PushSubscriptionRecord {
 
 let cachedVapidKeys: { publicKey: string; privateKey: string; subject: string } | null = null;
 
+function isValidVapidKeyPair(publicKey: string, privateKey: string): boolean {
+  try {
+    const pubBuf = Buffer.from(publicKey, 'base64url');
+    const privBuf = Buffer.from(privateKey, 'base64url');
+    return pubBuf.length === 65 && privBuf.length === 32;
+  } catch {
+    return false;
+  }
+}
+
 export async function getOrCreateWebPushVapidKeys(): Promise<{
   publicKey: string;
   privateKey: string;
@@ -2980,7 +3045,7 @@ export async function getOrCreateWebPushVapidKeys(): Promise<{
   const envPub = process.env.VAPID_PUBLIC_KEY?.trim();
   const envPriv = process.env.VAPID_PRIVATE_KEY?.trim();
   const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:admin@santa.cuddle.su';
-  if (envPub && envPriv) {
+  if (envPub && envPriv && isValidVapidKeyPair(envPub, envPriv)) {
     return { publicKey: envPub, privateKey: envPriv, subject };
   }
   if (cachedVapidKeys) return cachedVapidKeys;
@@ -2999,7 +3064,11 @@ export async function getOrCreateWebPushVapidKeys(): Promise<{
   if (rawValue) {
     try {
       const parsed = JSON.parse(rawValue) as { publicKey?: string; privateKey?: string };
-      if (parsed.publicKey && parsed.privateKey) {
+      if (
+        parsed.publicKey &&
+        parsed.privateKey &&
+        isValidVapidKeyPair(parsed.publicKey, parsed.privateKey)
+      ) {
         cachedVapidKeys = {
           publicKey: parsed.publicKey,
           privateKey: parsed.privateKey,

@@ -763,6 +763,7 @@ export default function App() {
               maxBotEnabled={adminState.maxBotEnabled}
               maxBotUsername={adminState.maxBotUsername}
               notificationsCount={adminState.notificationsCount}
+              botDiagnostics={adminState.botDiagnostics}
               onSendBroadcast={handleSendBroadcast}
               onRegisterViaSimulator={handleAdminRegister}
             />

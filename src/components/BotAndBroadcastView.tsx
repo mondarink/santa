@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { Bell, Bot, Check, Code2, Copy, Send } from 'lucide-react';
+import { AlertTriangle, Bell, Bot, Check, Code2, Copy, Send } from 'lucide-react';
 import type {
+  BotDiagnosticsSnapshot,
   BroadcastAudience,
   BroadcastLog,
   EventSettings,
@@ -27,6 +28,7 @@ interface BotAndBroadcastViewProps {
   maxBotEnabled: boolean;
   maxBotUsername: string | null;
   notificationsCount: number;
+  botDiagnostics?: BotDiagnosticsSnapshot;
   onSendBroadcast: (payload: {
     audience: BroadcastAudience;
     district?: DistrictId | 'all';
@@ -81,6 +83,7 @@ export function BotAndBroadcastView({
   maxBotEnabled,
   maxBotUsername,
   notificationsCount,
+  botDiagnostics,
   onSendBroadcast,
   onRegisterViaSimulator,
 }: BotAndBroadcastViewProps) {
@@ -249,14 +252,62 @@ export function BotAndBroadcastView({
               <span className="font-mono font-semibold">{telegramConnectedCount}</span> чел., MAX —{' '}
               <span className="font-mono font-semibold">{maxConnectedCount}</span> чел.
             </p>
-            <div className="flex flex-wrap gap-3 pt-1 text-xs">
+            <div className="flex flex-wrap gap-x-4 gap-y-1.5 pt-1 text-xs">
               <span className={telegramBotEnabled ? 'text-emerald-700 font-semibold' : 'text-amber-700'}>
-                Telegram: {telegramBotEnabled ? `подключён (@${telegramBotUsername || 'бот'})` : 'нужен TELEGRAM_BOT_TOKEN в .env'}
+                Telegram:{' '}
+                {!telegramBotEnabled
+                  ? 'нужен TELEGRAM_BOT_TOKEN в .env'
+                  : botDiagnostics?.telegram.status === 'conflict_409'
+                    ? `⚠️ 409 Conflict (@${telegramBotUsername || 'бот'})`
+                    : botDiagnostics?.telegram.status === 'standby_lock'
+                      ? `⏸ режим ожидания без 409 (@${telegramBotUsername || 'бот'})`
+                      : botDiagnostics?.telegram.status === 'disabled'
+                        ? `отправка активна, опрос отключён (DISABLE_BOT_POLLING)`
+                        : botDiagnostics?.telegram.status === 'error'
+                          ? `ошибка связи (@${telegramBotUsername || 'бот'})`
+                          : `подключён и работает (@${telegramBotUsername || 'бот'})`}
               </span>
               <span className={maxBotEnabled ? 'text-emerald-700 font-semibold' : 'text-amber-700'}>
-                MAX (max.ru): {maxBotEnabled ? `подключён (${maxBotUsername || 'бот'})` : 'нужен MAX_BOT_TOKEN в .env'}
+                MAX (max.ru):{' '}
+                {!maxBotEnabled
+                  ? 'нужен MAX_BOT_TOKEN в .env'
+                  : botDiagnostics?.max.status === 'conflict_409'
+                    ? `⚠️ 409 Conflict (${maxBotUsername || 'бот'})`
+                    : botDiagnostics?.max.status === 'standby_lock'
+                      ? `⏸ режим ожидания (${maxBotUsername || 'бот'})`
+                      : botDiagnostics?.max.status === 'disabled'
+                        ? `отправка активна, опрос отключён (DISABLE_BOT_POLLING)`
+                        : botDiagnostics?.max.status === 'error'
+                          ? `ошибка связи (${maxBotUsername || 'бот'})`
+                          : `подключён и работает (${maxBotUsername || 'бот'})`}
               </span>
             </div>
+
+            {botDiagnostics?.telegram.status === 'conflict_409' && (
+              <div className="mt-2 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="font-bold">
+                    Обнаружен Telegram 409 Conflict (повторов: {botDiagnostics.telegram.conflictCount})
+                  </div>
+                  <p className="leading-relaxed">
+                    Этот же токен <span className="font-mono">TELEGRAM_BOT_TOKEN</span> сейчас одновременно
+                    используется вторым сервером или процессом (например, старым процессом или тестовой копией).
+                    Остановите лишний экземпляр или задайте <span className="font-mono font-semibold">DISABLE_BOT_POLLING=true</span> на
+                    тестовой/резервной копии — тогда все сообщения в бот будут приходить стабильно без перехватов.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {(botDiagnostics?.telegram.status === 'standby_lock' ||
+              botDiagnostics?.max.status === 'standby_lock') && (
+              <div className="mt-2 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                Блокировка поллера активна: другой процесс на этом же сервере или в этой же базе данных уже
+                принимает сообщения бота. Текущий процесс не запускает второй <span className="font-mono">getUpdates</span>,
+                чтобы не создавать ошибку 409.
+              </div>
+            )}
           </div>
         </div>
       </section>

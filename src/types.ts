@@ -300,6 +300,35 @@ export interface NeighborLookupResponse {
   };
 }
 
+export type BotPollerStatus =
+  | 'unconfigured'
+  | 'disabled'
+  | 'starting'
+  | 'polling'
+  | 'conflict_409'
+  | 'standby_lock'
+  | 'error';
+
+export interface BotChannelDiagnostics {
+  enabled: boolean;
+  pollingEnabled: boolean;
+  status: BotPollerStatus;
+  username: string | null;
+  apiBase?: string;
+  conflictCount: number;
+  lastError: string | null;
+  lastErrorAt: string | null;
+  lastOkAt: string | null;
+  lastUpdateAt: string | null;
+}
+
+export interface BotDiagnosticsSnapshot {
+  pid: number;
+  pollingDisabledByEnv: boolean;
+  telegram: BotChannelDiagnostics;
+  max: BotChannelDiagnostics;
+}
+
 export interface AdminStateResponse {
   settings: EventSettings;
   participants: Participant[];
@@ -313,4 +342,5 @@ export interface AdminStateResponse {
   usingDefaultPassword: boolean;
   dbEngine?: 'postgres' | 'sqlite';
   adminTelegramConfigured?: boolean;
+  botDiagnostics?: BotDiagnosticsSnapshot;
 }

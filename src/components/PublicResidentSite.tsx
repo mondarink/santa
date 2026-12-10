@@ -261,6 +261,61 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return outputArray;
 }
 
+function uint8ArraysEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+async function getServiceWorkerReadyWithTimeout(
+  reg: ServiceWorkerRegistration,
+  timeoutMs = 6000,
+): Promise<ServiceWorkerRegistration> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<ServiceWorkerRegistration>((resolve, reject) => {
+        timer = setTimeout(() => {
+          if (reg.active) {
+            resolve(reg);
+          } else {
+            reject(new Error('Сервис-воркер браузера не успел запуститься. Обновите страницу.'));
+          }
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function ensureFreshPushSubscription(
+  reg: ServiceWorkerRegistration,
+  vapidPublicKey: string,
+): Promise<PushSubscription> {
+  const desiredKey = urlBase64ToUint8Array(vapidPublicKey);
+  const existing = await reg.pushManager.getSubscription();
+  if (existing) {
+    const currentKeyBuf = existing.options?.applicationServerKey;
+    if (currentKeyBuf) {
+      const currentKey = new Uint8Array(currentKeyBuf);
+      if (uint8ArraysEqual(currentKey, desiredKey)) {
+        return existing;
+      }
+      await existing.unsubscribe().catch(() => false);
+    } else {
+      return existing;
+    }
+  }
+  return reg.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: desiredKey,
+  });
+}
+
 export function PublicResidentSite({
   stats,
   onRefreshStats,
@@ -479,17 +534,11 @@ export function PublicResidentSite({
     void (async () => {
       try {
         const reg = await navigator.serviceWorker.register('/sw.js');
-        await navigator.serviceWorker.ready;
-        let sub = await reg.pushManager.getSubscription();
-        if (!sub) {
-          const keyRes = await fetch('/api/public/push-key');
-          const keyData = (await keyRes.json()) as { publicKey?: string };
-          if (!keyRes.ok || !keyData.publicKey) return;
-          sub = await reg.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
-          });
-        }
+        const readyReg = await getServiceWorkerReadyWithTimeout(reg, 6000);
+        const keyRes = await fetch('/api/public/push-key');
+        const keyData = (await keyRes.json()) as { publicKey?: string };
+        if (!keyRes.ok || !keyData.publicKey) return;
+        const sub = await ensureFreshPushSubscription(readyReg, keyData.publicKey);
         if (cancelled) return;
         const subRes = await fetch('/api/public/push-subscribe', {
           method: 'POST',
@@ -553,19 +602,13 @@ export function PublicResidentSite({
       }
 
       const reg = await navigator.serviceWorker.register('/sw.js');
-      await navigator.serviceWorker.ready;
-      let sub = await reg.pushManager.getSubscription();
-      if (!sub) {
-        const keyRes = await fetch('/api/public/push-key');
-        const keyData = (await keyRes.json()) as { publicKey?: string; error?: string };
-        if (!keyRes.ok || !keyData.publicKey) {
-          throw new Error(keyData.error || 'Не удалось получить ключ Push-уведомлений');
-        }
-        sub = await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
-        });
+      const readyReg = await getServiceWorkerReadyWithTimeout(reg, 6000);
+      const keyRes = await fetch('/api/public/push-key');
+      const keyData = (await keyRes.json()) as { publicKey?: string; error?: string };
+      if (!keyRes.ok || !keyData.publicKey) {
+        throw new Error(keyData.error || 'Не удалось получить ключ Push-уведомлений');
       }
+      const sub = await ensureFreshPushSubscription(readyReg, keyData.publicKey);
 
       const saveRes = await fetch('/api/public/push-subscribe', {
         method: 'POST',
