@@ -897,6 +897,7 @@ export function AffiliateCatalogView({
                               }
                             }}
                             alt={rec.title}
+                            referrerPolicy="no-referrer"
                             className="w-12 h-12 rounded-md object-cover shrink-0 bg-slate-100"
                           />
                         ) : (
@@ -1699,6 +1700,7 @@ export function AffiliateCatalogView({
                       }
                     }}
                     alt={offer.title}
+                    referrerPolicy="no-referrer"
                     title={
                       offer.imageUrl
                         ? 'Фото товара'

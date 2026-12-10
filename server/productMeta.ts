@@ -44,7 +44,7 @@ function isRestrictedIpAddress(ip: string): boolean {
   return true;
 }
 
-async function isPublicHttpUrlSafe(rawUrl: string): Promise<URL | null> {
+export async function isPublicHttpUrlSafe(rawUrl: string): Promise<URL | null> {
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;

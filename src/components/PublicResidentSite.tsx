@@ -2037,6 +2037,7 @@ export function PublicResidentSite({
                                                             src={safeImg}
                                                             alt=""
                                                             loading="lazy"
+                                                            referrerPolicy="no-referrer"
                                                             className="w-11 h-11 rounded-lg object-cover border border-stone-200/80 shrink-0 bg-stone-50"
                                                             onError={(e) => {
                                                               const img = e.currentTarget;
