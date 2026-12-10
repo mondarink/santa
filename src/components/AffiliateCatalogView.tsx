@@ -152,7 +152,7 @@ export function AffiliateCatalogView({
   const [refreshMetaError, setRefreshMetaError] = useState<string | null>(null);
   const [showBatchEditor, setShowBatchEditor] = useState(false);
   const [batchEdits, setBatchEdits] = useState<
-    Record<string, { priceRub: string; deliveryLabel: string }>
+    Record<string, { priceRub: string; deliveryLabel: string; imageUrl: string }>
   >({});
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchMsg, setBatchMsg] = useState<string | null>(null);
@@ -162,7 +162,9 @@ export function AffiliateCatalogView({
     matchedCount: number;
     updatedPriceCount: number;
     updatedDeliveryCount: number;
+    updatedImageCount: number;
   } | null>(null);
+  const [ozonScriptCopied, setOzonScriptCopied] = useState(false);
   const [localClickAdds, setLocalClickAdds] = useState<Record<string, number>>({});
   const [quickText, setQuickText] = useState('');
   const [quickBusy, setQuickBusy] = useState(false);
@@ -577,14 +579,44 @@ export function AffiliateCatalogView({
     setBatchMsg(null);
     setPasteMetaResult(null);
     if (nextState) {
-      const init: Record<string, { priceRub: string; deliveryLabel: string }> = {};
+      const init: Record<string, { priceRub: string; deliveryLabel: string; imageUrl: string }> = {};
       for (const o of offers) {
         init[o.id] = {
           priceRub: o.priceSource === 'default' ? '' : String(o.priceRub),
           deliveryLabel: o.deliverySource === 'default' ? '' : o.deliveryLabel,
+          imageUrl: o.imageUrl || '',
         };
       }
       setBatchEdits(init);
+    }
+  };
+
+  const handleCopyOzonBrowserScript = async () => {
+    const snippet = `(() => {
+  const seen = new Set();
+  const out = [];
+  document.querySelectorAll('a[href*="/product/"]').forEach((a) => {
+    const card = a.closest('[data-index], article, section, div') || a.parentElement;
+    if (!card) return;
+    const img = card.querySelector('img')?.src || '';
+    const text = (card.innerText || '').replace(/\\s+/g, ' ').trim();
+    if (!text || text.length < 6) return;
+    const pm = text.match(/(\\d[\\d\\s\\u00a0\\u202f]{1,5})\\s*₽/);
+    const dm = text.match(/(сегодня|завтра|послезавтра|\\d{1,2}\\s+(?:дек|декабря|янв|января))/i);
+    const title = text.replace(/(\\d[\\d\\s\\u00a0\\u202f]{1,5})\\s*₽.*$/, '').trim().slice(0, 140);
+    if (!title || seen.has(title)) return;
+    seen.add(title);
+    out.push({ title, url: a.href.split('?')[0], priceRub: pm ? Number(pm[1].replace(/[\\s\\u00a0\\u202f]/g, '')) : undefined, delivery: dm ? dm[1] : '', imageUrl: img });
+  });
+  copy(JSON.stringify(out, null, 2));
+  alert('Скопировано товаров: ' + out.length + '. Вставьте в админке!');
+})();`;
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setOzonScriptCopied(true);
+      setTimeout(() => setOzonScriptCopied(false), 2500);
+    } catch {
+      setBatchMsg('Скопируйте вручную из поля в браузере.');
     }
   };
 
@@ -592,24 +624,32 @@ export function AffiliateCatalogView({
     setBatchBusy(true);
     setBatchMsg(null);
     try {
-      const updates: Array<{ id: string; priceRub?: number; deliveryLabel?: string }> = [];
+      const updates: Array<{
+        id: string;
+        priceRub?: number;
+        deliveryLabel?: string;
+        imageUrl?: string;
+      }> = [];
       for (const offer of offers) {
         const edited = batchEdits[offer.id];
         if (!edited) continue;
         const p = Number(edited.priceRub.replace(/[^\d]/g, ''));
         const d = edited.deliveryLabel.trim();
+        const img = edited.imageUrl.trim();
         const pricePayload = p >= 100 && p <= 20000 ? p : undefined;
         const deliveryPayload = d || undefined;
-        if (pricePayload !== undefined || deliveryPayload !== undefined) {
+        const imageChanged = img !== (offer.imageUrl || '');
+        if (pricePayload !== undefined || deliveryPayload !== undefined || imageChanged) {
           updates.push({
             id: offer.id,
             ...(pricePayload !== undefined ? { priceRub: pricePayload } : {}),
             ...(deliveryPayload !== undefined ? { deliveryLabel: deliveryPayload } : {}),
+            ...(imageChanged ? { imageUrl: img } : {}),
           });
         }
       }
       if (updates.length === 0) {
-        setBatchMsg('Введите хотя бы одну цену или срок доставки перед сохранением.');
+        setBatchMsg('Введите хотя бы одну цену, срок доставки или ссылку на фото перед сохранением.');
         return;
       }
       const res = await fetch('/api/admin/offers/batch-meta', {
@@ -653,15 +693,17 @@ export function AffiliateCatalogView({
         matchedCount: Number(data.matchedCount || 0),
         updatedPriceCount: Number(data.updatedPriceCount || 0),
         updatedDeliveryCount: Number(data.updatedDeliveryCount || 0),
+        updatedImageCount: Number(data.updatedImageCount || 0),
       });
       if (data.state) {
         const nextAdmin = data.state as AdminStateResponse;
         onStateUpdated(nextAdmin);
-        const refreshed: Record<string, { priceRub: string; deliveryLabel: string }> = {};
+        const refreshed: Record<string, { priceRub: string; deliveryLabel: string; imageUrl: string }> = {};
         for (const o of nextAdmin.offers) {
           refreshed[o.id] = {
             priceRub: o.priceSource === 'default' ? '' : String(o.priceRub),
             deliveryLabel: o.deliverySource === 'default' ? '' : o.deliveryLabel,
+            imageUrl: o.imageUrl || '',
           };
         }
         setBatchEdits(refreshed);
@@ -841,9 +883,19 @@ export function AffiliateCatalogView({
                         onClick={() => trackAdminOfferClick(rec.id)}
                         className="flex items-center gap-2.5 p-2.5 rounded-lg bg-white border border-stone-200 hover:border-[#E54B5E]/40 transition-colors"
                       >
-                        {rec.imageUrl ? (
+                        {rec.imageUrl || (!rec.isSearchFallback && rec.id) ? (
                           <img
-                            src={rec.imageUrl}
+                            src={
+                              rec.imageUrl ||
+                              `/api/gift-thumb/${encodeURIComponent(rec.id)}.png`
+                            }
+                            onError={(e) => {
+                              const img = e.currentTarget;
+                              if (!rec.isSearchFallback && !img.dataset.fallbackApplied) {
+                                img.dataset.fallbackApplied = '1';
+                                img.src = `/api/gift-thumb/${encodeURIComponent(rec.id)}.png`;
+                              }
+                            }}
                             alt={rec.title}
                             className="w-12 h-12 rounded-md object-cover shrink-0 bg-slate-100"
                           />
@@ -1485,26 +1537,32 @@ export function AffiliateCatalogView({
                 }
                 className="w-full p-2.5 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-400"
               />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                {pasteMetaResult ? (
-                  <span className="text-xs font-bold text-emerald-800">
-                    Совпало товаров: {pasteMetaResult.matchedCount} · обновлено цен: {pasteMetaResult.updatedPriceCount} · сроков: {pasteMetaResult.updatedDeliveryCount}
-                  </span>
-                ) : (
-                  <span className="text-[11px] text-slate-500">
-                    Можно вставлять и вместе с ссылкой `https://ozon.ru/p/...`, и просто по названию.
-                  </span>
-                )}
-                <button
-                  type="button"
-                  disabled={pasteMetaBusy || !pasteMetaText.trim()}
-                  onClick={() => void handleMatchTextMeta()}
-                  className="px-3.5 py-1.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-xl transition-colors"
-                >
-                  {pasteMetaBusy ? 'Распознаём...' : 'Применить из текста'}
-                </button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {pasteMetaResult ? (
+                    <span className="text-xs font-bold text-emerald-800">
+                      Совпало товаров: {pasteMetaResult.matchedCount} · цен: {pasteMetaResult.updatedPriceCount} · сроков: {pasteMetaResult.updatedDeliveryCount} · фото: {pasteMetaResult.updatedImageCount}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyOzonBrowserScript()}
+                      className="text-[11px] font-bold text-[#005BFF] hover:underline"
+                    >
+                      {ozonScriptCopied
+                        ? '✓ Скрипт скопирован! Откройте Ozon в браузере → F12 → Console → вставьте и нажмите Enter'
+                        : '📋 Скопировать скрипт для Ozon (выгрузит фото + цены + даты из вашей вкладки Ozon)'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={pasteMetaBusy || !pasteMetaText.trim()}
+                    onClick={() => void handleMatchTextMeta()}
+                    className="px-3.5 py-1.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-xl transition-colors"
+                  >
+                    {pasteMetaBusy ? 'Распознаём...' : 'Применить из текста'}
+                  </button>
+                </div>
               </div>
-            </div>
 
             <div className="border-t border-stone-300/70 pt-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1533,13 +1591,14 @@ export function AffiliateCatalogView({
                   const rowVal = batchEdits[offer.id] ?? {
                     priceRub: offer.priceSource === 'default' ? '' : String(offer.priceRub),
                     deliveryLabel: offer.deliverySource === 'default' ? '' : offer.deliveryLabel,
+                    imageUrl: offer.imageUrl || '',
                   };
                   return (
                     <div
                       key={offer.id}
                       className="grid grid-cols-1 sm:grid-cols-12 items-center gap-2 px-3 py-2 text-xs"
                     >
-                      <div className="sm:col-span-7 min-w-0 flex items-center gap-2">
+                      <div className="sm:col-span-5 min-w-0 flex items-center gap-2">
                         <span className="text-[11px] text-slate-400 w-5 shrink-0">{idx + 1}.</span>
                         <span className="truncate font-semibold text-slate-900">{offer.title}</span>
                         {/^https?:\/\//i.test(offer.affiliateUrl) && (
@@ -1548,7 +1607,7 @@ export function AffiliateCatalogView({
                             target="_blank"
                             rel="noopener noreferrer"
                             onClick={() => trackAdminOfferClick(offer.id)}
-                            title="Открыть на Ozon, посмотреть цену и дату доставки"
+                            title="Открыть на Ozon, посмотреть цену, фото и дату доставки"
                             className="text-[#005BFF] hover:underline shrink-0 inline-flex items-center gap-0.5 text-[11px] font-bold"
                           >
                             ↗
@@ -1571,7 +1630,7 @@ export function AffiliateCatalogView({
                           className="w-full px-2.5 py-1 text-xs border border-slate-300 rounded-lg tabular-nums"
                         />
                       </div>
-                      <div className="sm:col-span-3">
+                      <div className="sm:col-span-2">
                         <input
                           type="text"
                           placeholder="напр. 13 дек"
@@ -1583,6 +1642,20 @@ export function AffiliateCatalogView({
                             }))
                           }
                           className="w-full px-2.5 py-1 text-xs border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <input
+                          type="url"
+                          placeholder="URL фото (https://...)"
+                          value={rowVal.imageUrl}
+                          onChange={(e) =>
+                            setBatchEdits((prev) => ({
+                              ...prev,
+                              [offer.id]: { ...rowVal, imageUrl: e.target.value },
+                            }))
+                          }
+                          className="w-full px-2.5 py-1 text-xs border border-slate-300 rounded-lg font-mono"
                         />
                       </div>
                     </div>
@@ -1612,20 +1685,27 @@ export function AffiliateCatalogView({
                 }`}
               >
                 <div className="min-w-0 flex items-start gap-3">
-                  {offer.imageUrl && /^https?:\/\//i.test(offer.imageUrl) ? (
-                    <img
-                      src={offer.imageUrl}
-                      alt={offer.title}
-                      className="w-12 h-12 rounded-lg object-cover bg-slate-100 border border-slate-200 shrink-0"
-                    />
-                  ) : (
-                    <div
-                      title="Фото не задано — при отправке в Telegram подставится превью ссылки или текст"
-                      className="w-12 h-12 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0"
-                    >
-                      <ImageIcon className="w-4 h-4" />
-                    </div>
-                  )}
+                  <img
+                    src={
+                      offer.imageUrl && /^https?:\/\//i.test(offer.imageUrl)
+                        ? offer.imageUrl
+                        : `/api/gift-thumb/${encodeURIComponent(offer.id)}.png`
+                    }
+                    onError={(e) => {
+                      const img = e.currentTarget;
+                      if (!img.dataset.fallbackApplied) {
+                        img.dataset.fallbackApplied = '1';
+                        img.src = `/api/gift-thumb/${encodeURIComponent(offer.id)}.png`;
+                      }
+                    }}
+                    alt={offer.title}
+                    title={
+                      offer.imageUrl
+                        ? 'Фото товара'
+                        : 'Обложка карточки для Telegram (реальное фото с Ozon можно вставить через «Таблица цен и сроков»)'
+                    }
+                    className="w-12 h-12 rounded-lg object-cover bg-slate-100 border border-slate-200 shrink-0"
+                  />
 
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">

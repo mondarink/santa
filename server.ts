@@ -124,6 +124,7 @@ import {
 } from './server/gifts.ts';
 import { importOffersFromTelegramChannel } from './server/telegramImport.ts';
 import { enrichOfferMetadataFromUrl, parseDeliveryHint } from './server/productMeta.ts';
+import { renderGiftOfferThumbPng } from './server/giftThumb.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -726,6 +727,51 @@ async function startServer() {
 
   const bgOfferEnrichLastTry = new Map<string, number>();
 
+  app.get('/api/gift-photo/:filename', (req, res) => {
+    const rawName = String(req.params.filename ?? '').trim();
+    if (!/^[a-zA-Z0-9._-]+\.(?:jpg|jpeg|png|webp)$/i.test(rawName)) {
+      res.status(404).send('Not found');
+      return;
+    }
+    const filePath = path.join(process.cwd(), 'data', 'offer-photos', rawName);
+    if (!fs.existsSync(filePath)) {
+      res.status(404).send('Not found');
+      return;
+    }
+    const ext = path.extname(rawName).toLowerCase();
+    const mime =
+      ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(filePath);
+  });
+
+  app.get(['/api/gift-thumb/:id.png', '/api/gift-thumb/:id'], async (req, res) => {
+    const rawId = String(req.params.id ?? '').replace(/\.png$/i, '').trim().slice(0, 80);
+    if (!rawId || rawId.startsWith('fallback-')) {
+      res.status(404).send('Not found');
+      return;
+    }
+    const offer = await getAffiliateOfferById(rawId);
+    if (!offer) {
+      res.status(404).send('Not found');
+      return;
+    }
+    const png = renderGiftOfferThumbPng({
+      id: offer.id,
+      title: offer.title,
+      keywords: offer.keywords,
+      marketplace: offer.marketplace === 'wb' ? 'wb' : 'ozon',
+      priceRub: offer.priceRub,
+      priceSource: offer.priceSource,
+    });
+    res
+      .status(200)
+      .setHeader('Content-Type', 'image/png')
+      .setHeader('Cache-Control', 'public, max-age=3600')
+      .send(png);
+  });
+
   app.get('/api/gift-go/:id', async (req, res) => {
     const offerId = String(req.params.id ?? '').trim().slice(0, 80);
     if (!offerId || offerId.startsWith('fallback-')) {
@@ -770,12 +816,15 @@ async function startServer() {
 
       const titleText = offer.title?.trim() || `Товар на ${mpName}`;
       const descText = descParts.join(' · ');
-      const imageUrl =
+      const rawVersion = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+      const versionSuffix = /^[a-z0-9_-]{1,24}$/i.test(rawVersion) ? `?v=${rawVersion}` : '';
+      const externalImageUrl =
         offer.imageUrl && /^https?:\/\/\S+/i.test(offer.imageUrl)
           ? offer.imageUrl.trim()
           : '';
-      const rawVersion = typeof req.query.v === 'string' ? req.query.v.trim() : '';
-      const versionSuffix = /^[a-z0-9_-]{1,24}$/i.test(rawVersion) ? `?v=${rawVersion}` : '';
+      const fallbackThumbUrl = `https://santa.cuddle.su/api/gift-thumb/${encodeURIComponent(offer.id)}.png${versionSuffix}`;
+      const imageUrl = externalImageUrl || fallbackThumbUrl;
+      const isGeneratedThumb = !externalImageUrl;
       const selfUrl = `https://santa.cuddle.su/api/gift-go/${encodeURIComponent(offer.id)}${versionSuffix}`;
 
       const html = `<!doctype html>
@@ -790,11 +839,12 @@ async function startServer() {
   <meta property="og:title" content="${escapeHtmlAttr(titleText)}" />
   <meta property="og:description" content="${escapeHtmlAttr(descText)}" />
   <meta property="og:url" content="${escapeHtmlAttr(selfUrl)}" />
-  ${imageUrl ? `<meta property="og:image" content="${escapeHtmlAttr(imageUrl)}" />` : ''}
-  <meta name="twitter:card" content="${imageUrl ? 'summary_large_image' : 'summary'}" />
+  <meta property="og:image" content="${escapeHtmlAttr(imageUrl)}" />
+  ${isGeneratedThumb ? '<meta property="og:image:type" content="image/png" />\n  <meta property="og:image:width" content="320" />\n  <meta property="og:image:height" content="320" />' : ''}
+  <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="${escapeHtmlAttr(titleText)}" />
   <meta name="twitter:description" content="${escapeHtmlAttr(descText)}" />
-  ${imageUrl ? `<meta name="twitter:image" content="${escapeHtmlAttr(imageUrl)}" />` : ''}
+  <meta name="twitter:image" content="${escapeHtmlAttr(imageUrl)}" />
 </head>
 <body>
   <h1>${escapeHtmlAttr(titleText)}</h1>
@@ -810,7 +860,7 @@ async function startServer() {
         .send(html);
 
       // Non-blocking background enrichment at most once per hour if image is still missing
-      if (!imageUrl) {
+      if (!externalImageUrl) {
         const lastTry = bgOfferEnrichLastTry.get(offer.id) ?? 0;
         if (Date.now() - lastTry > 60 * 60 * 1000) {
           bgOfferEnrichLastTry.set(offer.id, Date.now());
@@ -2659,7 +2709,10 @@ async function startServer() {
       const nextDeliveryLabel = rawDelivery ? rawDelivery.slice(0, 60) : existing.deliveryLabel;
       const nextDeliveryDaysMax = parsedDel?.deliveryDaysMax ?? existing.deliveryDaysMax;
 
-      if (!priceChanged && !deliveryChanged) continue;
+      const rawImg = rec.imageUrl !== undefined ? sanitizeImageUrlInput(rec.imageUrl) : existing.imageUrl;
+      const imageChanged = rec.imageUrl !== undefined && rawImg !== (existing.imageUrl || '');
+
+      if (!priceChanged && !deliveryChanged && !imageChanged) continue;
 
       await upsertAffiliateOffer({
         id: existing.id,
@@ -2678,7 +2731,7 @@ async function startServer() {
         isUniversal: existing.isUniversal,
         isActive: existing.isActive,
         legalText: existing.legalText,
-        imageUrl: existing.imageUrl,
+        imageUrl: rawImg,
         sourceProvider: 'manual',
         commissionLabel: existing.commissionLabel,
       });
@@ -2694,7 +2747,7 @@ async function startServer() {
   app.post('/api/admin/offers/match-text-meta', requireAdmin, async (req, res) => {
     const rawText = String(req.body?.rawText ?? '').trim();
     if (!rawText) {
-      res.status(400).json({ error: 'Вставьте список товаров с ценами или сроками доставки.' });
+      res.status(400).json({ error: 'Вставьте список товаров с ценами, сроками доставки или JSON с Ozon.' });
       return;
     }
 
@@ -2712,14 +2765,9 @@ async function startServer() {
       tokens: new Set(normTokens(offer.title)),
     }));
 
-    // Group lines into logical entries (either one-line items or multi-line copied Ozon cards)
-    const rawLines = rawText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-
     interface ParsedMetaChunk {
       url?: string;
+      imageUrl?: string;
       priceRub?: number;
       deliveryLabel?: string;
       deliveryDaysMax?: number;
@@ -2727,8 +2775,6 @@ async function startServer() {
     }
 
     const chunks: ParsedMetaChunk[] = [];
-    let pendingLines: string[] = [];
-
     const extractLinePrice = (line: string): number | undefined => {
       const m = line.match(/(\d[\d\s\u00a0\u202f]{1,5})\s*(?:₽|руб\.?|р(?:\b|(?=\s|$)))/i);
       if (!m?.[1]) return undefined;
@@ -2736,55 +2782,110 @@ async function startServer() {
       return n >= 100 && n <= 20000 ? n : undefined;
     };
 
-    const flushPending = () => {
-      if (pendingLines.length === 0) return;
-      const joined = pendingLines.join(' ').trim();
-      const urlM = joined.match(/https?:\/\/[^\s"'<>]+/i);
-      const price = extractLinePrice(joined);
-      const del = parseDeliveryHint(joined);
-      if (urlM || price || del) {
-        chunks.push({
-          url: urlM?.[0]?.replace(/[),.;]+$/, ''),
-          priceRub: price,
-          deliveryLabel: del?.deliveryLabel,
-          deliveryDaysMax: del?.deliveryDaysMax,
-          text: joined,
-        });
-      }
-      pendingLines = [];
-    };
-
-    for (const line of rawLines) {
-      const hasUrl = /https?:\/\/\S+/i.test(line);
-      const hasPrice = extractLinePrice(line) !== undefined;
-      const hasDel = parseDeliveryHint(line) !== null;
-      const hasEnoughWords = normTokens(line).length >= 2;
-
-      // Single self-contained line (e.g. "Кофе Bushido 847 ₽ 13 дек" or "Набор чая 890 ₽ https://ozon.ru/p/...")
-      if ((hasUrl || (hasPrice && hasEnoughWords)) && pendingLines.length === 0) {
-        pendingLines.push(line);
-        flushPending();
-        continue;
-      }
-
-      pendingLines.push(line);
-      if (hasUrl || (pendingLines.length >= 2 && (hasPrice || hasDel))) {
-        // If this line closes a multi-line card (contains price or delivery or URL), wait one line only if title hasn't appeared yet
-        const joinedSoFar = pendingLines.join(' ');
-        if (normTokens(joinedSoFar).length >= 2 && (extractLinePrice(joinedSoFar) || parseDeliveryHint(joinedSoFar))) {
-          flushPending();
-        }
+    // Support direct JSON array exported from the browser Ozon helper snippet
+    let parsedJsonArray: unknown[] | null = null;
+    if (rawText.startsWith('[') && rawText.endsWith(']')) {
+      try {
+        const candidate = JSON.parse(rawText);
+        if (Array.isArray(candidate)) parsedJsonArray = candidate;
+      } catch {
+        parsedJsonArray = null;
       }
     }
-    flushPending();
+
+    if (parsedJsonArray) {
+      for (const entry of parsedJsonArray) {
+        if (!entry || typeof entry !== 'object') continue;
+        const obj = entry as Record<string, unknown>;
+        const titleStr = typeof obj.title === 'string' ? obj.title.trim() : '';
+        const urlStr = typeof obj.url === 'string' ? obj.url.trim() : undefined;
+        const imgStr = sanitizeImageUrlInput(obj.imageUrl ?? obj.img ?? obj.image);
+        const rawP = typeof obj.priceRub === 'number' ? obj.priceRub : extractLinePrice(String(obj.price ?? ''));
+        const validP =
+          typeof rawP === 'number' && Number.isFinite(rawP) && rawP >= 100 && rawP <= 20000
+            ? Math.round(rawP)
+            : undefined;
+        const delStr = typeof obj.delivery === 'string' ? obj.delivery : String(obj.deliveryLabel ?? '');
+        const del = delStr ? parseDeliveryHint(delStr) : null;
+        if (titleStr || urlStr) {
+          chunks.push({
+            url: urlStr,
+            imageUrl: imgStr || undefined,
+            priceRub: validP,
+            deliveryLabel: del?.deliveryLabel ?? (delStr.trim() ? delStr.trim().slice(0, 60) : undefined),
+            deliveryDaysMax: del?.deliveryDaysMax,
+            text: `${titleStr} ${delStr}`.trim(),
+          });
+        }
+      }
+    } else {
+      // Group lines into logical entries (either one-line items or multi-line copied Ozon cards)
+      const rawLines = rawText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      let pendingLines: string[] = [];
+
+      const flushPending = () => {
+        if (pendingLines.length === 0) return;
+        const joined = pendingLines.join(' ').trim();
+        const allUrls = joined.match(/https?:\/\/[^\s"'<>]+/gi) ?? [];
+        let imgCandidate = '';
+        let productCandidate = '';
+        for (const rawU of allUrls) {
+          const cleanU = rawU.replace(/[),.;]+$/, '');
+          if (/\.(?:jpg|jpeg|png|webp)(?:\?|$)|(?:ir|cdn\d*)\.ozone\.ru|wbbasket\.ru/i.test(cleanU)) {
+            if (!imgCandidate) imgCandidate = sanitizeImageUrlInput(cleanU);
+          } else if (!productCandidate) {
+            productCandidate = cleanU;
+          }
+        }
+        const price = extractLinePrice(joined);
+        const del = parseDeliveryHint(joined);
+        if (productCandidate || imgCandidate || price || del) {
+          chunks.push({
+            url: productCandidate || undefined,
+            imageUrl: imgCandidate || undefined,
+            priceRub: price,
+            deliveryLabel: del?.deliveryLabel,
+            deliveryDaysMax: del?.deliveryDaysMax,
+            text: joined,
+          });
+        }
+        pendingLines = [];
+      };
+
+      for (const line of rawLines) {
+        const hasUrl = /https?:\/\/\S+/i.test(line);
+        const hasPrice = extractLinePrice(line) !== undefined;
+        const hasDel = parseDeliveryHint(line) !== null;
+        const hasEnoughWords = normTokens(line).length >= 2;
+
+        if ((hasUrl || (hasPrice && hasEnoughWords)) && pendingLines.length === 0) {
+          pendingLines.push(line);
+          flushPending();
+          continue;
+        }
+
+        pendingLines.push(line);
+        if (hasUrl || (pendingLines.length >= 2 && (hasPrice || hasDel))) {
+          const joinedSoFar = pendingLines.join(' ');
+          if (normTokens(joinedSoFar).length >= 2 && (extractLinePrice(joinedSoFar) || parseDeliveryHint(joinedSoFar))) {
+            flushPending();
+          }
+        }
+      }
+      flushPending();
+    }
 
     let matchedCount = 0;
     let updatedPriceCount = 0;
     let updatedDeliveryCount = 0;
+    let updatedImageCount = 0;
     const matchedIds = new Set<string>();
 
     for (const chunk of chunks) {
-      if (!chunk.priceRub && !chunk.deliveryLabel) continue;
+      if (!chunk.priceRub && !chunk.deliveryLabel && !chunk.imageUrl) continue;
 
       let matchedOffer = chunk.url
         ? allOffers.find((o) => o.affiliateUrl.trim() === chunk.url)
@@ -2828,6 +2929,9 @@ async function startServer() {
       const nextDeliverySource = chunk.deliveryLabel ? 'parsed' : matchedOffer.deliverySource;
       if (chunk.deliveryLabel) updatedDeliveryCount += 1;
 
+      const nextImageUrl = chunk.imageUrl || matchedOffer.imageUrl;
+      if (chunk.imageUrl && chunk.imageUrl !== matchedOffer.imageUrl) updatedImageCount += 1;
+
       await upsertAffiliateOffer({
         id: matchedOffer.id,
         title: matchedOffer.title,
@@ -2845,7 +2949,7 @@ async function startServer() {
         isUniversal: matchedOffer.isUniversal,
         isActive: matchedOffer.isActive,
         legalText: matchedOffer.legalText,
-        imageUrl: matchedOffer.imageUrl,
+        imageUrl: nextImageUrl,
         sourceProvider: 'manual',
         commissionLabel: matchedOffer.commissionLabel,
       });
@@ -2855,6 +2959,7 @@ async function startServer() {
       matchedCount,
       updatedPriceCount,
       updatedDeliveryCount,
+      updatedImageCount,
       state: await buildAdminState(),
     });
   });

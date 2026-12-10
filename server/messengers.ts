@@ -769,7 +769,7 @@ function buildOfferOutboundUrl(item: RecommendedGiftItem): string {
     const sig = crypto
       .createHash('sha1')
       .update(
-        `og2|${item.title}|${item.priceRub}|${item.priceSource ?? ''}|${item.deliveryLabel}|${item.imageUrl ?? ''}`,
+        `og3|${item.title}|${item.priceRub}|${item.priceSource ?? ''}|${item.deliveryLabel}|${item.imageUrl ?? ''}`,
       )
       .digest('hex')
       .slice(0, 6);
@@ -4080,21 +4080,50 @@ export function startTelegramPolling(): void {
                 let parsed = parseQuickOfferText(extractedOfferText);
                 let resolvedPhotoUrl = '';
 
-                if (parsed.items.length === 0) {
-                  const fwdUsername =
-                    msg.forward_origin?.chat?.username || msg.forward_from_chat?.username;
-                  const fwdMsgId =
-                    msg.forward_origin?.message_id || msg.forward_from_message_id;
-                  if (fwdUsername && fwdMsgId) {
-                    const previewPost = await fetchTelegramPostPreview(fwdUsername, fwdMsgId);
-                    if (previewPost) {
+                const msgPhotoFileId =
+                  msg.photo && msg.photo.length > 0
+                    ? msg.photo[msg.photo.length - 1].file_id
+                    : msg.document?.file_id && msg.document.mime_type?.startsWith('image/')
+                      ? msg.document.file_id
+                      : null;
+
+                if (msgPhotoFileId && parsed.items[0]?.affiliateUrl) {
+                  const dataUrl = await downloadTelegramFileAsDataUrl(msgPhotoFileId);
+                  const parsedImg = dataUrl ? parseImageDataUrl(dataUrl) : null;
+                  if (parsedImg) {
+                    try {
+                      const photosDir = path.join(process.cwd(), 'data', 'offer-photos');
+                      fs.mkdirSync(photosDir, { recursive: true });
+                      const fileIdHash = deterministicTelegramOfferId(parsed.items[0].affiliateUrl);
+                      const fileName = `${fileIdHash}.${parsedImg.ext}`;
+                      fs.writeFileSync(path.join(photosDir, fileName), parsedImg.buffer);
+                      resolvedPhotoUrl = `${getPublicBaseUrl()}/api/gift-photo/${fileName}`;
+                    } catch (err) {
+                      console.warn('[Telegram Import] Failed saving offer photo:', err);
+                    }
+                  }
+                }
+
+                const fwdUsername =
+                  msg.forward_origin?.chat?.username || msg.forward_from_chat?.username;
+                const fwdMsgId =
+                  msg.forward_origin?.message_id || msg.forward_from_message_id;
+                if (fwdUsername && fwdMsgId && (parsed.items.length === 0 || !resolvedPhotoUrl)) {
+                  const previewPost = await fetchTelegramPostPreview(fwdUsername, fwdMsgId);
+                  if (previewPost) {
+                    if (!resolvedPhotoUrl && previewPost.photoUrl) {
+                      resolvedPhotoUrl = previewPost.photoUrl;
+                    }
+                    if (parsed.items.length === 0) {
                       const extractedPreview = extractOffersFromTelegramPosts([previewPost]);
                       if (extractedPreview.items.length > 0) {
                         parsed = {
                           items: extractedPreview.items,
                           errors: extractedPreview.errors,
                         };
-                        resolvedPhotoUrl = extractedPreview.items[0]?.imageUrl || '';
+                        if (!resolvedPhotoUrl) {
+                          resolvedPhotoUrl = extractedPreview.items[0]?.imageUrl || '';
+                        }
                       }
                     }
                   }

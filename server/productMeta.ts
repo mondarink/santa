@@ -274,17 +274,35 @@ async function fetchHttpText(
     return { ok: false, status: 0, finalUrl: targetUrl, body: '' };
   }
 
+  const cookieJar = new Map<string, string>();
   let currentUrl = safe.href;
-  for (let hop = 0; hop < 4; hop += 1) {
+  for (let hop = 0; hop < 5; hop += 1) {
     const hopSafe = await isPublicHttpUrlSafe(currentUrl);
     if (!hopSafe) break;
+
+    const reqHeaders: Record<string, string> = { ...headers };
+    if (cookieJar.size > 0) {
+      reqHeaders.Cookie = [...cookieJar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+    }
 
     const res = await fetch(hopSafe.href, {
       method: 'GET',
       redirect: 'manual',
-      headers,
+      headers: reqHeaders,
       signal: AbortSignal.timeout(timeoutMs),
     });
+
+    const getSetCookie = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+    const rawCookies = typeof getSetCookie === 'function' ? getSetCookie.call(res.headers) : [];
+    const fallbackHeader = res.headers.get('set-cookie');
+    const cookieStrings = rawCookies.length > 0 ? rawCookies : fallbackHeader ? [fallbackHeader] : [];
+    for (const c of cookieStrings) {
+      const pair = c.split(';')[0]?.trim();
+      const eqIdx = pair?.indexOf('=') ?? -1;
+      if (pair && eqIdx > 0) {
+        cookieJar.set(pair.slice(0, eqIdx).trim(), pair.slice(eqIdx + 1).trim());
+      }
+    }
 
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location');
@@ -341,6 +359,8 @@ async function fetchViaCurl(
     const args = [
       '-sS',
       '-L',
+      '-b',
+      '',
       '--max-redirs',
       '5',
       '--compressed',

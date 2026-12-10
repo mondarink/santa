@@ -2006,11 +2006,12 @@ export function PublicResidentSite({
                                                     )
                                                       ? gift.affiliateUrl
                                                       : '#';
+                                                    const thumbFallback = `/api/gift-thumb/${encodeURIComponent(gift.id)}.png`;
                                                     const safeImg =
                                                       gift.imageUrl &&
                                                       /^https?:\/\//i.test(gift.imageUrl)
                                                         ? gift.imageUrl
-                                                        : null;
+                                                        : thumbFallback;
                                                     return (
                                                       <a
                                                         key={gift.id}
@@ -2032,18 +2033,21 @@ export function PublicResidentSite({
                                                         className="group p-2.5 rounded-xl bg-white border border-stone-200 hover:border-[#D63348]/60 hover:shadow-xs transition-all flex items-center justify-between gap-3"
                                                       >
                                                         <div className="flex items-center gap-2.5 min-w-0">
-                                                          {safeImg && (
-                                                            <img
-                                                              src={safeImg}
-                                                              alt=""
-                                                              loading="lazy"
-                                                              className="w-11 h-11 rounded-lg object-cover border border-stone-200/80 shrink-0 bg-stone-50"
-                                                              onError={(e) => {
-                                                                e.currentTarget.style.display =
-                                                                  'none';
-                                                              }}
-                                                            />
-                                                          )}
+                                                          <img
+                                                            src={safeImg}
+                                                            alt=""
+                                                            loading="lazy"
+                                                            className="w-11 h-11 rounded-lg object-cover border border-stone-200/80 shrink-0 bg-stone-50"
+                                                            onError={(e) => {
+                                                              const img = e.currentTarget;
+                                                              if (img.dataset.fallbackTried === '1') {
+                                                                img.style.display = 'none';
+                                                                return;
+                                                              }
+                                                              img.dataset.fallbackTried = '1';
+                                                              img.src = thumbFallback;
+                                                            }}
+                                                          />
                                                           <div className="min-w-0 space-y-1">
                                                             <div className="text-xs font-bold text-[#181412] group-hover:text-[#D63348] transition-colors line-clamp-2">
                                                               {gift.title}
