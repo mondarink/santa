@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
   Download,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
   Trash2,
   UserCheck,
   UserX,
@@ -79,6 +81,23 @@ export function ParticipantsView({
   const [syncingProfiles, setSyncingProfiles] = useState(false);
   const [syncReport, setSyncReport] = useState<string | null>(null);
   const [contactTarget, setContactTarget] = useState<Participant | null>(null);
+  const [unlinkedNoticeText, setUnlinkedNoticeText] = useState(
+    'Вы заполнили анкету «Тайного Санты», но ещё не привязали бота Telegram или MAX. Нажмите «Подключить» на сайте прямо сейчас — иначе вы не сможете участвовать в жеребьёвке и получить подарок!',
+  );
+  const [unlinkedNoticeBusy, setUnlinkedNoticeBusy] = useState(false);
+  const [unlinkedNoticeStatus, setUnlinkedNoticeStatus] = useState<string | null>(null);
+
+  const unlinkedActiveCount = useMemo(
+    () =>
+      participants.filter(
+        (p) =>
+          !p.telegramConnected &&
+          !p.maxConnected &&
+          !p.isExcluded &&
+          (districtFilter === 'all' || p.district === districtFilter),
+      ).length,
+    [participants, districtFilter],
+  );
 
   const byId = useMemo(
     () => new Map(participants.map((p) => [p.id, p])),
@@ -189,6 +208,40 @@ export function ParticipantsView({
       await onSeedDemo();
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSendUnlinkedSiteNotice = async () => {
+    if (!unlinkedNoticeText.trim() || unlinkedActiveCount === 0) return;
+    setUnlinkedNoticeBusy(true);
+    setUnlinkedNoticeStatus(null);
+    try {
+      const res = await fetch('/api/admin/broadcast', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          audience: 'unlinked',
+          district: districtFilter,
+          templateTitle: 'Срочно: привяжите бота, иначе не сможете играть',
+          message: unlinkedNoticeText.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setUnlinkedNoticeStatus(data.error || 'Не удалось отправить уведомление на сайт.');
+        return;
+      }
+      onStateUpdated?.(data as AdminStateResponse);
+      setUnlinkedNoticeStatus(
+        'Уведомление сохранено в кабинеты на сайте для всех участников без бота — оно сразу покажется при открытии santa.cuddle.su.',
+      );
+    } catch {
+      setUnlinkedNoticeStatus('Ошибка соединения при отправке уведомления.');
+    } finally {
+      setUnlinkedNoticeBusy(false);
     }
   };
 
@@ -366,6 +419,53 @@ export function ParticipantsView({
           </div>
         </div>
       </div>
+
+      {roleFilter === 'unlinked' && unlinkedActiveCount > 0 && (
+        <div className="bg-amber-50/90 border border-amber-200 rounded-xl p-4 space-y-3">
+          <div className="flex items-start gap-2.5">
+            <Bell className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="space-y-1 text-xs">
+              <div className="font-bold text-amber-950">
+                Уведомление на сайте для участников без бота ({unlinkedActiveCount} чел.)
+              </div>
+              <p className="text-amber-900 leading-relaxed">
+                Сообщение сохранится прямо в верхней части их кабинета на{' '}
+                <span className="font-mono">santa.cuddle.su</span>, а тем, кто разрешил Push в
+                браузере, сразу придёт системное Push-уведомление на телефон или компьютер:
+              </p>
+            </div>
+          </div>
+
+          <textarea
+            rows={2}
+            value={unlinkedNoticeText}
+            onChange={(e) => setUnlinkedNoticeText(e.target.value)}
+            maxLength={600}
+            className="w-full px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {unlinkedNoticeStatus ? (
+              <span className="text-xs font-semibold text-emerald-800">{unlinkedNoticeStatus}</span>
+            ) : (
+              <span className="text-[11px] text-amber-800">
+                Отобразится в верхней части их личного кабинета на сайте
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={unlinkedNoticeBusy || !unlinkedNoticeText.trim()}
+              onClick={() => void handleSendUnlinkedSiteNotice()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-orange-600 hover:bg-orange-700 disabled:opacity-50 rounded-lg transition-colors shrink-0"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {unlinkedNoticeBusy
+                ? 'Отправляем...'
+                : `Отправить на сайт (${unlinkedActiveCount} чел.)`}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Participants Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">

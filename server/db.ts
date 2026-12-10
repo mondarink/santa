@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
+import { generateVAPIDKeys } from 'web-push';
 import { fileURLToPath } from 'url';
 import type {
   AffiliateOffer,
@@ -366,6 +367,16 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE affiliate_offers ADD COLUMN IF NOT EXISTS delivery_source TEXT NOT NULL DEFAULT 'default';
       UPDATE affiliate_offers SET price_source = 'manual' WHERE price_rub <> 900 AND price_source = 'default';
       DELETE FROM affiliate_offers WHERE source_provider = 'takprodam';
+
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id TEXT PRIMARY KEY,
+        participant_id TEXT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL UNIQUE,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        user_agent TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
     `);
   } else {
     const sdb = getSqlite();
@@ -471,6 +482,17 @@ export async function initDatabase(): Promise<void> {
         delivery_source TEXT NOT NULL DEFAULT 'default',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id TEXT PRIMARY KEY,
+        participant_id TEXT NOT NULL,
+        endpoint TEXT NOT NULL UNIQUE,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        user_agent TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (participant_id) REFERENCES participants(id) ON DELETE CASCADE
       );
     `);
 
@@ -2377,9 +2399,9 @@ export async function wipeDistrictData(district: DistrictId): Promise<void> {
 
 export async function wipeAllData(): Promise<void> {
   if (DB_ENGINE === 'postgres') {
-    await getPg().query('DELETE FROM notifications; DELETE FROM broadcasts; DELETE FROM participants;');
+    await getPg().query('DELETE FROM push_subscriptions; DELETE FROM notifications; DELETE FROM broadcasts; DELETE FROM participants;');
   } else {
-    getSqlite().exec('DELETE FROM notifications; DELETE FROM broadcasts; DELETE FROM participants;');
+    getSqlite().exec('DELETE FROM push_subscriptions; DELETE FROM notifications; DELETE FROM broadcasts; DELETE FROM participants;');
   }
 }
 
@@ -2936,6 +2958,165 @@ export async function getTelegramUsernameChatId(username: string): Promise<strin
     | { value?: string }
     | undefined;
   return row?.value?.trim() || null;
+}
+
+export interface PushSubscriptionRecord {
+  id: string;
+  participantId: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  userAgent: string;
+  createdAt: string;
+}
+
+let cachedVapidKeys: { publicKey: string; privateKey: string; subject: string } | null = null;
+
+export async function getOrCreateWebPushVapidKeys(): Promise<{
+  publicKey: string;
+  privateKey: string;
+  subject: string;
+}> {
+  const envPub = process.env.VAPID_PUBLIC_KEY?.trim();
+  const envPriv = process.env.VAPID_PRIVATE_KEY?.trim();
+  const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:admin@santa.cuddle.su';
+  if (envPub && envPriv) {
+    return { publicKey: envPub, privateKey: envPriv, subject };
+  }
+  if (cachedVapidKeys) return cachedVapidKeys;
+
+  let rawValue: string | undefined;
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query('SELECT value FROM settings WHERE key = $1', ['web_push_vapid']);
+    rawValue = res.rows[0]?.value as string | undefined;
+  } else {
+    const row = getSqlite()
+      .prepare('SELECT value FROM settings WHERE key = ?')
+      .get('web_push_vapid') as { value?: string } | undefined;
+    rawValue = row?.value;
+  }
+
+  if (rawValue) {
+    try {
+      const parsed = JSON.parse(rawValue) as { publicKey?: string; privateKey?: string };
+      if (parsed.publicKey && parsed.privateKey) {
+        cachedVapidKeys = {
+          publicKey: parsed.publicKey,
+          privateKey: parsed.privateKey,
+          subject,
+        };
+        return cachedVapidKeys;
+      }
+    } catch {
+      // Regenerate below
+    }
+  }
+
+  const generated = generateVAPIDKeys();
+  const serialized = JSON.stringify({
+    publicKey: generated.publicKey,
+    privateKey: generated.privateKey,
+  });
+
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      'INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value',
+      ['web_push_vapid', serialized],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      )
+      .run('web_push_vapid', serialized);
+  }
+
+  cachedVapidKeys = {
+    publicKey: generated.publicKey,
+    privateKey: generated.privateKey,
+    subject,
+  };
+  return cachedVapidKeys;
+}
+
+export async function upsertPushSubscription(params: {
+  participantId: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  userAgent?: string;
+}): Promise<void> {
+  const id = `psh-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const now = new Date().toISOString();
+  const ua = (params.userAgent || '').slice(0, 180);
+
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `INSERT INTO push_subscriptions (id, participant_id, endpoint, p256dh, auth, user_agent, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT(endpoint) DO UPDATE SET
+         participant_id = EXCLUDED.participant_id,
+         p256dh = EXCLUDED.p256dh,
+         auth = EXCLUDED.auth,
+         user_agent = EXCLUDED.user_agent`,
+      [id, params.participantId, params.endpoint, params.p256dh, params.auth, ua, now],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `INSERT INTO push_subscriptions (id, participant_id, endpoint, p256dh, auth, user_agent, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(endpoint) DO UPDATE SET
+           participant_id = excluded.participant_id,
+           p256dh = excluded.p256dh,
+           auth = excluded.auth,
+           user_agent = excluded.user_agent`,
+      )
+      .run(id, params.participantId, params.endpoint, params.p256dh, params.auth, ua, now);
+  }
+}
+
+export async function deletePushSubscriptionByEndpoint(endpoint: string): Promise<void> {
+  if (!endpoint) return;
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('DELETE FROM push_subscriptions WHERE endpoint = $1', [endpoint]);
+  } else {
+    getSqlite().prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint);
+  }
+}
+
+export async function getPushSubscriptionsForParticipant(
+  participantId: string,
+): Promise<PushSubscriptionRecord[]> {
+  let rows: Array<{
+    id: string;
+    participant_id: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    user_agent: string;
+    created_at: string;
+  }>;
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query(
+      'SELECT * FROM push_subscriptions WHERE participant_id = $1 ORDER BY created_at DESC',
+      [participantId],
+    );
+    rows = res.rows;
+  } else {
+    rows = getSqlite()
+      .prepare('SELECT * FROM push_subscriptions WHERE participant_id = ? ORDER BY created_at DESC')
+      .all(participantId) as typeof rows;
+  }
+  return rows.map((r) => ({
+    id: r.id,
+    participantId: r.participant_id,
+    endpoint: r.endpoint,
+    p256dh: r.p256dh,
+    auth: r.auth,
+    userAgent: r.user_agent,
+    createdAt: r.created_at,
+  }));
 }
 
 export type { AffiliateSettings, ChecklistItem, HelperMember };

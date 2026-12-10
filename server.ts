@@ -47,6 +47,7 @@ import {
   DB_ENGINE,
   deleteAffiliateOffer,
   deleteParticipantById,
+  deletePushSubscriptionByEndpoint,
   getActiveAffiliateOffers,
   getAffiliateOfferById,
   getAllAffiliateOffers,
@@ -55,6 +56,7 @@ import {
   getBroadcasts,
   getNotificationsCount,
   getNotificationsForParticipant,
+  getOrCreateWebPushVapidKeys,
   getParticipantRowById,
   getParticipantRowByNick,
   getParticipantsByWaveGroupId,
@@ -75,6 +77,7 @@ import {
   updateParticipantGiftStatus,
   updatePreferredMessenger,
   upsertAffiliateOffer,
+  upsertPushSubscription,
   wipeAllData,
   wipeDistrictData,
   wipeTestParticipants,
@@ -108,6 +111,7 @@ import {
   sendParticipantTgCardToAdmin,
   sendTelegramText,
   sendTelegramTextDetailed,
+  sendWebPushToParticipant,
   startMaxPolling,
   startPickupDayReminderLoop,
   startTelegramPolling,
@@ -1228,6 +1232,61 @@ async function startServer() {
     const messenger: MessengerChannel = preferredMessenger === 'max' ? 'max' : 'telegram';
     await updatePreferredMessenger(row.id, messenger);
     res.json({ ok: true, preferredMessenger: messenger });
+  });
+
+  app.get('/api/public/push-key', async (_req, res) => {
+    try {
+      const vapid = await getOrCreateWebPushVapidKeys();
+      res.json({ enabled: true, publicKey: vapid.publicKey });
+    } catch {
+      res.status(500).json({ enabled: false, error: 'Не удалось подготовить ключ уведомлений.' });
+    }
+  });
+
+  app.post('/api/public/push-subscribe', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+
+    const sub = req.body?.subscription as
+      | { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } }
+      | undefined;
+    const endpoint = typeof sub?.endpoint === 'string' ? sub.endpoint.trim() : '';
+    const p256dh = typeof sub?.keys?.p256dh === 'string' ? sub.keys.p256dh.trim() : '';
+    const auth = typeof sub?.keys?.auth === 'string' ? sub.keys.auth.trim() : '';
+
+    if (!/^https:\/\/\S+$/i.test(endpoint) || !p256dh || !auth) {
+      res.status(400).json({ error: 'Некорректная подписка на push-уведомления.' });
+      return;
+    }
+
+    await upsertPushSubscription({
+      participantId: row.id,
+      endpoint,
+      p256dh,
+      auth,
+      userAgent: String(req.headers['user-agent'] ?? ''),
+    });
+
+    if (req.body?.sendWelcome) {
+      await sendWebPushToParticipant(row.id, {
+        title: 'Тайный Санта — уведомления включены',
+        body: 'Теперь важные сообщения по игре (и напоминания о боте) придут прямо в браузер!',
+        url: '/',
+        tag: 'santa-welcome',
+      });
+    }
+
+    res.json({ ok: true });
+  });
+
+  app.post('/api/public/push-unsubscribe', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+    const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+    if (endpoint) {
+      await deletePushSubscriptionByEndpoint(endpoint);
+    }
+    res.json({ ok: true });
   });
 
   app.post('/api/public/report-issue', async (req, res) => {

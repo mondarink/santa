@@ -64,6 +64,12 @@ const TEMPLATES: Array<{
     audience: 'main',
     text: 'Если сегодня день выдачи вашей волны — пожалуйста, откройте бота («Кому я дарю» → «Отправить код») или кабинет на santa.cuddle.su до 14:00 и отправьте цифры кода или скриншот QR в сейф. Как только все в волне сдадут коды, они откроются одновременно!',
   },
+  {
+    id: 'remind-link-bot',
+    title: 'Срочно: привяжите бота, иначе не сможете играть (на сайт)',
+    audience: 'unlinked',
+    text: 'Вы заполнили анкету «Тайного Санты», но ещё не привязали бота Telegram или MAX. Нажмите «Подключить Telegram» или «Подключить MAX» в вашем кабинете прямо сейчас — без привязанного бота участие в жеребьёвке и выдача подарка невозможны!',
+  },
 ];
 
 export function BotAndBroadcastView({
@@ -318,7 +324,7 @@ export function BotAndBroadcastView({
                     <option value="not_ordered">Только кто ещё не отметил заказ (Санта)</option>
                     <option value="all">Все участники в базе</option>
                     <option value="issues">Только обращения с проблемами</option>
-                    <option value="unlinked">Кто ещё не привязал бота (только счётчик)</option>
+                    <option value="unlinked">Кто ещё не привязал бота (в кабинет на сайте)</option>
                   </select>
                 </div>
               </div>

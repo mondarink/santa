@@ -3,22 +3,26 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { sendNotification as sendWebPushNotification } from 'web-push';
 import {
   appendWaveRemindedToken,
   clearFreshCodeRequestedAndSave,
   clearWaveGroupForSolo,
   createNotificationRecord,
+  deletePushSubscriptionByEndpoint,
   getActiveAffiliateOffers,
   getActiveSantaForRecipient,
   getAllParticipantRows,
   getAllParticipants,
   getDuePickupReminders,
+  getOrCreateWebPushVapidKeys,
   getParticipantRowById,
   getParticipantRowByMaxChatId,
   getParticipantRowByTelegramChatId,
   getParticipantsByMaxChatId,
   getParticipantsByTelegramChatId,
   getParticipantsByWaveGroupId,
+  getPushSubscriptionsForParticipant,
   getSettings,
   getTelegramUsernameChatId,
   linkMaxByNick,
@@ -1026,6 +1030,60 @@ export async function sendGiftRecommendationCards(
   return ok ? 1 : 0;
 }
 
+export async function sendWebPushToParticipant(
+  participantId: string,
+  payload: { title: string; body: string; url?: string; tag?: string },
+): Promise<number> {
+  try {
+    const subs = await getPushSubscriptionsForParticipant(participantId);
+    if (subs.length === 0) return 0;
+
+    const vapid = await getOrCreateWebPushVapidKeys();
+    const jsonPayload = JSON.stringify({
+      title: payload.title.slice(0, 120),
+      body: payload.body.slice(0, 320),
+      url: payload.url || '/',
+      tag: payload.tag || 'santa-notice',
+    });
+
+    let sent = 0;
+    for (const sub of subs) {
+      try {
+        await sendWebPushNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: { p256dh: sub.p256dh, auth: sub.auth },
+          },
+          jsonPayload,
+          {
+            TTL: 86400,
+            vapidDetails: {
+              subject: vapid.subject,
+              publicKey: vapid.publicKey,
+              privateKey: vapid.privateKey,
+            },
+          },
+        );
+        sent += 1;
+      } catch (err: unknown) {
+        const statusCode =
+          typeof err === 'object' && err !== null && 'statusCode' in err
+            ? Number((err as { statusCode?: unknown }).statusCode)
+            : 0;
+        if (statusCode === 404 || statusCode === 410) {
+          await deletePushSubscriptionByEndpoint(sub.endpoint);
+        } else {
+          console.warn('[WebPush] Send error:', err instanceof Error ? err.message : err);
+        }
+      }
+    }
+    return sent;
+  } catch (err) {
+    console.warn('[WebPush] Unexpected error:', err instanceof Error ? err.message : err);
+    return 0;
+  }
+}
+
 export async function notifyParticipant(params: {
   participantId: string;
   title: string;
@@ -1034,10 +1092,10 @@ export async function notifyParticipant(params: {
   buttons?: ButtonRows;
   qrImageDataUrl?: string | null;
   recommendations?: RecommendedGiftItem[];
-}): Promise<{ deliveredTelegram: boolean; deliveredMax: boolean }> {
+}): Promise<{ deliveredTelegram: boolean; deliveredMax: boolean; deliveredPush?: number }> {
   const row = await getParticipantRowById(params.participantId);
   if (!row) {
-    return { deliveredTelegram: false, deliveredMax: false };
+    return { deliveredTelegram: false, deliveredMax: false, deliveredPush: 0 };
   }
 
   let isSharedChat = Boolean(row.is_test);
@@ -1180,7 +1238,14 @@ export async function notifyParticipant(params: {
     });
   }
 
-  return { deliveredTelegram, deliveredMax };
+  const deliveredPush = await sendWebPushToParticipant(params.participantId, {
+    title: effectiveTitle,
+    body: params.body,
+    url: '/',
+    tag: 'santa-notice',
+  });
+
+  return { deliveredTelegram, deliveredMax, deliveredPush };
 }
 
 export async function notifyAdminTelegram(text: string): Promise<boolean> {

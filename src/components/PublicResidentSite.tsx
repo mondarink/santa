@@ -249,6 +249,18 @@ function getInitialDistrictFromUrl(): DistrictId {
 type StepKey = 'step1' | 'step2' | 'step3' | 'step4' | 'step5';
 type StepPhase = 'completed' | 'active' | 'future';
 
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
 export function PublicResidentSite({
   stats,
   onRefreshStats,
@@ -327,6 +339,22 @@ export function PublicResidentSite({
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Browser Web Push state
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushNote, setPushNote] = useState<string | null>(null);
+  const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() => {
+    if (
+      typeof window === 'undefined' ||
+      !('Notification' in window) ||
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window)
+    ) {
+      return 'unsupported';
+    }
+    return Notification.permission;
+  });
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -411,6 +439,159 @@ export function PublicResidentSite({
       localStorage.removeItem('santa_neighbor_session');
     }
   }, []);
+
+  useEffect(() => {
+    if (!cabinet) return;
+    let lastRefreshAt = Date.now();
+    const refreshOnFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastRefreshAt < 10_000) return;
+      lastRefreshAt = now;
+      void performLookup(cabinet.participant.nick, cabinet.participant.pinCode, true);
+    };
+    window.addEventListener('focus', refreshOnFocus);
+    document.addEventListener('visibilitychange', refreshOnFocus);
+    return () => {
+      window.removeEventListener('focus', refreshOnFocus);
+      document.removeEventListener('visibilitychange', refreshOnFocus);
+    };
+  }, [cabinet?.participant.nick, cabinet?.participant.pinCode]);
+
+  useEffect(() => {
+    if (!cabinet) {
+      setPushSubscribed(false);
+      return;
+    }
+    if (
+      typeof window === 'undefined' ||
+      !('Notification' in window) ||
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window)
+    ) {
+      setPushPermission('unsupported');
+      return;
+    }
+    setPushPermission(Notification.permission);
+    if (Notification.permission !== 'granted') return;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const reg = await navigator.serviceWorker.register('/sw.js');
+        await navigator.serviceWorker.ready;
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) {
+          const keyRes = await fetch('/api/public/push-key');
+          const keyData = (await keyRes.json()) as { publicKey?: string };
+          if (!keyRes.ok || !keyData.publicKey) return;
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+          });
+        }
+        if (cancelled) return;
+        const subRes = await fetch('/api/public/push-subscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            nick: cabinet.participant.nick,
+            pinCode: cabinet.participant.pinCode,
+            subscription: sub.toJSON(),
+            sendWelcome: false,
+          }),
+        });
+        if (!cancelled && subRes.ok) {
+          setPushSubscribed(true);
+        }
+      } catch {
+        // Ignore silent sync errors
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [cabinet?.participant.nick, cabinet?.participant.pinCode]);
+
+  const handleEnableBrowserPush = async () => {
+    if (!cabinet) return;
+    setPushNote(null);
+
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
+    const isIos = /iphone|ipad|ipod/.test(ua);
+    const isStandalone =
+      typeof window !== 'undefined' &&
+      (window.matchMedia('(display-mode: standalone)').matches ||
+        (window.navigator as unknown as { standalone?: boolean }).standalone === true);
+
+    if (
+      typeof window === 'undefined' ||
+      !('Notification' in window) ||
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window)
+    ) {
+      setPushNote(
+        isIos && !isStandalone
+          ? 'На iPhone браузерные Push работают только после «Поделиться» → «На экран Домой» (или просто подключите Telegram).'
+          : 'Этот браузер не поддерживает фоновые Push-уведомления — подключите Telegram или MAX.',
+      );
+      return;
+    }
+
+    setPushBusy(true);
+    try {
+      const perm = await Notification.requestPermission();
+      setPushPermission(perm);
+      if (perm !== 'granted') {
+        setPushNote(
+          perm === 'denied'
+            ? 'Браузер заблокировал уведомления для этого сайта. Разрешите их в настройках сайта (значок замка в адресной строке).'
+            : 'Разрешение на уведомления не выдано.',
+        );
+        return;
+      }
+
+      const reg = await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        const keyRes = await fetch('/api/public/push-key');
+        const keyData = (await keyRes.json()) as { publicKey?: string; error?: string };
+        if (!keyRes.ok || !keyData.publicKey) {
+          throw new Error(keyData.error || 'Не удалось получить ключ Push-уведомлений');
+        }
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+        });
+      }
+
+      const saveRes = await fetch('/api/public/push-subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nick: cabinet.participant.nick,
+          pinCode: cabinet.participant.pinCode,
+          subscription: sub.toJSON(),
+          sendWelcome: true,
+        }),
+      });
+      if (!saveRes.ok) {
+        throw new Error('Не удалось сохранить подписку на сервере');
+      }
+      setPushSubscribed(true);
+      setPushNote('Готово! Push-уведомления в браузере включены.');
+    } catch (err) {
+      setPushNote(
+        err instanceof Error
+          ? err.message
+          : 'Не удалось включить Push-уведомления. Попробуйте открыть сайт в Chrome.',
+      );
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const handleLogoutCabinet = () => {
     setCabinet(null);
@@ -1277,6 +1458,106 @@ export function PublicResidentSite({
                       </div>
                     )}
 
+                    {cabinet && !isAnyMessengerLinked && !isExcluded && (
+                      <div className="p-4 sm:p-5 rounded-2xl bg-[#FFF1F2] border-2 border-[#E54B5E] text-xs text-[#181412] space-y-3 shadow-xs">
+                        <div className="flex items-start gap-2.5">
+                          <AlertTriangle className="w-5 h-5 text-[#D92638] shrink-0 mt-0.5" />
+                          <div className="space-y-1">
+                            <div className="text-sm font-extrabold text-[#9F1239]">
+                              Привяжите бота, иначе вы не сможете играть!
+                            </div>
+                            <p className="leading-relaxed text-[#5E554F]">
+                              Вы заполнили анкету, но ещё не подключили Telegram или MAX. Без
+                              привязанного бота вы не попадёте в жеребьёвку и не получите код
+                              выдачи подарка — нажмите кнопку ниже и нажмите{' '}
+                              <strong className="text-[#181412]">«Запустить» (Start)</strong>.
+                            </p>
+                          </div>
+                        </div>
+
+                        {cabinet.notifications.length > 0 && (
+                          <div className="space-y-1.5">
+                            {cabinet.notifications.slice(0, 2).map((n) => (
+                              <div
+                                key={n.id}
+                                className="p-3 bg-white/95 border border-[#FECDD3] rounded-xl space-y-1"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-[#9F1239] inline-flex items-center gap-1.5">
+                                    <Bell className="w-3.5 h-3.5 shrink-0" />
+                                    {n.title}
+                                  </span>
+                                  <span className="text-[10px] text-[#5E554F] tabular-nums shrink-0">
+                                    {new Date(n.createdAt).toLocaleString('ru-RU', {
+                                      day: '2-digit',
+                                      month: '2-digit',
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </span>
+                                </div>
+                                <p className="text-[#181412] whitespace-pre-line leading-relaxed">
+                                  {n.body}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          {cabinet.settings.telegramBotUsername && (
+                            <a
+                              href={`https://t.me/${cabinet.settings.telegramBotUsername}?start=${cabinet.participant.linkToken}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#181412] hover:bg-black rounded-xl transition-colors"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              Подключить Telegram
+                            </a>
+                          )}
+                          {cabinet.settings.maxBotUsername && (
+                            <a
+                              href={`https://max.ru/${cabinet.settings.maxBotUsername}?start=${cabinet.participant.linkToken}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#5B5CE6] hover:bg-[#4B4CD6] rounded-xl transition-colors"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              Подключить MAX
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              performLookup(cabinet.participant.nick, cabinet.participant.pinCode)
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#181412] bg-white border border-[#FECDD3] hover:bg-rose-50 rounded-xl transition-colors"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            Я подключил — проверить
+                          </button>
+                          {!pushSubscribed && (
+                            <button
+                              type="button"
+                              disabled={pushBusy}
+                              onClick={() => void handleEnableBrowserPush()}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#9F1239] bg-white border border-[#FECDD3] hover:bg-rose-50 disabled:opacity-50 rounded-xl transition-colors"
+                            >
+                              <Bell className="w-3.5 h-3.5" />
+                              {pushBusy ? 'Включаем...' : 'Включить Push в браузере'}
+                            </button>
+                          )}
+                        </div>
+                        {(pushSubscribed || pushNote) && (
+                          <div className="text-[11px] font-semibold text-[#166544]">
+                            {pushNote ||
+                              'Push-уведомления в этом браузере включены (важные сообщения придут даже при закрытой вкладке).'}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {/* STEP CARD 1: Registration / Participant Profile */}
                     {(() => {
                       const open = isStepExpanded('step1');
@@ -1711,7 +1992,29 @@ export function PublicResidentSite({
                                             : 'Подключить MAX'}
                                         </a>
                                       )}
+
+                                      <button
+                                        type="button"
+                                        disabled={pushBusy}
+                                        onClick={() => void handleEnableBrowserPush()}
+                                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl border transition-colors ${
+                                          pushSubscribed && pushPermission === 'granted'
+                                            ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#15803D]'
+                                            : 'bg-[#F8F6F1] border-stone-200 text-[#181412] hover:bg-stone-100'
+                                        }`}
+                                      >
+                                        <Bell className="w-3.5 h-3.5" />
+                                        {pushSubscribed && pushPermission === 'granted'
+                                          ? 'Push в браузере включены'
+                                          : pushBusy
+                                            ? 'Включаем Push...'
+                                            : 'Push-уведомления в браузере'}
+                                      </button>
                                     </div>
+
+                                    {pushNote && (
+                                      <p className="text-[11px] text-[#5E554F]">{pushNote}</p>
+                                    )}
 
                                     {cabinet.participant.telegramConnected &&
                                       cabinet.participant.maxConnected && (
