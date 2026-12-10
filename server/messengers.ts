@@ -769,7 +769,7 @@ function buildOfferOutboundUrl(item: RecommendedGiftItem): string {
     const sig = crypto
       .createHash('sha1')
       .update(
-        `${item.title}|${item.priceRub}|${item.priceSource ?? ''}|${item.deliveryLabel}|${item.imageUrl ?? ''}`,
+        `og2|${item.title}|${item.priceRub}|${item.priceSource ?? ''}|${item.deliveryLabel}|${item.imageUrl ?? ''}`,
       )
       .digest('hex')
       .slice(0, 6);

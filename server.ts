@@ -724,6 +724,8 @@ async function startServer() {
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;');
 
+  const bgOfferEnrichLastTry = new Map<string, number>();
+
   app.get('/api/gift-go/:id', async (req, res) => {
     const offerId = String(req.params.id ?? '').trim().slice(0, 80);
     if (!offerId || offerId.startsWith('fallback-')) {
@@ -745,100 +747,45 @@ async function startServer() {
       );
 
     if (isPreviewOrBot) {
-      let effectiveOffer = offer;
-      if (!effectiveOffer.imageUrl) {
-        try {
-          const fetched = await Promise.race([
-            enrichOfferMetadataFromUrl(effectiveOffer.affiliateUrl, effectiveOffer.marketplace),
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2400)),
-          ]);
-          if (fetched) {
-            const nextImageUrl = effectiveOffer.imageUrl || fetched.imageUrl || '';
-            const validPrice =
-              typeof fetched.priceRub === 'number' &&
-              fetched.priceRub >= 100 &&
-              fetched.priceRub <= 20000
-                ? fetched.priceRub
-                : undefined;
-            const nextPriceRub =
-              effectiveOffer.priceSource === 'default' && validPrice
-                ? validPrice
-                : effectiveOffer.priceRub;
-            const nextPriceSource =
-              effectiveOffer.priceSource === 'default' && validPrice
-                ? 'fetched'
-                : effectiveOffer.priceSource;
-            const nextDeliveryLabel =
-              effectiveOffer.deliverySource === 'default' && fetched.deliveryLabel
-                ? fetched.deliveryLabel
-                : effectiveOffer.deliveryLabel;
-            const nextDeliveryDays =
-              effectiveOffer.deliverySource === 'default' && fetched.deliveryDaysMax
-                ? fetched.deliveryDaysMax
-                : effectiveOffer.deliveryDaysMax;
-            const nextDeliverySource =
-              effectiveOffer.deliverySource === 'default' && fetched.deliveryLabel
-                ? 'fetched'
-                : effectiveOffer.deliverySource;
-
-            if (
-              nextImageUrl !== (effectiveOffer.imageUrl || '') ||
-              nextPriceRub !== effectiveOffer.priceRub ||
-              nextDeliveryLabel !== effectiveOffer.deliveryLabel
-            ) {
-              effectiveOffer = await upsertAffiliateOffer({
-                ...effectiveOffer,
-                priceRub: nextPriceRub,
-                priceSource: nextPriceSource,
-                deliveryDaysMax: nextDeliveryDays,
-                deliveryLabel: nextDeliveryLabel,
-                deliverySource: nextDeliverySource,
-                imageUrl: nextImageUrl,
-              });
-            }
-          }
-        } catch {
-          // Always fall back to DB fields cleanly
-        }
-      }
-
-      const mpName = effectiveOffer.marketplace === 'wb' ? 'Wildberries' : 'Ozon';
+      const mpName = offer.marketplace === 'wb' ? 'Wildberries' : 'Ozon';
       const descParts: string[] = [];
-      if (effectiveOffer.priceSource && effectiveOffer.priceSource !== 'default') {
-        descParts.push(`${effectiveOffer.priceRub} ₽`);
+      if (offer.priceSource && offer.priceSource !== 'default') {
+        descParts.push(`${offer.priceRub} ₽`);
       }
       if (
-        effectiveOffer.deliverySource &&
-        effectiveOffer.deliverySource !== 'default' &&
-        effectiveOffer.deliveryLabel?.trim()
+        offer.deliverySource &&
+        offer.deliverySource !== 'default' &&
+        offer.deliveryLabel?.trim()
       ) {
-        descParts.push(effectiveOffer.deliveryLabel.trim());
+        descParts.push(offer.deliveryLabel.trim());
       }
-      if (effectiveOffer.rating) {
-        descParts.push(`★${effectiveOffer.rating.toFixed(1)}`);
+      if (offer.rating) {
+        descParts.push(`★${offer.rating.toFixed(1)}`);
       }
-      if (descParts.length <= 1) {
+      if (descParts.length === 0) {
         descParts.push(`Подарок для Тайного Санты на ${mpName}`);
+      } else if (descParts.length === 1) {
+        descParts.push(`Подборка Тайного Санты · ${mpName}`);
       }
 
-      const titleText = effectiveOffer.title?.trim() || `Товар на ${mpName}`;
+      const titleText = offer.title?.trim() || `Товар на ${mpName}`;
       const descText = descParts.join(' · ');
       const imageUrl =
-        effectiveOffer.imageUrl && /^https?:\/\/\S+/i.test(effectiveOffer.imageUrl)
-          ? effectiveOffer.imageUrl.trim()
+        offer.imageUrl && /^https?:\/\/\S+/i.test(offer.imageUrl)
+          ? offer.imageUrl.trim()
           : '';
       const rawVersion = typeof req.query.v === 'string' ? req.query.v.trim() : '';
       const versionSuffix = /^[a-z0-9_-]{1,24}$/i.test(rawVersion) ? `?v=${rawVersion}` : '';
-      const selfUrl = `https://santa.cuddle.su/api/gift-go/${encodeURIComponent(effectiveOffer.id)}${versionSuffix}`;
+      const selfUrl = `https://santa.cuddle.su/api/gift-go/${encodeURIComponent(offer.id)}${versionSuffix}`;
 
       const html = `<!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8" />
-  <meta name="robots" content="noindex, nofollow" />
   <title>${escapeHtmlAttr(titleText)}</title>
   <meta name="description" content="${escapeHtmlAttr(descText)}" />
-  <meta property="og:type" content="product" />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="ru_RU" />
   <meta property="og:site_name" content="${escapeHtmlAttr(mpName)}" />
   <meta property="og:title" content="${escapeHtmlAttr(titleText)}" />
   <meta property="og:description" content="${escapeHtmlAttr(descText)}" />
@@ -850,15 +797,71 @@ async function startServer() {
   ${imageUrl ? `<meta name="twitter:image" content="${escapeHtmlAttr(imageUrl)}" />` : ''}
 </head>
 <body>
-  <p><a href="${escapeHtmlAttr(effectiveOffer.affiliateUrl)}">${escapeHtmlAttr(titleText)}</a></p>
+  <h1>${escapeHtmlAttr(titleText)}</h1>
+  <p>${escapeHtmlAttr(descText)}</p>
+  <p><a href="${escapeHtmlAttr(offer.affiliateUrl)}">${escapeHtmlAttr(titleText)}</a></p>
 </body>
 </html>`;
 
       res
         .status(200)
         .setHeader('Content-Type', 'text/html; charset=utf-8')
-        .setHeader('Cache-Control', 'public, max-age=300')
+        .setHeader('Cache-Control', 'public, max-age=120')
         .send(html);
+
+      // Non-blocking background enrichment at most once per hour if image is still missing
+      if (!imageUrl) {
+        const lastTry = bgOfferEnrichLastTry.get(offer.id) ?? 0;
+        if (Date.now() - lastTry > 60 * 60 * 1000) {
+          bgOfferEnrichLastTry.set(offer.id, Date.now());
+          void (async () => {
+            try {
+              const fetched = await enrichOfferMetadataFromUrl(offer.affiliateUrl, offer.marketplace);
+              if (!fetched) return;
+              const nextImageUrl = offer.imageUrl || fetched.imageUrl || '';
+              const validPrice =
+                typeof fetched.priceRub === 'number' &&
+                fetched.priceRub >= 100 &&
+                fetched.priceRub <= 20000
+                  ? fetched.priceRub
+                  : undefined;
+              const nextPriceRub =
+                offer.priceSource === 'default' && validPrice ? validPrice : offer.priceRub;
+              const nextPriceSource =
+                offer.priceSource === 'default' && validPrice ? 'fetched' : offer.priceSource;
+              const nextDeliveryLabel =
+                offer.deliverySource === 'default' && fetched.deliveryLabel
+                  ? fetched.deliveryLabel
+                  : offer.deliveryLabel;
+              const nextDeliveryDays =
+                offer.deliverySource === 'default' && fetched.deliveryDaysMax
+                  ? fetched.deliveryDaysMax
+                  : offer.deliveryDaysMax;
+              const nextDeliverySource =
+                offer.deliverySource === 'default' && fetched.deliveryLabel
+                  ? 'fetched'
+                  : offer.deliverySource;
+              if (
+                nextImageUrl !== (offer.imageUrl || '') ||
+                nextPriceRub !== offer.priceRub ||
+                nextDeliveryLabel !== offer.deliveryLabel
+              ) {
+                await upsertAffiliateOffer({
+                  ...offer,
+                  priceRub: nextPriceRub,
+                  priceSource: nextPriceSource,
+                  deliveryDaysMax: nextDeliveryDays,
+                  deliveryLabel: nextDeliveryLabel,
+                  deliverySource: nextDeliverySource,
+                  imageUrl: nextImageUrl,
+                });
+              }
+            } catch {
+              // Ignore background enrichment failure
+            }
+          })();
+        }
+      }
       return;
     }
 
