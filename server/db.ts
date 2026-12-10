@@ -228,7 +228,8 @@ export const DB_ENGINE: 'postgres' | 'sqlite' = DATABASE_URL ? 'postgres' : 'sql
 
 let pgPool: pg.Pool | null = null;
 let sqliteDb: DatabaseSync | null = null;
-let pgLockClient: pg.PoolClient | null = null;
+const pgLockClients = new Map<number, pg.PoolClient>();
+const pgLockPending = new Map<number, Promise<boolean>>();
 
 function getSqlite(): DatabaseSync {
   if (!sqliteDb) {
@@ -258,47 +259,81 @@ function getPg(): pg.Pool {
 
 export async function tryAcquirePgPollerLock(lockId: number): Promise<boolean> {
   if (DB_ENGINE !== 'postgres') return true;
-  try {
-    if (pgLockClient) {
-      const res = await pgLockClient.query('SELECT pg_try_advisory_lock($1) AS locked', [lockId]);
-      return Boolean(res.rows[0]?.locked);
-    }
-    const client = await getPg().connect();
-    client.on('error', (err) => {
-      console.warn('[Postgres Lock Client] Connection error:', err.message);
-      try {
-        client.release(true);
-      } catch {
-        // ignore
+  const inflight = pgLockPending.get(lockId);
+  if (inflight) return inflight;
+
+  const task = (async (): Promise<boolean> => {
+    try {
+      const existing = pgLockClients.get(lockId);
+      if (existing) {
+        try {
+          await existing.query('SELECT 1');
+          return true;
+        } catch {
+          pgLockClients.delete(lockId);
+          try {
+            existing.release(true);
+          } catch {
+            // ignore
+          }
+        }
       }
-      if (pgLockClient === client) pgLockClient = null;
-    });
-    const res = await client.query('SELECT pg_try_advisory_lock($1) AS locked', [lockId]);
-    if (res.rows[0]?.locked) {
-      pgLockClient = client;
+
+      const client = await getPg().connect();
+      client.on('error', (err) => {
+        console.warn('[Postgres Lock Client] Connection error:', err.message);
+        if (pgLockClients.get(lockId) === client) {
+          pgLockClients.delete(lockId);
+        }
+        try {
+          client.release(true);
+        } catch {
+          // ignore
+        }
+      });
+
+      try {
+        const res = await client.query('SELECT pg_try_advisory_lock($1) AS locked', [lockId]);
+        if (res.rows[0]?.locked) {
+          pgLockClients.set(lockId, client);
+          return true;
+        }
+        client.release();
+        return false;
+      } catch (innerErr) {
+        try {
+          client.release(true);
+        } catch {
+          // ignore
+        }
+        throw innerErr;
+      }
+    } catch (err) {
+      console.warn('[Postgres Lock] Advisory lock check failed:', err instanceof Error ? err.message : err);
       return true;
+    } finally {
+      pgLockPending.delete(lockId);
     }
-    client.release();
-    return false;
-  } catch (err) {
-    console.warn('[Postgres Lock] Advisory lock check failed:', err instanceof Error ? err.message : err);
-    return true;
-  }
+  })();
+
+  pgLockPending.set(lockId, task);
+  return task;
 }
 
 export async function releasePgPollerLock(): Promise<void> {
-  if (!pgLockClient) return;
-  const client = pgLockClient;
-  pgLockClient = null;
-  try {
-    await client.query('SELECT pg_advisory_unlock_all()');
-  } catch {
-    // ignore
-  }
-  try {
-    client.release();
-  } catch {
-    // ignore
+  const entries = Array.from(pgLockClients.entries());
+  pgLockClients.clear();
+  for (const [, client] of entries) {
+    try {
+      await client.query('SELECT pg_advisory_unlock_all()');
+    } catch {
+      // ignore
+    }
+    try {
+      client.release();
+    } catch {
+      // ignore
+    }
   }
 }
 
