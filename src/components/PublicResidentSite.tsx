@@ -544,6 +544,7 @@ export function PublicResidentSite({
   const [codeInput, setCodeInput] = useState('');
   const [qrPreview, setQrPreview] = useState<string | null>(null);
   const [showResendForm, setShowResendForm] = useState(false);
+  const [editingOrderedPvz, setEditingOrderedPvz] = useState(false);
   const [confirmFakeReport, setConfirmFakeReport] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -901,6 +902,7 @@ export function PublicResidentSite({
         return;
       }
       setActionMsg({ ok: true, text: typeof data.message === 'string' && data.message ? data.message : successText });
+      setEditingOrderedPvz(false);
       await performLookup(cabinet.participant.nick, cabinet.participant.pinCode);
     } catch {
       setActionMsg({ ok: false, text: 'Ошибка соединения с сервером.' });
@@ -2802,19 +2804,113 @@ export function PublicResidentSite({
                                             type="button"
                                             whileTap={{ scale: 0.985 }}
                                             disabled={actionBusy}
-                                              onClick={() =>
-                                                callGiftApi(
-                                                  '/api/public/gift/arrived',
-                                                  {},
-                                                  'Подарок отмечен в ПВЗ! Как только все подарки волны приедут — откроется голосование за день.',
-                                                )
-                                              }
-                                              className="w-full py-3.5 px-4 text-xs sm:text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] disabled:opacity-50 rounded-full transition-colors inline-flex items-center justify-center gap-2"
+                                            onClick={() =>
+                                              callGiftApi(
+                                                '/api/public/gift/arrived',
+                                                {},
+                                                'Подарок отмечен в ПВЗ! Как только все подарки волны приедут — откроется голосование за день.',
+                                              )
+                                            }
+                                            className="w-full py-3.5 px-4 text-xs sm:text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] disabled:opacity-50 rounded-full transition-colors inline-flex items-center justify-center gap-2"
+                                          >
+                                            <Package className="w-4 h-4" />
+                                            Подарок приехал в ПВЗ
+                                          </motion.button>
+
+                                          {!editingOrderedPvz ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                const initMp = rec.orderMarketplace ?? 'wb';
+                                                setSelectedMp(initMp);
+                                                setSelectedPvz(rec.orderPvzAddress ?? '');
+                                                setEditingOrderedPvz(true);
+                                              }}
+                                              className="w-full py-2.5 px-4 text-xs font-semibold text-[#57534E] bg-[#F8F6F1] hover:bg-stone-200/70 border border-stone-200 rounded-full transition-colors inline-flex items-center justify-center gap-1.5"
                                             >
-                                              <Package className="w-4 h-4" />
-                                              Подарок приехал в ПВЗ
-                                            </motion.button>
-                                          </div>
+                                              <MapPin className="w-3.5 h-3.5" />
+                                              Изменить ПВЗ или маркетплейс
+                                            </button>
+                                          ) : (
+                                            <div className="p-3.5 rounded-2xl bg-[#F8F6F1] border border-stone-200 space-y-3">
+                                              <div className="text-xs font-semibold text-[#181412]">
+                                                Выберите новый маркетплейс и ПВЗ (получателю сразу придёт уведомление):
+                                              </div>
+                                              <div className="grid grid-cols-2 gap-2">
+                                                {(
+                                                  [
+                                                    ['wb', 'Wildberries'],
+                                                    ['ozon', 'Ozon'],
+                                                  ] as const
+                                                ).map(([mp, label]) => (
+                                                  <button
+                                                    key={mp}
+                                                    type="button"
+                                                    onClick={() => {
+                                                      setSelectedMp(mp);
+                                                      const allowed = getAllowedPvzAddresses(mp, rec.district);
+                                                      if (!allowed.includes(selectedPvz)) {
+                                                        setSelectedPvz('');
+                                                      }
+                                                    }}
+                                                    className={`py-2 px-3 text-xs font-bold rounded-xl border transition-colors ${
+                                                      selectedMp === mp
+                                                        ? 'border-[#181412] bg-[#181412] text-white'
+                                                        : 'border-stone-200 bg-white text-[#181412]'
+                                                    }`}
+                                                  >
+                                                    {label}
+                                                  </button>
+                                                ))}
+                                              </div>
+                                              {selectedMp && (
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                  {getAllowedPvzAddresses(selectedMp, rec.district).map((addr) => (
+                                                    <button
+                                                      key={addr}
+                                                      type="button"
+                                                      onClick={() => setSelectedPvz(addr)}
+                                                      className={`py-2 px-3 text-xs font-semibold rounded-xl border text-left flex items-center gap-2 transition-colors ${
+                                                        selectedPvz === addr
+                                                          ? 'border-[#D63348] bg-[#D63348]/10 text-[#D63348]'
+                                                          : 'border-stone-200 bg-white text-[#181412]'
+                                                      }`}
+                                                    >
+                                                      <MapPin className="w-3.5 h-3.5 shrink-0" />
+                                                      <span>{addr}</span>
+                                                    </button>
+                                                  ))}
+                                                </div>
+                                              )}
+                                              <div className="flex items-center gap-2">
+                                                <button
+                                                  type="button"
+                                                  disabled={actionBusy || !selectedMp || !selectedPvz}
+                                                  onClick={() =>
+                                                    callGiftApi(
+                                                      '/api/public/gift/ordered',
+                                                      {
+                                                        marketplace: selectedMp,
+                                                        pvzAddress: selectedPvz,
+                                                      },
+                                                      'Новый ПВЗ сохранён!',
+                                                    )
+                                                  }
+                                                  className="flex-1 py-2.5 px-3 text-xs font-semibold text-white bg-[#181412] disabled:opacity-40 rounded-xl"
+                                                >
+                                                  {actionBusy ? 'Сохраняем...' : 'Сохранить новый ПВЗ'}
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setEditingOrderedPvz(false)}
+                                                  className="py-2.5 px-3 text-xs font-semibold text-[#5E554F] bg-white border border-stone-200 rounded-xl"
+                                                >
+                                                  Отмена
+                                                </button>
+                                              </div>
+                                            </div>
+                                          )}
+                                        </div>
                                         ) : rec.giftStatus === 'arrived_pvz' ? (
                                           <div className="space-y-3">
                                             <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">

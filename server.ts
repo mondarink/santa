@@ -1452,7 +1452,16 @@ async function startServer() {
       res.status(400).json({ error: result.error || 'Не удалось сохранить заказ.' });
       return;
     }
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      ...(result.updated
+        ? {
+            message: result.changed
+              ? 'Новый ПВЗ сохранён и получателю отправлено уведомление!'
+              : 'Адрес ПВЗ остался прежним.',
+          }
+        : {}),
+    });
   });
 
   // Step 3b: Santa marks order arrived at PVZ

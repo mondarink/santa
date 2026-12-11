@@ -2091,7 +2091,7 @@ export async function processSantaOrdered(params: {
   santaId: string;
   marketplace: MarketplaceType;
   pvzAddress: string;
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<{ ok: boolean; error?: string; updated?: boolean; changed?: boolean }> {
   const santa = await getParticipantRowById(params.santaId);
   if (!santa) return { ok: false, error: 'Участник не найден.' };
   if (santa.is_excluded) {
@@ -2105,6 +2105,13 @@ export async function processSantaOrdered(params: {
   const rec = await getRecipientForSanta(santa);
   if (!rec) return { ok: false, error: 'Получатель пока не назначен (ждём жеребьёвку 11 декабря).' };
 
+  if (rec.gift_status !== 'pending' && rec.gift_status !== 'ordered' && rec.gift_status !== 'issue') {
+    return {
+      ok: false,
+      error: 'Подарок уже отмечен как приехавший в ПВЗ или выданный — изменить адрес ПВЗ нельзя.',
+    };
+  }
+
   const district = normalizeDistrictId(rec.district, Number(rec.building));
   if (!isAllowedPvzForMarketplace(params.marketplace, params.pvzAddress, district)) {
     const allowedSummary = getDistrictPvzSummary(params.marketplace, district);
@@ -2114,6 +2121,11 @@ export async function processSantaOrdered(params: {
     };
   }
 
+  const wasAlreadyOrdered = rec.gift_status === 'ordered';
+  const changed =
+    wasAlreadyOrdered &&
+    (rec.order_marketplace !== params.marketplace || rec.order_pvz_address !== params.pvzAddress);
+
   await markGiftOrdered({
     recipientId: rec.id,
     marketplace: params.marketplace,
@@ -2121,14 +2133,27 @@ export async function processSantaOrdered(params: {
   });
 
   const mpLabel = formatMarketplaceLabel(params.marketplace);
-  await notifyParticipant({
-    participantId: rec.id,
-    title: 'Ваш Тайный Санта уже заказал подарок!',
-    body:
-      `Подарок оформлен на ${mpLabel} и скоро поедет в ПВЗ.\n` +
-      `Когда посылки в вашей волне выдачи доедут в ПВЗ, мы предложим выбрать удобный день получения.`,
-    buttons: MAIN_MENU_BUTTONS,
-  });
+  const shortPvz = getShortPvzLabel(params.pvzAddress, district);
+
+  if (!wasAlreadyOrdered) {
+    await notifyParticipant({
+      participantId: rec.id,
+      title: 'Ваш Тайный Санта уже заказал подарок!',
+      body:
+        `Подарок оформлен на ${mpLabel} и скоро поедет в ПВЗ.\n` +
+        `Когда посылки в вашей волне выдачи доедут в ПВЗ, мы предложим выбрать удобный день получения.`,
+      buttons: MAIN_MENU_BUTTONS,
+    });
+  } else if (changed) {
+    await notifyParticipant({
+      participantId: rec.id,
+      title: '📍 Тайный Санта изменил ПВЗ ближе к вашему дому!',
+      body:
+        `Ваш Тайный Санта перезаказал подарок на более удобный пункт выдачи: ${mpLabel} · ${shortPvz}.\n\n` +
+        `Когда посылка приедет в этот ПВЗ, мы сразу напишем и откроем выбор дня получения.`,
+      buttons: MAIN_MENU_BUTTONS,
+    });
+  }
 
   if (santa.wave_group_id) {
     try {
@@ -2182,7 +2207,7 @@ export async function processSantaOrdered(params: {
     }
   }
 
-  return { ok: true };
+  return { ok: true, updated: wasAlreadyOrdered, changed };
 }
 
 export async function processSantaArrivedPvz(params: {
@@ -3408,9 +3433,11 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
       text:
         baseCard +
         `📦 Статус: Заказ оформлен (${mpLabel}, ПВЗ ${pvz}).\n\n` +
-        `Когда товар прибудет в пункт выдачи, нажмите кнопку ниже — мы спросим у получателя удобный день:`,
+        `Когда товар прибудет в пункт выдачи, нажмите кнопку ниже — мы спросим у получателя удобный день.\n` +
+        `Если вы перезаказали подарок на другой ПВЗ — можно сразу обновить адрес кнопкой ниже:`,
       buttons: [
         [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
+        [{ text: '📍 Изменить ПВЗ / маркетплейс', action: 'santa_change_pvz' }],
         [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
       ],
     };
@@ -3865,6 +3892,34 @@ async function handleBotAction(
     return;
   }
 
+  if (action === 'santa_change_pvz') {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) {
+      await sendForMe('🎲 Жеребьёвка пройдёт 11 декабря — сначала дождитесь распределения пар.');
+      return;
+    }
+    if (rec.gift_status !== 'pending' && rec.gift_status !== 'ordered' && rec.gift_status !== 'issue') {
+      await sendForMe('Заказ уже отмечен как приехавший в ПВЗ или выданный — изменить адрес ПВЗ нельзя.', MAIN_MENU_BUTTONS);
+      return;
+    }
+    const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
+    const currentLine =
+      rec.gift_status === 'ordered' && rec.order_pvz_address
+        ? `\n\nСейчас указан: ${formatMarketplaceLabel(rec.order_marketplace)} · ${getShortPvzLabel(rec.order_pvz_address, recDistrict)}`
+        : '';
+    await sendForMe(
+      `📍 Выберите маркетплейс нового заказа для ${rec.nick} — затем выберите нужный ПВЗ.${currentLine}`,
+      [
+        [
+          { text: '🛒 Wildberries', action: 'santa_mp:wb' },
+          { text: '🛒 Ozon', action: 'santa_mp:ozon' },
+        ],
+        [{ text: '↩️ Назад', action: 'santa_target' }],
+      ],
+    );
+    return;
+  }
+
   if (action === 'santa_mp:wb' || action === 'santa_mp:ozon') {
     const rec = await getRecipientForSanta(me);
     if (!rec) {
@@ -3914,12 +3969,29 @@ async function handleBotAction(
       await sendForMe(res.error || 'Не удалось сохранить заказ.');
       return;
     }
+    const shortPvz = getShortPvzLabel(pvz, recDistrict);
+    if (res.updated) {
+      await sendForMe(
+        `✅ Адрес ПВЗ обновлён!\n` +
+          `• Новый ПВЗ: ${formatMarketplaceLabel(mp)} · ${shortPvz}\n\n` +
+          (res.changed
+            ? 'Мы уже отправили вашему получателю уведомление о смене ПВЗ. Когда посылка доедет, нажмите кнопку ниже:'
+            : 'Адрес остался прежним. Когда посылка доедет, нажмите кнопку ниже:'),
+        [
+          [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
+          [{ text: '📍 Изменить ПВЗ / маркетплейс', action: 'santa_change_pvz' }],
+          [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
+        ],
+      );
+      return;
+    }
     await sendForMe(
       `✅ Отлично! Заказ отмечен:\n` +
-        `• ПВЗ: ${formatMarketplaceLabel(mp)} · ${getShortPvzLabel(pvz, recDistrict)}\n\n` +
+        `• ПВЗ: ${formatMarketplaceLabel(mp)} · ${shortPvz}\n\n` +
         `Мы сообщили получателю, что подарок в пути. Когда заказ прибудет в ПВЗ, нажмите кнопку ниже:`,
       [
         [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
+        [{ text: '📍 Изменить ПВЗ / маркетплейс', action: 'santa_change_pvz' }],
         [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
       ],
     );
