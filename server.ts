@@ -93,6 +93,7 @@ import {
   getPublicBaseUrl,
   isMaxEnabled,
   isTelegramEnabled,
+  notifyAdminTelegram,
   notifyParticipant,
   processConfirmPickedUp,
   formatDrawAssignmentTexts,
@@ -640,6 +641,14 @@ async function startServer() {
       registeredAt: new Date().toISOString(),
       isDemo: false,
     });
+
+    const isDistrictPaired = Boolean(settings.districts?.[district]?.pairedAt ?? settings.pairedAt);
+    if (isDistrictPaired) {
+      void notifyAdminTelegram(
+        `🆕 Поздняя регистрация после жеребьёвки (${getDistrictMeta(district).shortName}): ${resolved.nick} (${getHouseName(bld)}, подъезд ${ent})\n` +
+          `• Зайдите в /admin → Участники и нажмите «Встроить в круг».`,
+      ).catch(() => {});
+    }
 
     res.status(201).json({
       nick: resolved.nick,
@@ -1401,6 +1410,13 @@ async function startServer() {
       title: 'Обращение передано организатору',
       body: `Организатор @mondarink получил ваше сообщение («${note}») и поможет разобраться.`,
     });
+
+    if (!row.is_test) {
+      const rowDistrict = normalizeDistrictId(row.district, Number(row.building));
+      void notifyAdminTelegram(
+        `🆘 Обращение с сайта (${getDistrictMeta(rowDistrict).shortName}) от ${row.nick}:\n«${note}»`,
+      ).catch(() => {});
+    }
 
     res.json({ ok: true });
   });

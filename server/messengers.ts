@@ -65,6 +65,7 @@ import { enrichOfferMetadataFromUrl } from './productMeta.ts';
 import {
   addDaysToIso,
   AUTO_EXCLUDE_DEADLINE_LABEL,
+  DISTRICT_IDS,
   type DistrictId,
   formatWaveDayLabel,
   getAllowedPvzAddresses,
@@ -1450,9 +1451,181 @@ export async function notifyParticipant(params: {
   return { deliveredTelegram, deliveredMax, deliveredPush };
 }
 
-export async function notifyAdminTelegram(text: string): Promise<boolean> {
-  if (!TELEGRAM_ADMIN_CHAT_ID || !isTelegramEnabled()) return false;
-  return sendTelegramText(TELEGRAM_ADMIN_CHAT_ID, text);
+export async function notifyAdminTelegram(
+  text: string,
+  buttons?: ButtonRows,
+): Promise<boolean> {
+  if (!isTelegramEnabled()) return false;
+  const adminChatId =
+    TELEGRAM_ADMIN_CHAT_ID || (await resolveTelegramChatForUsername('mondarink'));
+  if (!adminChatId) return false;
+  return sendTelegramText(
+    adminChatId,
+    text,
+    buttons ? toTgKeyboard(buttons) : undefined,
+  );
+}
+
+const ADMIN_CONTROL_BUTTONS: ButtonRows = [
+  [{ text: '📊 Сводка по всем кругам', action: 'admin_waves' }],
+];
+
+function formatWaveLabelForAdmin(waveGroupId: string | null | undefined): string {
+  if (!waveGroupId) return 'Вне круга';
+  const numMatch = waveGroupId.match(/-(\d+)$/);
+  return numMatch ? `Круг №${numMatch[1]}` : `Круг ${waveGroupId}`;
+}
+
+function isGiftOrderedStatus(row: ParticipantRow): boolean {
+  return row.gift_status !== 'pending' && !(row.gift_status === 'issue' && !row.order_marketplace);
+}
+
+async function buildLiveControlSnapshot(
+  district: DistrictId,
+  waveGroupId?: string | null,
+): Promise<{
+  districtShort: string;
+  totalActive: number;
+  totalOrdered: number;
+  totalArrived: number;
+  totalPickedUp: number;
+  districtActive: number;
+  districtOrdered: number;
+  districtArrived: number;
+  districtPickedUp: number;
+  waveLabel: string | null;
+  waveTotal: number;
+  waveOrdered: number;
+  waveArrived: number;
+  waveCodeSubmitted: number;
+  wavePickedUp: number;
+  wavePendingOrderNicks: string[];
+}> {
+  const allRows = await getAllParticipantRows();
+  const active = allRows.filter((r) => !r.is_test && !r.is_excluded && !r.is_reserve_santa);
+  const byId = new Map(allRows.map((r) => [r.id, r]));
+
+  const districtRows = active.filter(
+    (r) => normalizeDistrictId(r.district, Number(r.building)) === district,
+  );
+  const waveMembers = waveGroupId
+    ? active.filter((r) => r.wave_group_id === waveGroupId)
+    : [];
+
+  const wavePendingOrderNicks: string[] = [];
+  let waveOrdered = 0;
+  for (const m of waveMembers) {
+    const target = m.assigned_recipient_id ? byId.get(m.assigned_recipient_id) : undefined;
+    if (!target || target.covered_by_reserve_id || isGiftOrderedStatus(target)) {
+      waveOrdered += 1;
+    } else {
+      wavePendingOrderNicks.push(m.nick);
+    }
+  }
+
+  return {
+    districtShort: getDistrictMeta(district).shortName,
+    totalActive: active.length,
+    totalOrdered: active.filter(isGiftOrderedStatus).length,
+    totalArrived: active.filter((r) => isGiftArrivedOrBeyond(r.gift_status)).length,
+    totalPickedUp: active.filter((r) => r.gift_status === 'picked_up').length,
+    districtActive: districtRows.length,
+    districtOrdered: districtRows.filter(isGiftOrderedStatus).length,
+    districtArrived: districtRows.filter((r) => isGiftArrivedOrBeyond(r.gift_status)).length,
+    districtPickedUp: districtRows.filter((r) => r.gift_status === 'picked_up').length,
+    waveLabel: waveGroupId ? formatWaveLabelForAdmin(waveGroupId) : null,
+    waveTotal: waveMembers.length,
+    waveOrdered,
+    waveArrived: waveMembers.filter((r) => isGiftArrivedOrBeyond(r.gift_status)).length,
+    waveCodeSubmitted: waveMembers.filter(
+      (r) =>
+        Boolean(r.wave_code_submitted_at) ||
+        r.gift_status === 'code_sent' ||
+        r.gift_status === 'picked_up',
+    ).length,
+    wavePickedUp: waveMembers.filter((r) => r.gift_status === 'picked_up').length,
+    wavePendingOrderNicks,
+  };
+}
+
+async function buildAdminWavesReportText(): Promise<string> {
+  const allRows = await getAllParticipantRows();
+  const active = allRows.filter((r) => !r.is_test && !r.is_excluded && !r.is_reserve_santa);
+  const byId = new Map(allRows.map((r) => [r.id, r]));
+  const excludedCount = allRows.filter((r) => !r.is_test && r.is_excluded).length;
+
+  const lines: string[] = [
+    `📊 Контроль Тайного Санты (живые участники):`,
+    `• Активных: ${active.length} | Исключено: ${excludedCount}`,
+    `• Заказали: ${active.filter(isGiftOrderedStatus).length}/${active.length}`,
+    `• В ПВЗ и далее: ${active.filter((r) => isGiftArrivedOrBeyond(r.gift_status)).length}/${active.length}`,
+    `• Забрали подарки: ${active.filter((r) => r.gift_status === 'picked_up').length}/${active.length}`,
+  ];
+
+  for (const d of DISTRICT_IDS) {
+    const dRows = active.filter((r) => normalizeDistrictId(r.district, Number(r.building)) === d);
+    if (dRows.length === 0) continue;
+    const dMeta = getDistrictMeta(d);
+    const waveMap = new Map<string, ParticipantRow[]>();
+    const soloRows: ParticipantRow[] = [];
+    for (const r of dRows) {
+      if (r.wave_group_id) {
+        const list = waveMap.get(r.wave_group_id) ?? [];
+        list.push(r);
+        waveMap.set(r.wave_group_id, list);
+      } else {
+        soloRows.push(r);
+      }
+    }
+
+    lines.push(
+      `\n🏘 ${dMeta.shortName}: заказано ${dRows.filter(isGiftOrderedStatus).length}/${dRows.length}, в ПВЗ ${dRows.filter((r) => isGiftArrivedOrBeyond(r.gift_status)).length}/${dRows.length}, вручено ${dRows.filter((r) => r.gift_status === 'picked_up').length}/${dRows.length}`,
+    );
+
+    const sortedWaves = [...waveMap.entries()].sort((a, b) => {
+      const na = Number(a[0].match(/-(\d+)$/)?.[1] ?? 0);
+      const nb = Number(b[0].match(/-(\d+)$/)?.[1] ?? 0);
+      return na - nb;
+    });
+
+    for (const [wId, members] of sortedWaves) {
+      let orderedCnt = 0;
+      for (const m of members) {
+        const t = m.assigned_recipient_id ? byId.get(m.assigned_recipient_id) : undefined;
+        if (!t || t.covered_by_reserve_id || isGiftOrderedStatus(t)) orderedCnt += 1;
+      }
+      const arrivedCnt = members.filter((m) => isGiftArrivedOrBeyond(m.gift_status)).length;
+      const pickedCnt = members.filter((m) => m.gift_status === 'picked_up').length;
+      const agreed = members.find((m) => m.wave_agreed_date)?.wave_agreed_date;
+      const unlocked = members.every(
+        (m) => Boolean(m.wave_unlocked_at) || m.gift_status === 'code_sent' || m.gift_status === 'picked_up',
+      );
+      const stageBadge =
+        pickedCnt === members.length
+          ? '🏆 всё вручено'
+          : unlocked
+            ? '🔓 коды открыты'
+            : agreed
+              ? `📅 ${formatWaveDayLabel(agreed)}`
+              : arrivedCnt === members.length
+                ? '🗳 голос за день'
+                : orderedCnt === members.length
+                  ? '🚚 едут'
+                  : '🛒 заказывают';
+
+      lines.push(
+        `• ${formatWaveLabelForAdmin(wId)} (${members.length} чел): купили ${orderedCnt}/${members.length}, ПВЗ ${arrivedCnt}/${members.length}, забрали ${pickedCnt}/${members.length} — ${stageBadge}`,
+      );
+    }
+
+    if (soloRows.length > 0) {
+      const soloOrd = soloRows.filter(isGiftOrderedStatus).length;
+      const soloPick = soloRows.filter((r) => r.gift_status === 'picked_up').length;
+      lines.push(`• Вне кругов (${soloRows.length} чел): заказано ${soloOrd}/${soloRows.length}, забрали ${soloPick}/${soloRows.length}`);
+    }
+  }
+
+  return lines.join('\n').slice(0, 3900);
 }
 
 function escapeHtml(value: string): string {
@@ -1827,6 +2000,16 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
         buttons: MAIN_MENU_BUTTONS,
       });
     }
+  }
+
+  const isTestWave = members.some((m) => Boolean(m.is_test));
+  if (!isTestWave) {
+    const firstDistrict = normalizeDistrictId(members[0].district, Number(members[0].building));
+    void notifyAdminTelegram(
+      `📅 ${formatWaveLabelForAdmin(waveGroupId)} (${getDistrictMeta(firstDistrict).shortName}) согласовал день выдачи: ${agreedLabel}\n` +
+        `• Участники (${members.length}): ${members.map((m) => m.nick).join(', ')}`,
+      ADMIN_CONTROL_BUTTONS,
+    ).catch(() => {});
   }
 
   return agreedDate;
@@ -2207,6 +2390,37 @@ export async function processSantaOrdered(params: {
     }
   }
 
+  if (!santa.is_test && !rec.is_test) {
+    try {
+      const snap = await buildLiveControlSnapshot(district, santa.wave_group_id || rec.wave_group_id);
+      if (!wasAlreadyOrdered) {
+        const waveLine =
+          snap.waveLabel && snap.waveTotal > 0
+            ? `\n• ${snap.waveLabel}: купили ${snap.waveOrdered} из ${snap.waveTotal}` +
+              (snap.waveOrdered === snap.waveTotal
+                ? ' ✅ Весь круг купил!'
+                : snap.wavePendingOrderNicks.length > 0 && snap.wavePendingOrderNicks.length <= 2
+                  ? ` (ждём: ${snap.wavePendingOrderNicks.join(', ')})`
+                  : '')
+            : '';
+        void notifyAdminTelegram(
+          `🛒 Новый заказ (${snap.districtShort}): ${santa.nick} → ${rec.nick}\n` +
+            `• ПВЗ: ${mpLabel} · ${shortPvz}` +
+            waveLine +
+            `\n• По району: ${snap.districtOrdered}/${snap.districtActive} | Всего: ${snap.totalOrdered}/${snap.totalActive}`,
+          ADMIN_CONTROL_BUTTONS,
+        ).catch(() => {});
+      } else if (changed) {
+        void notifyAdminTelegram(
+          `📍 Смена ПВЗ (${snap.districtShort}): ${santa.nick} → ${rec.nick}\n` +
+            `• Новый ПВЗ: ${mpLabel} · ${shortPvz}`,
+        ).catch(() => {});
+      }
+    } catch (err) {
+      console.warn('[Admin Control Feed] Ordered notice error:', err);
+    }
+  }
+
   return { ok: true, updated: wasAlreadyOrdered, changed };
 }
 
@@ -2241,8 +2455,27 @@ export async function processSantaArrivedPvz(params: {
   const blocker = await getOutgoingMutualBlocker(freshRec);
 
   if (freshRec.wave_group_id) {
+    const hadVoteBefore = Boolean(freshRec.wave_vote_started_at);
     await evaluateWaveReadiness(freshRec.wave_group_id);
     const afterEval = (await getParticipantRowById(freshRec.id)) ?? freshRec;
+    if (!santa.is_test && !freshRec.is_test) {
+      try {
+        const snap = await buildLiveControlSnapshot(recDistrict, freshRec.wave_group_id);
+        const allArrivedNow = snap.waveTotal > 0 && snap.waveArrived === snap.waveTotal;
+        void notifyAdminTelegram(
+          `📦 Подарок в ПВЗ (${snap.districtShort}): ${santa.nick} → ${freshRec.nick}\n` +
+            `• ПВЗ: ${mpLabel} · ${shortPvz}\n` +
+            `• ${snap.waveLabel || 'Круг'}: в ПВЗ ${snap.waveArrived} из ${snap.waveTotal}` +
+            (allArrivedNow && !hadVoteBefore && afterEval.wave_vote_started_at
+              ? ' 🗳 Все в ПВЗ — запущено голосование за день!'
+              : '') +
+            `\n• По району в ПВЗ+: ${snap.districtArrived}/${snap.districtActive}`,
+          ADMIN_CONTROL_BUTTONS,
+        ).catch(() => {});
+      } catch (err) {
+        console.warn('[Admin Control Feed] Arrived notice error:', err);
+      }
+    }
     if (afterEval.wave_vote_started_at) {
       // evaluateWaveReadiness already notified all wave members with 2-day vote buttons
       return { ok: true };
@@ -2269,6 +2502,20 @@ export async function processSantaArrivedPvz(params: {
           : MAIN_MENU_BUTTONS,
       });
       return { ok: true };
+    }
+  }
+
+  if (!santa.is_test && !freshRec.is_test) {
+    try {
+      const snap = await buildLiveControlSnapshot(recDistrict, null);
+      void notifyAdminTelegram(
+        `📦 Подарок в ПВЗ (${snap.districtShort}): ${santa.nick} → ${freshRec.nick} (вне круга)\n` +
+          `• ПВЗ: ${mpLabel} · ${shortPvz}\n` +
+          `• По району в ПВЗ+: ${snap.districtArrived}/${snap.districtActive}`,
+        ADMIN_CONTROL_BUTTONS,
+      ).catch(() => {});
+    } catch (err) {
+      console.warn('[Admin Control Feed] Solo arrived notice error:', err);
     }
   }
 
@@ -2362,6 +2609,14 @@ export async function processRecipientChooseDay(params: {
         buttons: MAIN_MENU_BUTTONS,
       });
     }
+  }
+
+  if (!rec.is_test && !santa?.is_test) {
+    const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
+    void notifyAdminTelegram(
+      `📅 Выбран день получения (${getDistrictMeta(recDistrict).shortName}): ${rec.nick} → ${chosen.label}\n` +
+        `• Санта: ${santa?.nick || '—'} · ${mpLabel}`,
+    ).catch(() => {});
   }
 
   return { ok: true, dayLabel: chosen.label };
@@ -2482,6 +2737,14 @@ export async function processSantaSendCode(params: {
           ],
         });
       }
+      if (!santa.is_test && !rec.is_test) {
+        const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
+        void notifyAdminTelegram(
+          `🔐 Код в сейфе (${formatWaveLabelForAdmin(rec.wave_group_id)}, ${getDistrictMeta(recDistrict).shortName}): ${santa.nick} → ${rec.nick}\n` +
+            `• Сдано кодов в кругу: ${submittedCount} из ${totalCount}`,
+          ADMIN_CONTROL_BUTTONS,
+        ).catch(() => {});
+      }
       return { ok: true, mode: 'escrow_pending', submittedCount, totalCount };
     }
 
@@ -2523,6 +2786,15 @@ export async function processSantaSendCode(params: {
       });
     }
 
+    if (!santa.is_test && !rec.is_test) {
+      const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
+      void notifyAdminTelegram(
+        `🔓 КРУГ ОТКРЫТ! ${formatWaveLabelForAdmin(rec.wave_group_id)} (${getDistrictMeta(recDistrict).shortName})\n` +
+          `• ${santa.nick} сдал последний код (${submittedCount}/${totalCount}) — коды открыты всем одновременно!`,
+        ADMIN_CONTROL_BUTTONS,
+      ).catch(() => {});
+    }
+
     return { ok: true, mode: 'wave_unlocked', submittedCount, totalCount };
   }
 
@@ -2552,6 +2824,13 @@ export async function processSantaSendCode(params: {
       [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
     ],
   });
+
+  if (!santa.is_test && !rec.is_test) {
+    void notifyAdminTelegram(
+      `🔑 Код передан (${getDistrictMeta(recDistrict).shortName}): ${santa.nick} → ${rec.nick}\n` +
+        `• ПВЗ: ${mpLabel} · ${getShortPvzLabel(pvz, recDistrict)}`,
+    ).catch(() => {});
+  }
 
   return { ok: true, mode: 'direct_sent' };
 }
@@ -2590,6 +2869,26 @@ export async function processConfirmPickedUp(params: {
         buttons: MAIN_MENU_BUTTONS,
       });
     }
+    if (!actor.is_test && !santa?.is_test) {
+      try {
+        const actorDistrict = normalizeDistrictId(actor.district, Number(actor.building));
+        const snap = await buildLiveControlSnapshot(actorDistrict, actor.wave_group_id);
+        const waveLine =
+          snap.waveLabel && snap.waveTotal > 0
+            ? `\n• ${snap.waveLabel}: забрали ${snap.wavePickedUp} из ${snap.waveTotal}` +
+              (snap.wavePickedUp === snap.waveTotal ? ' 🏆 Весь круг получил подарки!' : '')
+            : '';
+        void notifyAdminTelegram(
+          `🎉 ПОДАРОК ПОЛУЧЕН (${snap.districtShort})!\n` +
+            `• ${actor.nick} забрал(а) подарок от ${santa?.nick || 'Тайного Санты'} (подтвердил получатель)` +
+            waveLine +
+            `\n• По району: ${snap.districtPickedUp}/${snap.districtActive} | Всего: ${snap.totalPickedUp}/${snap.totalActive}`,
+          ADMIN_CONTROL_BUTTONS,
+        ).catch(() => {});
+      } catch (err) {
+        console.warn('[Admin Control Feed] Picked up notice error:', err);
+      }
+    }
     return { ok: true };
   }
 
@@ -2605,6 +2904,25 @@ export async function processConfirmPickedUp(params: {
       (recDistrict === 'svetly' ? SVETLY_PICKUP_CHAT_INVITE : ''),
     buttons: MAIN_MENU_BUTTONS,
   });
+  if (!actor.is_test && !rec.is_test) {
+    try {
+      const snap = await buildLiveControlSnapshot(recDistrict, rec.wave_group_id);
+      const waveLine =
+        snap.waveLabel && snap.waveTotal > 0
+          ? `\n• ${snap.waveLabel}: забрали ${snap.wavePickedUp} из ${snap.waveTotal}` +
+            (snap.wavePickedUp === snap.waveTotal ? ' 🏆 Весь круг получил подарки!' : '')
+          : '';
+      void notifyAdminTelegram(
+        `🎉 ПОДАРОК ПОЛУЧЕН (${snap.districtShort})!\n` +
+          `• ${rec.nick} забрал(а) подарок от ${actor.nick} (отметил Санта)` +
+          waveLine +
+          `\n• По району: ${snap.districtPickedUp}/${snap.districtActive} | Всего: ${snap.totalPickedUp}/${snap.totalActive}`,
+        ADMIN_CONTROL_BUTTONS,
+      ).catch(() => {});
+    } catch (err) {
+      console.warn('[Admin Control Feed] Santa picked up notice error:', err);
+    }
+  }
   return { ok: true };
 }
 
@@ -2643,6 +2961,13 @@ export async function processRecipientBadCode(recipientId: string): Promise<{ ok
         [{ text: '✅ Подарок уже забрали', action: 'santa_confirm_picked' }],
       ],
     });
+  }
+
+  if (!rec.is_test && !santa?.is_test) {
+    const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
+    void notifyAdminTelegram(
+      `🔄 Запрос свежего кода (${getDistrictMeta(recDistrict).shortName}): ${rec.nick} ждёт новый код от ${santa?.nick || '—'} (${mpLabel} · ${pvz})`,
+    ).catch(() => {});
   }
 
   return { ok: true };
@@ -3841,10 +4166,20 @@ async function handleBotAction(
           buttons === false ? false : (buttons ?? MAIN_MENU_BUTTONS),
         );
 
-  if (channel === 'telegram' && (rawAction === 'admin_test_menu' || rawAction.startsWith('admin_test_draw:'))) {
+  if (
+    channel === 'telegram' &&
+    (rawAction === 'admin_test_menu' ||
+      rawAction === 'admin_waves' ||
+      rawAction.startsWith('admin_test_draw:'))
+  ) {
     const allowed = await isAuthorizedTelegramAdmin(chatId, tgUsername);
     if (!allowed) {
-      await send('Эта тестовая команда доступна только организатору (@mondarink).');
+      await send('Эта команда доступна только организатору (@mondarink).');
+      return;
+    }
+    if (rawAction === 'admin_waves') {
+      const report = await buildAdminWavesReportText();
+      await sendTelegramText(chatId, report, toTgKeyboard(ADMIN_CONTROL_BUTTONS));
       return;
     }
     if (rawAction === 'admin_test_menu') {
@@ -4811,19 +5146,14 @@ export function startTelegramPolling(): void {
             }
 
             if (
-              (lower === '/stats' || lower === 'stats') &&
+              (lower === '/stats' || lower === 'stats' || lower === '/waves' || lower === '/circles') &&
               (await isAuthorizedTelegramAdmin(chatId, tgFromUsername))
             ) {
-              const all = await getAllParticipants();
-              const main = all.filter((p) => !p.isTest && !p.isReserveSanta && !p.isExcluded);
-              const svetlyCount = main.filter((p) => p.district === 'svetly').length;
-              const preobrazCount = main.filter((p) => p.district === 'preobrazhensky').length;
-              const ordered = main.filter((p) => p.giftStatus !== 'pending').length;
-              const picked = main.filter((p) => p.giftStatus === 'picked_up').length;
-              const excludedCount = all.filter((p) => !p.isTest && p.isExcluded).length;
+              const report = await buildAdminWavesReportText();
               await sendTelegramText(
                 chatId,
-                `📊 Статистика Тайного Санты:\n• Активных: ${main.length} (Светлый: ${svetlyCount}, Преображенский: ${preobrazCount})\n• Исключено: ${excludedCount}\n• Оформлены заказы: ${ordered}\n• Получены: ${picked}`,
+                report,
+                toTgKeyboard(ADMIN_CONTROL_BUTTONS),
               );
               continue;
             }
@@ -4875,7 +5205,10 @@ export function startTelegramPolling(): void {
               lower === '/import_stop' ||
               lower === '/stop_import' ||
               lower === '/test_draw' ||
-              lower === '/testdraw';
+              lower === '/testdraw' ||
+              lower === '/stats' ||
+              lower === '/waves' ||
+              lower === '/circles';
 
             const isForwardedFromChannel = Boolean(
               msg.forward_from_chat?.type === 'channel' ||
@@ -5091,7 +5424,12 @@ export function startTelegramPolling(): void {
                     ...tgCandidates.map((c) => [
                       { text: `${c.is_test ? '🧪 ' : '👤 '}${c.nick}`, action: `${c.id}|santa_target` },
                     ]),
-                    ...(isAdm ? [[{ text: '🧪 Тест жеребьёвки 11 дек', action: 'admin_test_menu' }]] : []),
+                    ...(isAdm
+                      ? [
+                          [{ text: '📊 Сводка по всем кругам', action: 'admin_waves' }],
+                          [{ text: '🧪 Тест жеребьёвки 11 дек', action: 'admin_test_menu' }],
+                        ]
+                      : []),
                   ]),
                 );
                 continue;
@@ -5105,7 +5443,12 @@ export function startTelegramPolling(): void {
                   `С возвращением, ${me.nick}! Уведомления подключены. Выберите действие кнопками ниже:`,
                   toTgKeyboard([
                     ...startBtns,
-                    ...(isAdm ? [[{ text: '🧪 Тест жеребьёвки 11 дек', action: 'admin_test_menu' }]] : []),
+                    ...(isAdm
+                      ? [
+                          [{ text: '📊 Сводка по всем кругам', action: 'admin_waves' }],
+                          [{ text: '🧪 Тест жеребьёвки 11 дек', action: 'admin_test_menu' }],
+                        ]
+                      : []),
                   ]),
                 );
                 continue;
@@ -5119,7 +5462,12 @@ export function startTelegramPolling(): void {
                     `Привет, ${row.nick}! Ваш Telegram привязан к «Тайному Санте» (PIN для сайта: ${row.pin_code}).`,
                     toTgKeyboard([
                       ...MAIN_MENU_BUTTONS,
-                      ...(isAdm ? [[{ text: '🧪 Тест жеребьёвки 11 дек', action: 'admin_test_menu' }]] : []),
+                      ...(isAdm
+                        ? [
+                            [{ text: '📊 Сводка по всем кругам', action: 'admin_waves' }],
+                            [{ text: '🧪 Тест жеребьёвки 11 дек', action: 'admin_test_menu' }],
+                          ]
+                        : []),
                     ]),
                   );
                   continue;
@@ -5128,8 +5476,8 @@ export function startTelegramPolling(): void {
               if (isAdm) {
                 await sendTelegramText(
                   chatId,
-                  'Привет, организатор! Ваш Telegram запомнен для тестов (@mondarink).\n\nНажмите кнопку ниже или отправьте /test_draw, чтобы получить тестовое уведомление жеребьёвки 11 декабря с вашими реферальными ссылками:',
-                  toTgKeyboard(ADMIN_TEST_DRAW_BUTTONS),
+                  'Привет, организатор! Ваш Telegram запомнен для контроля и тестов (@mondarink).\n\nНажмите кнопку ниже, чтобы посмотреть сводку по кругам, или отправьте /waves /stats:',
+                  toTgKeyboard([...ADMIN_CONTROL_BUTTONS, ...ADMIN_TEST_DRAW_BUTTONS]),
                 );
                 continue;
               }
