@@ -86,6 +86,43 @@ export function ParticipantsView({
   );
   const [unlinkedNoticeBusy, setUnlinkedNoticeBusy] = useState(false);
   const [unlinkedNoticeStatus, setUnlinkedNoticeStatus] = useState<string | null>(null);
+  const [insertingId, setInsertingId] = useState<string | null>(null);
+
+  const pairedByDistrict = useMemo(
+    () => ({
+      svetly: participants.some((p) => !p.isTest && p.district === 'svetly' && Boolean(p.assignedRecipientId)),
+      preobrazhensky: participants.some(
+        (p) => !p.isTest && p.district === 'preobrazhensky' && Boolean(p.assignedRecipientId),
+      ),
+    }),
+    [participants],
+  );
+
+  const handleInsertIntoWave = async (p: Participant) => {
+    setInsertingId(p.id);
+    setSyncReport(null);
+    try {
+      const res = await fetch(`/api/admin/participants/${encodeURIComponent(p.id)}/insert-into-wave`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setSyncReport(data.error || 'Не удалось встроить участника в круг.');
+        return;
+      }
+      if (data.state && onStateUpdated) {
+        onStateUpdated(data.state as AdminStateResponse);
+      }
+      setSyncReport(
+        `Участник ${p.nick} встроен в круг без сброса чужих заказов: ${data.result?.santaNick} → ${p.nick} → ${data.result?.recipientNick}. Уведомления отправлены.`,
+      );
+    } catch {
+      setSyncReport('Ошибка соединения при встраивании участника.');
+    } finally {
+      setInsertingId(null);
+    }
+  };
 
   const unlinkedActiveCount = useMemo(
     () =>
@@ -621,8 +658,18 @@ export function ParticipantsView({
                             </div>
                           </>
                         ) : (
-                          <div className="mt-0.5 text-slate-400">
-                            {p.isReserveSanta ? 'В резерве' : 'Не распределён'}
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-slate-400">
+                            <span>{p.isReserveSanta ? 'В резерве' : 'Не распределён'}</span>
+                            {!p.isReserveSanta && !p.isExcluded && pairedByDistrict[p.district] && (
+                              <button
+                                type="button"
+                                disabled={insertingId === p.id}
+                                onClick={() => handleInsertIntoWave(p)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded transition-colors disabled:opacity-50"
+                              >
+                                {insertingId === p.id ? 'Встраиваем...' : 'Встроить в круг'}
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -784,9 +831,21 @@ export function ParticipantsView({
                               </div>
                             </div>
                           ) : (
-                            <span className="text-slate-400">
-                              {p.isReserveSanta ? 'В резерве' : 'Не распределён'}
-                            </span>
+                            <div className="flex flex-col items-start gap-1">
+                              <span className="text-slate-400">
+                                {p.isReserveSanta ? 'В резерве' : 'Не распределён'}
+                              </span>
+                              {!p.isReserveSanta && !p.isExcluded && pairedByDistrict[p.district] && (
+                                <button
+                                  type="button"
+                                  disabled={insertingId === p.id}
+                                  onClick={() => handleInsertIntoWave(p)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded transition-colors disabled:opacity-50"
+                                >
+                                  {insertingId === p.id ? 'Встраиваем...' : 'Встроить в круг'}
+                                </button>
+                              )}
+                            </div>
                           )}
                         </td>
                         <td className="py-3 px-4 align-top text-xs whitespace-nowrap">

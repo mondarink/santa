@@ -26,6 +26,7 @@ import {
 } from '../src/lib/houses.ts';
 import {
   evaluateWaveReadiness,
+  formatDrawAssignmentTexts,
   formatGiftStatusRussian,
   formatMarketplaceLabel,
   notifyAdminTelegram,
@@ -736,3 +737,170 @@ export function startAutoExcludeLoop(): void {
   setTimeout(() => void checkDeadline(), 20_000);
   setInterval(() => void checkDeadline(), 60_000);
 }
+
+export async function insertUnassignedParticipantIntoWave(participantId: string): Promise<{
+  ok: boolean;
+  error?: string;
+  santaNick?: string;
+  recipientNick?: string;
+  waveGroupId?: string;
+}> {
+  const target = await getParticipantRowById(participantId);
+  if (!target) {
+    return { ok: false, error: 'Участник не найден.' };
+  }
+  if (target.is_reserve_santa) {
+    return { ok: false, error: 'Резервных Сант не нужно встраивать в общий круг.' };
+  }
+  if (target.is_excluded) {
+    return { ok: false, error: 'Сначала верните участника из исключённых.' };
+  }
+  if (target.assigned_recipient_id) {
+    return { ok: false, error: 'Этот участник уже распределён.' };
+  }
+
+  const district = normalizeDistrictId(target.district, Number(target.building));
+  const isTest = Boolean(target.is_test);
+  const allRows = await getAllParticipantRows();
+  const pool = allRows.filter(
+    (r) =>
+      !r.is_excluded &&
+      !r.is_reserve_santa &&
+      Boolean(r.is_test) === isTest &&
+      normalizeDistrictId(r.district, Number(r.building)) === district,
+  );
+  const byId = new Map(pool.map((r) => [r.id, r]));
+
+  const waveSizes = new Map<string, number>();
+  for (const r of pool) {
+    if (r.wave_group_id) {
+      waveSizes.set(r.wave_group_id, (waveSizes.get(r.wave_group_id) ?? 0) + 1);
+    }
+  }
+
+  const candidates = pool
+    .map((santa) => {
+      if (santa.id === target.id || !santa.assigned_recipient_id || !santa.wave_group_id) {
+        return null;
+      }
+      const oldRecipient = byId.get(santa.assigned_recipient_id);
+      if (!oldRecipient || oldRecipient.id === target.id || oldRecipient.id === santa.id) {
+        return null;
+      }
+      if (oldRecipient.gift_status !== 'pending' || oldRecipient.covered_by_reserve_id) {
+        return null;
+      }
+      return {
+        santa,
+        oldRecipient,
+        waveSize: waveSizes.get(santa.wave_group_id) ?? 99,
+      };
+    })
+    .filter((c): c is NonNullable<typeof c> => Boolean(c));
+
+  if (candidates.length === 0) {
+    return {
+      ok: false,
+      error: `В районе «${getDistrictMeta(district).shortName}» не найдено ни одной пары без оформленного заказа (или круг ещё не запущен).`,
+    };
+  }
+
+  candidates.sort((a, b) => {
+    if (a.waveSize !== b.waveSize) return a.waveSize - b.waveSize;
+    const aPend = a.santa.gift_status === 'pending' ? 0 : 1;
+    const bPend = b.santa.gift_status === 'pending' ? 0 : 1;
+    return aPend - bPend;
+  });
+
+  const chosen = candidates[0];
+  const { santa, oldRecipient } = chosen;
+  const waveGroupId = santa.wave_group_id!;
+
+  await reassignSantaRecipient(santa.id, target.id);
+  await reassignSantaRecipient(target.id, oldRecipient.id);
+  await setParticipantWaveGroupId(target.id, waveGroupId);
+  await resetGiftStateToPending(target.id);
+
+  const settings = await getSettings();
+  const activeOffers = await getActiveAffiliateOffers();
+
+  const recsForTarget = matchGiftOffersForRecipient(
+    {
+      id: oldRecipient.id,
+      nick: oldRecipient.nick,
+      interests: oldRecipient.interests,
+      wishes: oldRecipient.wishes,
+    },
+    activeOffers,
+    { limit: 3, affiliateSettings: settings.affiliate },
+  );
+  const msgForTarget = formatDrawAssignmentTexts({
+    recipientNick: oldRecipient.nick,
+    building: Number(oldRecipient.building),
+    entrance: Number(oldRecipient.entrance),
+    district,
+    interests: oldRecipient.interests,
+    wishes: oldRecipient.wishes,
+    recommendationsCount: recsForTarget.length,
+  });
+  await notifyParticipant({
+    participantId: target.id,
+    title: msgForTarget.title,
+    body: msgForTarget.body,
+    telegramHtml: msgForTarget.telegramHtml,
+    buttons: [
+      [
+        { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
+        { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
+      ],
+      [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
+    ],
+    recommendations: recsForTarget,
+  });
+
+  const recsForSanta = matchGiftOffersForRecipient(
+    {
+      id: target.id,
+      nick: target.nick,
+      interests: target.interests,
+      wishes: target.wishes,
+    },
+    activeOffers,
+    { limit: 3, affiliateSettings: settings.affiliate },
+  );
+  const msgForSanta = formatDrawAssignmentTexts({
+    recipientNick: target.nick,
+    building: Number(target.building),
+    entrance: Number(target.entrance),
+    district,
+    interests: target.interests,
+    wishes: target.wishes,
+    recommendationsCount: recsForSanta.length,
+  });
+  await notifyParticipant({
+    participantId: santa.id,
+    title: `🔄 Получатель обновлён (до вашего заказа)`,
+    body:
+      `В ваш круг добавился сосед, поэтому мы обновили вашего получателя вместо ${oldRecipient.nick} (вы ещё не оформляли заказ).\n\n` +
+      msgForSanta.body,
+    telegramHtml:
+      `🔄 <b>В ваш круг добавился сосед</b> — мы обновили вашего получателя вместо <b>${oldRecipient.nick}</b> (вы ещё не оформляли заказ).\n\n` +
+      msgForSanta.telegramHtml,
+    buttons: [
+      [
+        { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
+        { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
+      ],
+      [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
+    ],
+    recommendations: recsForSanta,
+  });
+
+  return {
+    ok: true,
+    santaNick: santa.nick,
+    recipientNick: oldRecipient.nick,
+    waveGroupId,
+  };
+}
+

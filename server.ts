@@ -123,6 +123,7 @@ import {
 } from './server/messengers.ts';
 import {
   excludeAndSpliceParticipant,
+  insertUnassignedParticipantIntoWave,
   runAutoExcludeSweep,
   startAutoExcludeLoop,
 } from './server/automation.ts';
@@ -1991,6 +1992,15 @@ async function startServer() {
     const excluded = Boolean(req.body?.excluded);
     await excludeAndSpliceParticipant(existing.id, excluded);
     res.json(await buildAdminState());
+  });
+
+  app.post('/api/admin/participants/:id/insert-into-wave', requireAdmin, async (req, res) => {
+    const result = await insertUnassignedParticipantIntoWave(req.params.id);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось встроить участника в волну.' });
+      return;
+    }
+    res.json({ state: await buildAdminState(), result });
   });
 
   app.post('/api/admin/participants/:id/message', requireAdmin, async (req, res) => {
