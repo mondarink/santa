@@ -1619,7 +1619,18 @@ async function startServer() {
       res.status(400).json({ error: result.error || 'Не удалось подтвердить получение.' });
       return;
     }
-    res.json({ ok: true });
+    const isSvetlyRecipient =
+      role === 'recipient' &&
+      normalizeDistrictId(row.district, Number(row.building)) === 'svetly';
+    res.json({
+      ok: true,
+      ...(isSvetlyRecipient
+        ? {
+            message:
+              'Ура! Подарок получен! С наступающим Новым годом! Загляните в общий чат «Светлого» и расскажите соседям, что пришло и что понравилось — вашему Тайному Санте будет очень приятно!',
+          }
+        : {}),
+    });
   });
 
   // Step 4c: Recipient asks Santa for a fresh code

@@ -3594,8 +3594,18 @@ export function PublicResidentSite({
                                       </div>
                                     </div>
                                   ) : myStatus === 'picked_up' ? (
-                                    <div className="text-xs font-semibold text-[#166544]">
-                                      Вы уже получили свой подарок! С наступающим Новым годом!
+                                    <div className="space-y-2 text-xs">
+                                      <div className="font-semibold text-[#166544]">
+                                        Вы уже получили свой подарок! С наступающим Новым годом!
+                                      </div>
+                                      {cabinet.participant.district === 'svetly' && (
+                                        <div className="p-3 rounded-xl bg-[#F8F6F1] border border-stone-200/80 text-[#5E554F] leading-relaxed">
+                                          🎄 Делитесь новогодним настроением! Загляните в наш общий чат
+                                          микрорайона «Светлый» и напишите пару слов соседям (можно с
+                                          фото), что именно попалось и что понравилось — вашему Тайному
+                                          Санте и всему двору будет очень приятно!
+                                        </div>
+                                      )}
                                     </div>
                                   ) : (
                                     <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">

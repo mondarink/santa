@@ -2556,6 +2556,9 @@ export async function processSantaSendCode(params: {
   return { ok: true, mode: 'direct_sent' };
 }
 
+const SVETLY_PICKUP_CHAT_INVITE =
+  '\n\n🎄 Делитесь новогодним настроением! Загляните в наш общий чат микрорайона «Светлый» и напишите пару слов соседям (можно с фото), что именно попалось и что понравилось — вашему Тайному Санте и всему двору будет очень приятно! ✨';
+
 export async function processConfirmPickedUp(params: {
   actorId: string;
   mode: 'recipient' | 'santa';
@@ -2593,10 +2596,13 @@ export async function processConfirmPickedUp(params: {
   const rec = await getRecipientForSanta(actor);
   if (!rec) return { ok: false, error: 'Получатель не найден.' };
   await markGiftPickedUp(rec.id);
+  const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
   await notifyParticipant({
     participantId: rec.id,
     title: 'Подарок отмечен как полученный 🎉',
-    body: 'Ваш Тайный Санта отметил в приложении WB/Ozon, что подарок уже получен. С наступающим Новым годом!',
+    body:
+      'Ваш Тайный Санта отметил в приложении WB/Ozon, что подарок уже получен. С наступающим Новым годом!' +
+      (recDistrict === 'svetly' ? SVETLY_PICKUP_CHAT_INVITE : ''),
     buttons: MAIN_MENU_BUTTONS,
   });
   return { ok: true };
@@ -3803,7 +3809,9 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
 
   if (me.gift_status === 'picked_up') {
     return {
-      text: '🎉 Вы уже получили свой подарок! С наступающим Новым годом!',
+      text:
+        '🎉 Вы уже получили свой подарок! С наступающим Новым годом!' +
+        (myDistrict === 'svetly' ? SVETLY_PICKUP_CHAT_INVITE : ''),
       buttons: MAIN_MENU_BUTTONS,
     };
   }
@@ -4272,7 +4280,11 @@ async function handleBotAction(
       await sendForMe(res.error || 'Не удалось подтвердить получение.');
       return;
     }
-    await sendForMe('Ура! Отметили, что подарок получен. С наступающим Новым годом! 🎄');
+    const myDistrict = normalizeDistrictId(me.district, Number(me.building));
+    await sendForMe(
+      'Ура! Отметили, что подарок получен. С наступающим Новым годом! 🎄' +
+        (myDistrict === 'svetly' ? SVETLY_PICKUP_CHAT_INVITE : ''),
+    );
     return;
   }
 
