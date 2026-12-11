@@ -413,6 +413,17 @@ async function buildPublicStats(): Promise<PublicStatsResponse> {
   const participants = (await getAllParticipants()).filter((p) => !p.isTest);
   const main = participants.filter((p) => !p.isReserveSanta && !p.isExcluded);
   const reserve = participants.filter((p) => p.isReserveSanta);
+  const orderedCount = main.filter(
+    (p) => p.giftStatus !== 'pending' && !(p.giftStatus === 'issue' && !p.orderMarketplace),
+  ).length;
+  const arrivedCount = main.filter(
+    (p) =>
+      p.giftStatus === 'arrived_pvz' ||
+      p.giftStatus === 'pickup_day_chosen' ||
+      p.giftStatus === 'code_sent' ||
+      p.giftStatus === 'picked_up',
+  ).length;
+  const pickedUpCount = main.filter((p) => p.giftStatus === 'picked_up').length;
 
   const districts = {} as Record<DistrictId, DistrictPublicSummary>;
   for (const d of DISTRICT_IDS) {
@@ -446,8 +457,13 @@ async function buildPublicStats(): Promise<PublicStatsResponse> {
     registrationOpen: settings.registrationOpen,
     pairedAt: settings.pairedAt,
     pvzAnnouncedAt: settings.pvzAnnouncedAt,
+    autoExcludeEnabled: settings.autoExcludeEnabled,
+    autoExcludeDeadlineIso: settings.autoExcludeDeadlineIso,
     totalMainParticipants: main.length,
     totalReserveSantas: reserve.length,
+    orderedCount,
+    arrivedCount,
+    pickedUpCount,
     districts,
     telegramBotUsername: TELEGRAM_BOT_USERNAME,
     telegramBotEnabled: isTelegramEnabled(),

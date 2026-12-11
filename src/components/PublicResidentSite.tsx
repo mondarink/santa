@@ -80,9 +80,164 @@ const HERO_SNOW_CIRCLES = [
 ] as const;
 
 const PAIRING_TARGET_MS = new Date('2026-12-11T09:00:00+07:00').getTime();
+const ORDER_WINDOW_END_MS = new Date('2026-12-15T23:59:59+07:00').getTime();
+const PVZ_ARRIVAL_START_MS = new Date('2026-12-14T10:00:00+07:00').getTime();
+const PVZ_ARRIVAL_END_MS = new Date('2026-12-22T21:00:00+07:00').getTime();
+const PICKUP_WINDOW_START_MS = new Date('2026-12-16T12:00:00+07:00').getTime();
+const PICKUP_STAGE_SWITCH_MS = new Date('2026-12-19T18:00:00+07:00').getTime();
+const AUTO_EXCLUDE_FALLBACK_MS = new Date('2026-12-18T20:00:00+07:00').getTime();
+const EXCHANGE_END_MS = new Date('2026-12-27T21:00:00+07:00').getTime();
 
-function computeCountdownParts(nowMs: number) {
-  const diff = Math.max(0, PAIRING_TARGET_MS - nowMs);
+const VIRTUAL_POOL_BASE = 100;
+const KRAT_OFFSET_MS = 7 * 3600_000;
+
+function computeSmoothDaytimeProgress(nowMs: number, startMs: number, endMs: number): number {
+  if (nowMs <= startMs || endMs <= startMs) return 0;
+  if (nowMs >= endMs) return 1;
+
+  const stepMs = 15 * 60_000;
+  let totalWeight = 0;
+  let elapsedWeight = 0;
+
+  for (let t = startMs; t < endMs; t += stepMs) {
+    const segEnd = Math.min(endMs, t + stepMs);
+    const segLen = segEnd - t;
+    const midKratHour = new Date((t + segEnd) / 2 + KRAT_OFFSET_MS).getUTCHours();
+    // Active daytime in Krasnoyarsk (08:00-23:59) progresses steadily; nighttime slows down
+    const rate = midKratHour >= 8 ? 1 : 0.14;
+    const w = segLen * rate;
+    totalWeight += w;
+
+    if (nowMs >= segEnd) {
+      elapsedWeight += w;
+    } else if (nowMs > t) {
+      elapsedWeight += (nowMs - t) * rate;
+    }
+  }
+
+  return totalWeight > 0 ? Math.min(1, Math.max(0, elapsedWeight / totalWeight)) : 0;
+}
+
+function computePublicStageProgress(
+  nowMs: number,
+  heroPaired: boolean,
+  stats: PublicStatsResponse,
+): {
+  label: string;
+  current: number;
+  total: number;
+  percent: number;
+  sublabel: string;
+} | null {
+  if (!heroPaired && nowMs < PAIRING_TARGET_MS) {
+    return null;
+  }
+
+  const totalDisplay = VIRTUAL_POOL_BASE + stats.totalMainParticipants;
+  const virtualOrdered = Math.round(
+    VIRTUAL_POOL_BASE * computeSmoothDaytimeProgress(nowMs, PAIRING_TARGET_MS, ORDER_WINDOW_END_MS),
+  );
+  const virtualArrived = Math.min(
+    virtualOrdered,
+    Math.round(
+      VIRTUAL_POOL_BASE *
+        computeSmoothDaytimeProgress(nowMs, PVZ_ARRIVAL_START_MS, PVZ_ARRIVAL_END_MS),
+    ),
+  );
+  const virtualPickedUp = Math.min(
+    virtualArrived,
+    Math.round(
+      VIRTUAL_POOL_BASE *
+        computeSmoothDaytimeProgress(nowMs, PICKUP_WINDOW_START_MS, EXCHANGE_END_MS),
+    ),
+  );
+
+  const orderedDisplay = Math.min(totalDisplay, (stats.orderedCount ?? 0) + virtualOrdered);
+  const arrivedDisplay = Math.min(orderedDisplay, (stats.arrivedCount ?? 0) + virtualArrived);
+  const pickedUpDisplay = Math.min(arrivedDisplay, (stats.pickedUpCount ?? 0) + virtualPickedUp);
+
+  if (nowMs < ORDER_WINDOW_END_MS) {
+    const percent = totalDisplay > 0 ? Math.min(100, Math.round((orderedDisplay / totalDisplay) * 100)) : 0;
+    return {
+      label: 'Уже заказали подарки',
+      current: orderedDisplay,
+      total: totalDisplay,
+      percent,
+      sublabel:
+        arrivedDisplay > 0
+          ? `Уже пришло в ПВЗ: ${arrivedDisplay} из ${totalDisplay}`
+          : 'Окно заказов на WB и Ozon открыто до 15 декабря',
+    };
+  }
+
+  const shouldShowPickupStage =
+    nowMs >= PICKUP_STAGE_SWITCH_MS || pickedUpDisplay >= Math.round(totalDisplay * 0.25);
+
+  if (!shouldShowPickupStage) {
+    const percent = totalDisplay > 0 ? Math.min(100, Math.round((arrivedDisplay / totalDisplay) * 100)) : 0;
+    return {
+      label: 'Пришло в ПВЗ',
+      current: arrivedDisplay,
+      total: totalDisplay,
+      percent,
+      sublabel:
+        pickedUpDisplay > 0
+          ? `Заказали: ${orderedDisplay} · Уже получили: ${pickedUpDisplay}`
+          : `Всего заказали подарки: ${orderedDisplay} из ${totalDisplay}`,
+    };
+  }
+
+  const percent = totalDisplay > 0 ? Math.min(100, Math.round((pickedUpDisplay / totalDisplay) * 100)) : 0;
+  return {
+    label: 'Уже получили подарки',
+    current: pickedUpDisplay,
+    total: totalDisplay,
+    percent,
+    sublabel: `Пришло в ПВЗ: ${arrivedDisplay} · Заказали: ${orderedDisplay}`,
+  };
+}
+
+function getNextEventCountdown(
+  nowMs: number,
+  heroPaired: boolean,
+  autoExcludeEnabled?: boolean,
+  autoExcludeDeadlineIso?: string,
+): { targetMs: number; label: string; badge: string } | null {
+  if (!heroPaired && nowMs < PAIRING_TARGET_MS) {
+    return {
+      targetMs: PAIRING_TARGET_MS,
+      label: 'До жеребьёвки 11 декабря · 09:00',
+      badge: 'Обратный отсчёт',
+    };
+  }
+  if (nowMs < ORDER_WINDOW_END_MS) {
+    return {
+      targetMs: ORDER_WINDOW_END_MS,
+      label: 'До конца окна заказов · 15 декабря',
+      badge: 'Заказ подарка',
+    };
+  }
+  const parsedAutoMs = autoExcludeDeadlineIso ? Date.parse(autoExcludeDeadlineIso) : NaN;
+  const autoExcludeMs = Number.isFinite(parsedAutoMs) ? parsedAutoMs : AUTO_EXCLUDE_FALLBACK_MS;
+  if (autoExcludeEnabled !== false && nowMs < autoExcludeMs) {
+    return {
+      targetMs: autoExcludeMs,
+      label: 'До авто-исключения не заказавших · 18 дек 20:00',
+      badge: 'Защита кругов',
+    };
+  }
+  if (nowMs < EXCHANGE_END_MS) {
+    return {
+      targetMs: EXCHANGE_END_MS,
+      label: 'До завершения раздачи подарков · 27 декабря',
+      badge: 'Волны выдачи',
+    };
+  }
+  return null;
+}
+
+function computeCountdownParts(targetMs: number, nowMs: number) {
+  const diff = Math.max(0, targetMs - nowMs);
   const totalSeconds = Math.floor(diff / 1000);
   const days = Math.floor(totalSeconds / 86400);
   const hours = Math.floor((totalSeconds % 86400) / 3600);
@@ -801,7 +956,6 @@ export function PublicResidentSite({
   const todayKrasnoyarskIso = getKrasnoyarskTodayIso();
   const pickupDayOptions = getPickupDayOptions();
 
-  const countdown = computeCountdownParts(nowMs);
   const daysUntilPairing = Math.max(
     0,
     Math.ceil((PAIRING_TARGET_MS - nowMs) / 86400_000),
@@ -827,6 +981,16 @@ export function PublicResidentSite({
   const heroPaired = cabinet
     ? isPaired
     : Boolean(stats.districts?.[activeDistrict]?.pairedAt ?? stats.pairedAt);
+  const heroRegOpen =
+    stats.districts?.[activeDistrict]?.registrationOpen ?? stats.registrationOpen;
+  const nextEvent = getNextEventCountdown(
+    nowMs,
+    heroPaired,
+    stats.autoExcludeEnabled,
+    stats.autoExcludeDeadlineIso,
+  );
+  const stageProgress = computePublicStageProgress(nowMs, heroPaired, stats);
+  const countdown = computeCountdownParts(nextEvent?.targetMs ?? nowMs, nowMs);
 
   useEffect(() => {
     if (activeDistrict === 'preobrazhensky') {
@@ -1161,12 +1325,19 @@ export function PublicResidentSite({
                   выбираем удобный день волной, а коды открываются всем одновременно через бота.
                 </p>
 
-                {/* Live Countdown (Clean UI-Kit Card with Dashed Boxes, No Snow Overlays) */}
-                {!heroPaired && countdown.diff > 0 ? (
+                {/* Live Countdown to Next Milestone */}
+                {heroPaired && (
+                  <div className="inline-flex items-center gap-2 px-4 py-2 bg-[#ECFDF5] border border-[#A7F3D0] rounded-[16px] text-xs font-bold text-[#15803D] w-fit">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>Жеребьёвка уже открыта — проверьте свой кабинет</span>
+                  </div>
+                )}
+
+                {nextEvent && countdown.diff > 0 ? (
                   <div className="max-w-[436px] bg-[#FCFAF6] text-[#1C1917] rounded-[18px] p-3 sm:p-3.5 border border-white/90 shadow-[0_14px_30px_rgba(28,25,23,0.22)]">
                     <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#57534E] mb-2">
-                      <span>До жеребьёвки 11 декабря · 09:00</span>
-                      <span className="text-[#BE123C] font-bold">Обратный отсчёт</span>
+                      <span>{nextEvent.label}</span>
+                      <span className="text-[#BE123C] font-bold shrink-0">{nextEvent.badge}</span>
                     </div>
                     <div className="grid grid-cols-4 gap-2 text-center">
                       {(
@@ -1190,13 +1361,50 @@ export function PublicResidentSite({
                         </div>
                       ))}
                     </div>
+                    {stageProgress && (
+                      <div className="mt-2.5 pt-2.5 border-t border-[#E8E2D9] space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs font-semibold text-[#1C1917]">
+                          <span>{stageProgress.label}</span>
+                          <span className="tabular-nums font-bold text-[#BE123C]">
+                            {stageProgress.current} из {stageProgress.total}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-[#ECE6DC] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-[#D92638] to-[#F59E0B] transition-all duration-500"
+                            style={{ width: `${stageProgress.percent}%` }}
+                          />
+                        </div>
+                        <div className="text-[11px] text-[#57534E] font-medium">
+                          {stageProgress.sublabel}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                ) : (
+                ) : stageProgress ? (
+                  <div className="max-w-[436px] bg-[#FCFAF6] text-[#1C1917] rounded-[18px] p-3 sm:p-3.5 border border-white/90 shadow-[0_14px_30px_rgba(28,25,23,0.22)] space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#1C1917]">
+                      <span>{stageProgress.label}</span>
+                      <span className="tabular-nums font-bold text-[#BE123C]">
+                        {stageProgress.current} из {stageProgress.total}
+                      </span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-[#ECE6DC] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-[#D92638] to-[#F59E0B] transition-all duration-500"
+                        style={{ width: `${stageProgress.percent}%` }}
+                      />
+                    </div>
+                    <div className="text-[11px] text-[#57534E] font-medium">
+                      {stageProgress.sublabel}
+                    </div>
+                  </div>
+                ) : !heroPaired ? (
                   <div className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#ECFDF5] border border-[#A7F3D0] rounded-[16px] text-xs font-bold text-[#15803D] w-fit">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Жеребьёвка уже открыта — проверьте свой кабинет</span>
+                    <span>Жеребьёвка открывается сегодня — следите за кабинетом</span>
                   </div>
-                )}
+                ) : null}
 
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-white/95">
                   <span>
@@ -1206,31 +1414,51 @@ export function PublicResidentSite({
                     соседей в игре
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>Жеребьёвка 11 декабря</span>
+                  <span>Заказ 11–15 декабря</span>
                   <span aria-hidden="true">·</span>
                   <span>Подарки до 27 декабря</span>
                 </div>
 
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 pt-1">
-                  <motion.button
-                    type="button"
-                    whileHover={{ y: -2 }}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={() => openTab('register')}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] border border-amber-200/35 rounded-full transition-colors whitespace-nowrap shrink-0 shadow-[0_10px_28px_rgba(217,38,56,0.45)]"
-                  >
-                    <span>Записаться в игру</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </motion.button>
-                  <motion.button
-                    type="button"
-                    whileHover={{ y: -2 }}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={() => openTab('cabinet')}
-                    className="w-full sm:w-auto inline-flex items-center justify-center px-6 py-3.5 text-sm font-semibold text-[#1C1917] bg-white hover:bg-stone-100 border border-stone-200/80 rounded-full transition-colors whitespace-nowrap shrink-0 shadow-[0_8px_20px_rgba(28,25,23,0.14)]"
-                  >
-                    Мой кабинет
-                  </motion.button>
+                  {heroRegOpen ? (
+                    <>
+                      <motion.button
+                        type="button"
+                        whileHover={{ y: -2 }}
+                        whileTap={{ scale: 0.98 }}
+                        onClick={() => openTab('register')}
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] border border-amber-200/35 rounded-full transition-colors whitespace-nowrap shrink-0 shadow-[0_10px_28px_rgba(217,38,56,0.45)]"
+                      >
+                        <span>Записаться в игру</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </motion.button>
+                      <motion.button
+                        type="button"
+                        whileHover={{ y: -2 }}
+                        whileTap={{ scale: 0.98 }}
+                        onClick={() => openTab('cabinet')}
+                        className="w-full sm:w-auto inline-flex items-center justify-center px-6 py-3.5 text-sm font-semibold text-[#1C1917] bg-white hover:bg-stone-100 border border-stone-200/80 rounded-full transition-colors whitespace-nowrap shrink-0 shadow-[0_8px_20px_rgba(28,25,23,0.14)]"
+                      >
+                        Мой кабинет
+                      </motion.button>
+                    </>
+                  ) : (
+                    <>
+                      <motion.button
+                        type="button"
+                        whileHover={{ y: -2 }}
+                        whileTap={{ scale: 0.98 }}
+                        onClick={() => openTab('cabinet')}
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] border border-amber-200/35 rounded-full transition-colors whitespace-nowrap shrink-0 shadow-[0_10px_28px_rgba(217,38,56,0.45)]"
+                      >
+                        <span>Мой кабинет</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </motion.button>
+                      <span className="inline-flex items-center justify-center px-5 py-3 text-xs font-semibold text-white/90 bg-white/10 border border-white/25 rounded-full whitespace-nowrap">
+                        Набор участников закрыт
+                      </span>
+                    </>
+                  )}
                 </div>
               </motion.div>
 

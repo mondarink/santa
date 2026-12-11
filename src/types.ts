@@ -212,8 +212,13 @@ export interface PublicStatsResponse {
   registrationOpen: boolean;
   pairedAt: string | null;
   pvzAnnouncedAt: string | null;
+  autoExcludeEnabled?: boolean;
+  autoExcludeDeadlineIso?: string;
   totalMainParticipants: number;
   totalReserveSantas: number;
+  orderedCount?: number;
+  arrivedCount?: number;
+  pickedUpCount?: number;
   districts: Record<DistrictId, DistrictPublicSummary>;
   telegramBotUsername: string | null;
   telegramBotEnabled: boolean;
