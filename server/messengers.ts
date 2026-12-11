@@ -2130,6 +2130,58 @@ export async function processSantaOrdered(params: {
     buttons: MAIN_MENU_BUTTONS,
   });
 
+  if (santa.wave_group_id) {
+    try {
+      const waveMembers = (await getParticipantsByWaveGroupId(santa.wave_group_id)).filter(
+        (m) => !m.is_excluded && !m.is_reserve_santa && Boolean(m.assigned_recipient_id),
+      );
+      if (waveMembers.length >= 2) {
+        const allRows = await getAllParticipantRows();
+        const byId = new Map(allRows.map((r) => [r.id, r]));
+        const pendingPairs: Array<{ santaRow: ParticipantRow; targetRow: ParticipantRow }> = [];
+
+        for (const m of waveMembers) {
+          const targetRow = m.assigned_recipient_id ? byId.get(m.assigned_recipient_id) : undefined;
+          if (
+            targetRow &&
+            !targetRow.covered_by_reserve_id &&
+            (targetRow.gift_status === 'pending' ||
+              (targetRow.gift_status === 'issue' && !targetRow.order_marketplace))
+          ) {
+            pendingPairs.push({ santaRow: m, targetRow });
+          }
+        }
+
+        if (pendingPairs.length === 1) {
+          const { santaRow: lastSanta, targetRow: lastTarget } = pendingPairs[0];
+          const nudgeToken = `last_order_nudge:${santa.wave_group_id}:${lastTarget.id}`;
+          const mask = parseRemindedMask(lastSanta.wave_reminded_mask);
+          if (lastSanta.id !== santa.id && !mask.has(nudgeToken)) {
+            await appendWaveRemindedToken(lastSanta.id, nudgeToken);
+            const orderedInWave = waveMembers.length - 1;
+            const targetHouse = getHouseName(Number(lastTarget.building));
+            await notifyParticipant({
+              participantId: lastSanta.id,
+              title: `⚡ В вашем кругу заказали уже ${orderedInWave} из ${waveMembers.length} — остались только вы!`,
+              body:
+                `Все остальные участники вашего круга (${orderedInWave} из ${waveMembers.length}) уже оформили заказы на WB/Ozon.\n\n` +
+                `Чтобы ваш круг быстрее получил посылки и смог выбрать день выдачи, пожалуйста, поторопитесь с заказом для ${lastTarget.nick} (${targetHouse}) и нажмите «Заказал на WB» или «Заказал на Ozon»!`,
+              buttons: [
+                [
+                  { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
+                  { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
+                ],
+                [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+              ],
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.error('[Last Order Nudge] Error:', err);
+    }
+  }
+
   return { ok: true };
 }
 
