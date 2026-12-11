@@ -2984,6 +2984,122 @@ export async function runWaveSchedulerTick(options?: {
   return { actionsTriggered, summary };
 }
 
+async function runUnorderedOrderEscalationTick(): Promise<void> {
+  const todayIso = getKrasnoyarskTodayIso();
+  const { hour } = getKrasnoyarskHourMinute();
+  // Send only during reasonable daytime hours in Krasnoyarsk (09:00 - 20:59)
+  if (hour < 9 || hour >= 21) return;
+
+  type OrderStage = {
+    token: string;
+    build: (params: { recNick: string; recHouse: string }) => { title: string; body: string };
+  };
+
+  let stage: OrderStage | null = null;
+  if (todayIso === '2026-12-12' && hour >= 12) {
+    stage = {
+      token: 'ord_nudge:dec12',
+      build: ({ recNick, recHouse }) => ({
+        title: '🎁 Небольшое напоминание о Тайном Санте',
+        body:
+          `Привет! Напоминаем, что вы дарите подарок соседу ${recNick} (${recHouse}).\n\n` +
+          `Выбирать можно любой подарок с WB или Ozon (800–1000 ₽) — подборки были просто для идей. Как закажете, нажмите кнопку ниже!`,
+      }),
+    };
+  } else if (todayIso === '2026-12-14' && hour >= 12) {
+    stage = {
+      token: 'ord_nudge:dec14',
+      build: ({ recNick, recHouse }) => ({
+        title: '🛒 Осталось 2 дня основного окна заказов (до 15 дек)',
+        body:
+          `Пора оформлять подарок для ${recNick} (${recHouse}), чтобы посылка точно успела приехать до 27 декабря без новогодних задержек.\n\n` +
+          `Выбирайте ПВЗ вашего района без ваших личных заказов и сразу отметьте заказ кнопкой ниже:`,
+      }),
+    };
+  } else if (todayIso === '2026-12-15' && hour >= 15) {
+    stage = {
+      token: 'ord_nudge:dec15',
+      build: ({ recNick, recHouse }) => ({
+        title: '⏳ Сегодня (15 дек) — последний день основного окна заказов!',
+        body:
+          `Ваш сосед ${recNick} (${recHouse}) всё ещё ждёт заказа подарка. Успейте оформить сегодня, чтобы доставка не затянулась.\n\n` +
+          `Напоминаем: пока вы не отметите заказ, получение вашего собственного подарка закрыто.`,
+      }),
+    };
+  } else if (todayIso === '2026-12-17' && hour >= 12) {
+    stage = {
+      token: 'ord_nudge:dec17',
+      build: ({ recNick, recHouse }) => ({
+        title: '⚠️ Завтра (18 дек в 20:00) авто-исключение не заказавших!',
+        body:
+          `Вы до сих пор не отметили заказ для ${recNick}. Если не оформить подарок и не нажать кнопку «Заказал» до завтра 20:00 — система автоматически исключит вас из игры, а ваш входящий подарок передаст другому соседу.\n\n` +
+          `Если уже заказали — просто нажмите кнопку ниже прямо сейчас:`,
+      }),
+    };
+  } else if (todayIso === '2026-12-18' && hour >= 16) {
+    stage = {
+      token: 'ord_nudge:dec18',
+      build: ({ recNick, recHouse }) => ({
+        title: '🚨 Осталось меньше 4 часов до авто-исключения (сегодня в 20:00)!',
+        body:
+          `Сегодня в 20:00 система автоматически закроет участие для всех, кто не заказал подарок.\n\n` +
+          `Чтобы остаться в игре и получить свой подарок, оформите заказ для ${recNick} (${recHouse}) на WB или Ozon и отметьте его прямо сейчас:`,
+      }),
+    };
+  }
+
+  if (!stage) return;
+
+  const settings = await getSettings();
+  const deadlineMs = Date.parse(settings.autoExcludeDeadlineIso);
+  if (settings.autoExcludeEnabled && Number.isFinite(deadlineMs) && Date.now() >= deadlineMs) {
+    return;
+  }
+
+  const allRows = await getAllParticipantRows();
+  const byId = new Map(allRows.map((r) => [r.id, r]));
+  const nowMs = Date.now();
+
+  for (const santa of allRows) {
+    if (santa.is_test || santa.is_excluded || santa.is_reserve_santa || !santa.assigned_recipient_id) {
+      continue;
+    }
+    const district = normalizeDistrictId(santa.district, Number(santa.building));
+    const pairedAtStr = settings.districts?.[district]?.pairedAt ?? settings.pairedAt;
+    if (!pairedAtStr) continue;
+    const pairedMs = Date.parse(pairedAtStr);
+    if (Number.isFinite(pairedMs) && nowMs - pairedMs < 2 * 3600_000) continue;
+
+    const target = byId.get(santa.assigned_recipient_id);
+    if (!target || target.covered_by_reserve_id) continue;
+    const stillNeedsOrder =
+      target.gift_status === 'pending' ||
+      (target.gift_status === 'issue' && !target.order_marketplace);
+    if (!stillNeedsOrder) continue;
+
+    const mask = parseRemindedMask(santa.wave_reminded_mask);
+    if (mask.has(stage.token)) continue;
+
+    await appendWaveRemindedToken(santa.id, stage.token);
+    const { title, body } = stage.build({
+      recNick: target.nick,
+      recHouse: getHouseName(Number(target.building)),
+    });
+    await notifyParticipant({
+      participantId: santa.id,
+      title,
+      body,
+      buttons: [
+        [
+          { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
+          { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
+        ],
+        [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+      ],
+    });
+  }
+}
+
 // Background scheduler for wave voting timeouts, 09:00/12:00/13:30/14:05 cutoff, 19:30 evening, 4d delivery & 2h SLA
 let reminderLoopStarted = false;
 export function startPickupDayReminderLoop(): void {
@@ -2993,6 +3109,7 @@ export function startPickupDayReminderLoop(): void {
   const checkDue = async () => {
     try {
       await runWaveSchedulerTick({ onlyTest: false });
+      await runUnorderedOrderEscalationTick();
 
       // Legacy fallback for non-wave / Reserve Santa recipients
       const hour = getKrasnoyarskHour();

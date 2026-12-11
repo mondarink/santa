@@ -80,6 +80,7 @@ const HERO_SNOW_CIRCLES = [
 ] as const;
 
 const PAIRING_TARGET_MS = new Date('2026-12-11T09:00:00+07:00').getTime();
+const VIRTUAL_ORDERS_END_MS = new Date('2026-12-13T23:59:59+07:00').getTime();
 const ORDER_WINDOW_END_MS = new Date('2026-12-15T23:59:59+07:00').getTime();
 const PVZ_ARRIVAL_START_MS = new Date('2026-12-14T10:00:00+07:00').getTime();
 const PVZ_ARRIVAL_END_MS = new Date('2026-12-22T21:00:00+07:00').getTime();
@@ -135,7 +136,7 @@ function computePublicStageProgress(
 
   const totalDisplay = VIRTUAL_POOL_BASE + stats.totalMainParticipants;
   const virtualOrdered = Math.round(
-    VIRTUAL_POOL_BASE * computeSmoothDaytimeProgress(nowMs, PAIRING_TARGET_MS, ORDER_WINDOW_END_MS),
+    VIRTUAL_POOL_BASE * computeSmoothDaytimeProgress(nowMs, PAIRING_TARGET_MS, VIRTUAL_ORDERS_END_MS),
   );
   const virtualArrived = Math.min(
     virtualOrdered,
