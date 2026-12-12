@@ -2792,14 +2792,19 @@ export function PublicResidentSite({
                                         </div>
                                       ) : rec.giftStatus === 'ordered' ? (
                                         <div className="space-y-3">
-                                          <div className="text-xs text-[#57534E]">
-                                            Заказ оформлен:{' '}
-                                            <strong className="text-[#1C1917]">
-                                              {formatMarketplace(rec.orderMarketplace)} ·{' '}
-                                              {rec.orderPvzAddress}
-                                            </strong>
-                                            . Когда в приложении появится статус «Готов к выдаче»,
-                                            нажмите:
+                                          <div className="space-y-1.5 text-xs text-[#57534E]">
+                                            <p>
+                                              Заказ оформлен:{' '}
+                                              <strong className="text-[#1C1917]">
+                                                {formatMarketplace(rec.orderMarketplace)} ·{' '}
+                                                {rec.orderPvzAddress}
+                                              </strong>
+                                              . Когда в приложении появится статус «Готов к выдаче»,
+                                              нажмите:
+                                            </p>
+                                            <p className="text-[11px] text-amber-950 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-2 leading-relaxed">
+                                              Скриншот QR и цифры кода сейчас сохранять НЕ нужно — на WB и Ozon они меняются каждые сутки. Свежий код понадобится только утром в день выдачи.
+                                            </p>
                                           </div>
                                           <motion.button
                                             type="button"
@@ -2916,17 +2921,16 @@ export function PublicResidentSite({
                                           <div className="space-y-3">
                                             <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
                                               <Clock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
-                                              <div>
+                                              <div className="space-y-1.5">
                                                 <div className="font-semibold text-[#181412]">
-                                                  Форма отправки кода откроется в день выдачи вашей волны
+                                                  Подарок в ПВЗ ({formatMarketplace(rec.orderMarketplace)} · {rec.orderPvzAddress})
                                                 </div>
-                                                <p className="mt-0.5">
-                                                  Подарок уже в ПВЗ (
-                                                  {formatMarketplace(rec.orderMarketplace)} ·{' '}
-                                                  {rec.orderPvzAddress}). Как только в вашей волне
-                                                  прибудут все подарки и определится общий день — мы
-                                                  пришлём уведомление.
+                                                <p className="leading-relaxed">
+                                                  <strong>Что дальше:</strong> ждём прибытия всех подарков вашего круга (или выбора дня) — сразу после этого откроется голосование на 2 дня и бот пришлёт уведомление.
                                                 </p>
+                                                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-950 leading-relaxed">
+                                                  <strong>Важно: не делайте скриншот QR-кода и не переписывайте цифры заранее!</strong> На WB и Ozon коды меняются каждые сутки — старый скриншот протухнет. Откроете приложение в сам день выдачи после утреннего напоминания!
+                                                </div>
                                               </div>
                                             </div>
                                             <button
@@ -2949,22 +2953,25 @@ export function PublicResidentSite({
                                         !isSendCodeDayReached ? (
                                           <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
                                             <CalendarClock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
-                                            <div>
+                                            <div className="space-y-1.5">
                                               <div className="font-bold text-[#181412]">
-                                                Откроется в день вашей волны: {rec.pickupDayLabel}
+                                                Общий день выдачи: {rec.pickupDayLabel}
                                               </div>
-                                              <p className="mt-0.5">
-                                                Утром выбранного дня до 14:00 все участники волны
-                                                сдают коды в сейф, и они открываются получателям
-                                                одновременно.
+                                              <p className="leading-relaxed">
+                                                Утром выбранного дня в 09:00 придёт напоминание — нужно будет до 14:00 сдать код в сейф, и подарки откроются всем одновременно.
                                               </p>
+                                              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-950 leading-relaxed">
+                                                <strong>Не сохраняйте скриншот QR заранее:</strong> на WB и Ozon код действует 1 день. В нужное утро откроете приложение и возьмёте свежий код дня!
+                                              </div>
                                             </div>
                                           </div>
                                         ) : (
                                           <div className="space-y-3">
                                             <div className="text-xs font-bold text-[#181412]">
-                                              День вашей волны ({rec.pickupDayLabel}) наступил!
-                                              Отправьте код выдачи (цифры и/или скриншот QR):
+                                              День выдачи ({rec.pickupDayLabel}) наступил! Откройте {formatMarketplace(rec.orderMarketplace)} прямо сейчас и отправьте свежий сегодняшний код:
+                                            </div>
+                                            <div className="text-[11px] text-amber-950 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-2">
+                                              Не загружайте вчерашний скриншот QR — на WB/Ozon коды обновляются каждый день, и старый код на ПВЗ не примут.
                                             </div>
 
                                             {rec.freshCodeRequestedAt && (
@@ -3329,11 +3336,11 @@ export function PublicResidentSite({
                                               · {cabinet.participant.orderPvzAddress}!
                                             </div>
                                             <p className="leading-relaxed">
-                                              Ждём прибытия оставшихся подарков вашей волны выдачи (уже в ПВЗ{' '}
+                                              <strong>Что дальше:</strong> ждём прибытия оставшихся подарков вашей волны выдачи (сейчас в ПВЗ{' '}
                                               <strong className="tabular-nums text-[#181412]">
                                                 {cabinet.wave.arrivedCount} из {cabinet.wave.totalMembers}
                                               </strong>
-                                              ). Как только все доедут, здесь и в боте сразу откроется голосование на 2 дня.
+                                              ). Как только все доедут, здесь и в боте откроется голосование на 2 дня, а в выбранный день все обменяются свежими кодами одновременно. Заранее ничего делать не нужно!
                                             </p>
                                           </div>
                                         </div>

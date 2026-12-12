@@ -1967,8 +1967,11 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
         title: `📅 День вашей волны: ${agreedLabel} (по большинству)`,
         body:
           `Большинство участников вашей волны выбрало день: ${agreedLabel}.\n\n` +
-          `Как это работает для вас без лишних проблем:\n` +
-          `1. ${isTodayMorningReady ? 'Сегодня' : `Утром ${agreedLabel}`} (до 14:00) не нужно идти в ПВЗ — просто откройте приложение WB/Ozon и отправьте код выдачи для вашего получателя с телефона, чтобы коды открылись всем.\n` +
+          `📌 Что делать дальше (без лишних проблем):\n` +
+          `1. ${isTodayMorningReady ? 'Прямо сейчас (до 14:00)' : `Утром ${agreedLabel} (напоминание придёт в 09:00, сдать нужно до 14:00)`} не нужно идти в ПВЗ — просто откройте приложение WB/Ozon ПРЯМО В ЭТОТ ДЕНЬ и отправьте свежий код выдачи для вашего получателя с телефона.\n` +
+          (isTodayMorningReady
+            ? ''
+            : `⚠️ НЕ делайте скриншот QR и НЕ сохраняйте код заранее — на WB/Ozon он меняется каждые сутки!\n`) +
           `2. Ваш собственный подарок спокойно подождёт в ПВЗ до ${losingLabel}. Утром ${losingLabel}, спокойно дома (не у ПВЗ на морозе!), нажмите «Нужен свежий код» — ваш Санта пришлёт свежий код, и заберёте!`,
         buttons: isTodayMorningReady
           ? [
@@ -1983,8 +1986,10 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
         title: `📅 День вашей волны — СЕГОДНЯ (${agreedLabel})!`,
         body:
           `Все выбрали день выдачи: ${agreedLabel}!\n\n` +
-          `Пожалуйста, проверьте, что на этом ПВЗ нет ваших личных заказов, и до 14:00 отправьте код выдачи для вашего получателя.\n` +
-          `Как только все участники волны сдадут коды — подарки откроются всем одновременно!`,
+          `📌 Что делать сейчас (до 14:00):\n` +
+          `1. Проверьте, что на этом ПВЗ нет ваших личных заказов.\n` +
+          `2. Откройте приложение WB/Ozon ПРЯМО СЕЙЧАС (не берите старый скриншот, код меняется каждый день!) и отправьте свежий сегодняшний код кнопкой ниже.\n` +
+          `3. Как только все в кругу сдадут коды — подарки откроются всем одновременно!`,
         buttons: [
           [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
           [{ text: '⏳ Заберу свои покупки позже', action: 'santa_personal_later' }],
@@ -1996,7 +2001,10 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
         title: `📅 Общий день выдачи зафиксирован: ${agreedLabel}`,
         body:
           `Голосование завершено — ваша волна выбрала ${agreedLabel}!\n\n` +
-          `Сейчас ничего отправлять не нужно (коды в WB/Ozon обновляются каждый день). Утром ${agreedLabel} (в 09:00) мы пришлём напоминание, соберём коды у всей волны до 14:00 и откроем их одновременно.`,
+          `📌 Что делать дальше:\n` +
+          `1. Сейчас ничего отправлять и сохранять НЕ нужно!\n` +
+          `⚠️ НЕ делайте скриншот QR-кода заранее: на WB и Ozon коды выдачи обновляются каждые сутки, старый скриншот потом не сработает.\n` +
+          `2. Утром ${agreedLabel} в 09:00 бот сам пришлёт напоминание: откроете приложение в этот день, отправите свежий код до 14:00, и когда сдадут все — подарки откроются одновременно!`,
         buttons: MAIN_MENU_BUTTONS,
       });
     }
@@ -2083,9 +2091,11 @@ export async function evaluateWaveReadiness(waveGroupId: string): Promise<void> 
       title: '📦 Все подарки вашей волны прибыли в ПВЗ!',
       body:
         `Ваш подарок в ${mpLabel} (${shortPvz}), и посылки остальных соседей в вашей волне выдачи тоже уже на месте.\n\n` +
-        `Выберите удобный день из двух вариантов ниже (победит вариант большинства, при равенстве — первый день).\n` +
-        `Когда все сдадут коды утром выбранного дня, подарки откроются одновременно!\n` +
-        `(Если выбранный день вам не подойдёт — просто сдайте код с телефона, а свой подарок заберёте на следующий день, запросив свежий код дома с утра.)`,
+        `📌 Как всё будет происходить дальше:\n` +
+        `1. Выберите удобный день кнопками ниже (победит большинство).\n` +
+        `2. ⚠️ НЕ делайте скриншот QR-кода заранее! На WB/Ozon код меняется каждые сутки.\n` +
+        `3. В день выдачи бот сам напомнит утром: тогда откроете WB/Ozon и сдадите свежий сегодняшний код (до 14:00), и подарки откроются всем одновременно!\n` +
+        `(Если выбранный день вам не подойдёт — сдадите код с телефона, а свой подарок заберёте на следующий день, запросив свежий код дома с утра.)`,
       buttons: [
         [{ text: `📅 День 1: ${day1Label}`, action: 'wave_vote:day1' }],
         [{ text: `📅 День 2: ${day2Label}`, action: 'wave_vote:day2' }],
@@ -2428,7 +2438,15 @@ export async function processSantaArrivedPvz(params: {
   santaId: string;
   marketplace?: MarketplaceType;
   pvzAddress?: string;
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  inWave?: boolean;
+  voteStarted?: boolean;
+  waveArrived?: number;
+  waveTotal?: number;
+  mpLabel?: string;
+}> {
   const santa = await getParticipantRowById(params.santaId);
   if (!santa) return { ok: false, error: 'Участник не найден.' };
   if (santa.is_excluded) {
@@ -2458,6 +2476,7 @@ export async function processSantaArrivedPvz(params: {
     const hadVoteBefore = Boolean(freshRec.wave_vote_started_at);
     await evaluateWaveReadiness(freshRec.wave_group_id);
     const afterEval = (await getParticipantRowById(freshRec.id)) ?? freshRec;
+    const waveSummary = await buildWaveSummaryForParticipant(afterEval);
     if (!santa.is_test && !freshRec.is_test) {
       try {
         const snap = await buildLiveControlSnapshot(recDistrict, freshRec.wave_group_id);
@@ -2478,10 +2497,16 @@ export async function processSantaArrivedPvz(params: {
     }
     if (afterEval.wave_vote_started_at) {
       // evaluateWaveReadiness already notified all wave members with 2-day vote buttons
-      return { ok: true };
+      return {
+        ok: true,
+        inWave: true,
+        voteStarted: true,
+        waveArrived: waveSummary?.arrivedCount,
+        waveTotal: waveSummary?.totalMembers,
+        mpLabel,
+      };
     }
 
-    const waveSummary = await buildWaveSummaryForParticipant(afterEval);
     if (waveSummary) {
       await notifyParticipant({
         participantId: freshRec.id,
@@ -2495,13 +2520,22 @@ export async function processSantaArrivedPvz(params: {
               `Оформите заказ до ${ORDER_DEADLINE_LABEL} и нажмите «Я заказал», иначе выбор дня в вашей волне не откроется.\n` +
               `━━━━━━━━━━━━━━`
             : `Пункт выдачи: ${mpLabel} · ${shortPvz}\n\n` +
-              `В вашей волне выдачи прибыли ${waveSummary.arrivedCount} из ${waveSummary.totalMembers} подарков.\n` +
-              `Ждём прибытия последней посылки — сразу после этого откроем голосование на 2 дня и одновременную выдачу кодов!`),
+              `📌 Что будет дальше:\n` +
+              `1. В вашей волне выдачи прибыли ${waveSummary.arrivedCount} из ${waveSummary.totalMembers} подарков.\n` +
+              `2. Ждём прибытия последней посылки круга — как только она приедет, бот сразу пришлёт кнопки голосования за общий день выдачи.\n` +
+              `3. Затем утром выбранного дня ваш Санта пришлёт свежий код выдачи сюда (заранее ничего просить и идти в ПВЗ не нужно).`),
         buttons: blocker.blocked
           ? [[{ text: '🛒 Отметить заказ соседу', action: 'santa_target' }]]
           : MAIN_MENU_BUTTONS,
       });
-      return { ok: true };
+      return {
+        ok: true,
+        inWave: true,
+        voteStarted: false,
+        waveArrived: waveSummary.arrivedCount,
+        waveTotal: waveSummary.totalMembers,
+        mpLabel,
+      };
     }
   }
 
@@ -2531,7 +2565,7 @@ export async function processSantaArrivedPvz(params: {
         `Оформите заказ до ${ORDER_DEADLINE_LABEL} и отметьте его в «🎁 Кому я дарю» — сразу после этого откроется выбор дня.\n` +
         `━━━━━━━━━━━━━━`
       : `Пункт выдачи: ${mpLabel} · ${shortPvz}\n\n` +
-        `Выберите день, когда пойдёте забирать подарок — утром этого дня пришлём свежий код выдачи:`,
+        `Выберите день, когда пойдёте забирать подарок — утром этого дня ваш Санта пришлёт свежий сегодняшний код выдачи:`,
     buttons: blocker.blocked
       ? [[{ text: '🛒 Отметить заказ соседу', action: 'santa_target' }]]
       : dayOptions.map((opt) => [
@@ -2542,7 +2576,7 @@ export async function processSantaArrivedPvz(params: {
         ]),
   });
 
-  return { ok: true };
+  return { ok: true, inWave: false, mpLabel };
 }
 
 export async function processRecipientChooseDay(params: {
@@ -2593,7 +2627,7 @@ export async function processRecipientChooseDay(params: {
         title: `Получатель ${rec.nick} заберёт подарок СЕГОДНЯ!`,
         body:
           `Сосед выбрал день: ${chosen.label} (${mpLabel}, ${pvz}).\n\n` +
-          `Откройте приложение ${mpLabel} и отправьте свежий код выдачи (цифры или скриншот QR-кода) — нажмите кнопку ниже или отправьте код через сайт santa.cuddle.su:`,
+          `Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС (не используйте вчерашний скриншот — код обновляется каждый день!) и отправьте свежий код выдачи (цифры или скриншот QR) кнопкой ниже:`,
         buttons: [
           [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
           [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
@@ -2605,7 +2639,10 @@ export async function processRecipientChooseDay(params: {
         title: `Получатель ${rec.nick} выбрал день: ${chosen.label}`,
         body:
           `Он планирует зайти в ПВЗ (${mpLabel}, ${pvz}) в день: ${chosen.label}.\n\n` +
-          `Сейчас ничего делать не нужно — утром нужного дня мы сами пришлём вам напоминание, чтобы вы отправили свежий код выдачи.`,
+          `📌 Что делать дальше:\n` +
+          `1. Сейчас ничего отправлять и сохранять НЕ нужно!\n` +
+          `⚠️ НЕ делайте скриншот QR-кода заранее — на WB/Ozon коды меняются каждые сутки и старый скриншот протухнет.\n` +
+          `2. Утром нужного дня (в 09:00) бот сам пришлёт вам напоминание — тогда откроете ${mpLabel} и отправите свежий сегодняшний код.`,
         buttons: MAIN_MENU_BUTTONS,
       });
     }
@@ -3189,7 +3226,7 @@ export async function runWaveSchedulerTick(options?: {
           participantId: santaForRec.id,
           title: '⏳ Осталось 30 минут (до 14:00) — вся волна ждёт только вас!',
           body:
-            `Пожалуйста, откройте ${mpLabel} и отправьте код выдачи для ${target.nick} (ПВЗ: ${pvz}).\n` +
+            `Пожалуйста, откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС (не используйте старый скриншот — нужен свежий сегодняшний код!) и отправьте код для ${target.nick} (ПВЗ: ${pvz}).\n` +
             `Если до 14:05 не сдать код, отсечка автоматически сбросит сейф и перенесёт выдачу всей волны на завтра.`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
@@ -3201,9 +3238,9 @@ export async function runWaveSchedulerTick(options?: {
         await appendWaveRemindedToken(santaForRec.id, `cutoff1200:${todayIso}`);
         await notifyParticipant({
           participantId: santaForRec.id,
-          title: '🔔 Ждём ваш код выдачи к 14:00',
+          title: '🔔 Ждём ваш свежий код выдачи к 14:00',
           body:
-            `Другие участники волны уже сдают коды в сейф. Откройте ${mpLabel} и отправьте код для ${target.nick} (${pvz}), чтобы открыть подарки всей волне!`,
+            `Другие участники волны уже сдают коды в сейф. Откройте ${mpLabel} ПРЯМО СЕЙЧАС (возьмите сегодняшний актуальный код, не старый скриншот) и отправьте для ${target.nick} (${pvz}), чтобы открыть подарки всей волне!`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
           ],
@@ -3217,7 +3254,7 @@ export async function runWaveSchedulerTick(options?: {
           title: `☀️ Доброе утро! Сегодня день выдачи вашей волны (${target.pickup_day_label || todayIso})`,
           body:
             `⚠️ Важно: на ПВЗ ${mpLabel} (${pvz}) не должно быть ваших личных заказов!\n\n` +
-            `Откройте ${mpLabel} и отправьте код выдачи для вашего получателя до 14:00.\n` +
+            `Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС и отправьте свежий сегодняшний код (не используйте вчерашний скриншот — коды обновляются каждый день!) до 14:00.\n` +
             `Когда все в волне сдадут коды, ваш собственный код откроется одновременно со всеми!`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
@@ -3462,7 +3499,7 @@ export function startPickupDayReminderLoop(): void {
           title: `Доброе утро! Сегодня ${rec.nick} идёт за подарком`,
           body:
             `Выбранный день получения (${rec.pickup_day_label || todayIso}) наступил! ПВЗ: ${mpLabel}, ${pvz}.\n\n` +
-            `Пожалуйста, откройте приложение ${mpLabel} и отправьте получателю свежий код выдачи (цифры или фото QR-кода):`,
+            `Пожалуйста, откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС (не берите старый скриншот — нужен сегодняшний актуальный код!) и отправьте получателю свежий код выдачи:`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
             [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
@@ -3881,8 +3918,10 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
       text:
         baseCard +
         `📦 Статус: Заказ оформлен (${mpLabel}, ПВЗ ${pvz}).\n\n` +
-        `Когда товар прибудет в пункт выдачи, нажмите кнопку ниже — мы спросим у получателя удобный день.\n` +
-        `Если вы перезаказали подарок на другой ПВЗ — можно сразу обновить адрес кнопкой ниже:`,
+        `📌 Что делать дальше:\n` +
+        `1. Когда в приложении ${mpLabel} статус станет «Готов к выдаче» — нажмите кнопку «📦 Подарок приехал в ПВЗ» ниже.\n` +
+        `2. ⚠️ Код и скриншот QR сейчас делать НЕ нужно — на WB/Ozon они меняются каждый день, свежий код понадобится только в день выдачи.\n` +
+        `Если перезаказали на другой пункт выдачи — обновите адрес кнопкой ниже:`,
       buttons: [
         [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
         [{ text: '📍 Изменить ПВЗ / маркетплейс', action: 'santa_change_pvz' }],
@@ -3892,11 +3931,33 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
   }
 
   if (rec.gift_status === 'arrived_pvz') {
+    const recWave = await buildWaveSummaryForParticipant(rec);
+    if (recWave) {
+      const waitNote =
+        !recWave.day1Date || !recWave.day2Date
+          ? `1. Сейчас в вашей волне в ПВЗ ${recWave.arrivedCount} из ${recWave.totalMembers} посылок — ждём остальные, и сразу откроется голосование за общий день.\n`
+          : `1. Голосование за день уже идёт (${recWave.votedCount} из ${recWave.totalMembers} проголосовали) — как только определят день, бот напишет вам.\n`;
+      return {
+        text:
+          baseCard +
+          `📍 Статус: Подарок уже в ПВЗ (${mpLabel}, ${pvz}).\n\n` +
+          `📌 Что делать дальше:\n` +
+          waitNote +
+          `2. ⚠️ НЕ делайте скриншот QR и НЕ запоминайте цифры заранее! На WB/Ozon код меняется каждые сутки (старый скриншот протухнет).\n` +
+          `3. Утром выбранного дня бот сам пришлёт напоминание: тогда откроете ${mpLabel} и отправите свежий сегодняшний код!`,
+        buttons: [
+          [{ text: '🔔 Напомнить выбрать день', action: 'santa_nudge_day' }],
+          ...MAIN_MENU_BUTTONS,
+        ],
+      };
+    }
     return {
       text:
         baseCard +
         `📍 Статус: Подарок в ПВЗ (${mpLabel}, ${pvz}).\n\n` +
-        `Мы уже спросили у получателя, когда он пойдёт в ПВЗ. Напишем, как только он выберет день! Если сосед долго не отвечает, можно напомнить ему кнопкой ниже:`,
+        `📌 Что дальше:\n` +
+        `1. Ждём, пока получатель выберет удобный день — мы напишем, как только он ответит.\n` +
+        `2. ⚠️ Код и скриншот QR сейчас делать НЕ нужно (на WB/Ozon они обновляются каждые сутки). Свежий код отправите утром выбранного дня после напоминания!`,
       buttons: [
         [{ text: '🔔 Напомнить выбрать день', action: 'santa_nudge_day' }],
         ...MAIN_MENU_BUTTONS,
@@ -3915,7 +3976,10 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         text:
           baseCard +
           `📅 День выдачи волны: ${rec.pickup_day_label || rec.pickup_target_date} (${mpLabel}, ${pvz}).\n\n` +
-          `Сейчас ничего делать не нужно — утром нужного дня (в 09:00) мы пришлём напоминание и откроем отправку кода.`,
+          `📌 Что делать дальше:\n` +
+          `1. Сейчас ничего отправлять и сохранять НЕ нужно!\n` +
+          `2. ⚠️ НЕ делайте скриншот QR-кода заранее — на WB/Ozon он меняется каждые сутки.\n` +
+          `3. Утром нужного дня (в 09:00) бот пришлёт напоминание: тогда откроете ${mpLabel} и отправите свежий код дня.`,
         buttons: MAIN_MENU_BUTTONS,
       };
     }
@@ -3926,7 +3990,7 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         text:
           baseCard +
           `🔐 Вы уже сдали код выдачи в сейф волны (${waveSummary ? `${waveSummary.submittedCount}/${waveSummary.totalMembers}` : '1'})!\n\n` +
-          `Как только последний участник волны сдаст свой код, подарки откроются всем одновременно.`,
+          `📌 Что дальше: просто ждите — как только последний участник волны сдаст свой код (до 14:00), подарки откроются всем одновременно и ваш код сразу придёт в раздел «🎀 Мой подарок»!`,
         buttons: MAIN_MENU_BUTTONS,
       };
     }
@@ -3935,7 +3999,7 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
       text:
         baseCard +
         `🔑 Пора отправить код выдачи (${rec.pickup_day_label || 'сегодня'} · ${mpLabel}, ${pvz})!\n\n` +
-        `Откройте приложение ${mpLabel} и отправьте свежий код выдачи (цифры или скриншот QR-кода):`,
+        `⚠️ Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС и возьмите СВЕЖИЙ сегодняшний код (если скриншотили раньше — он уже устарел!):`,
       buttons: [
         [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
         [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
@@ -4318,7 +4382,8 @@ async function handleBotAction(
     }
     const wave = await buildWaveSummaryForParticipant(me);
     await sendForMe(
-      `✅ Голос записан! Сейчас проголосовали ${wave?.votedCount ?? 1} из ${wave?.totalMembers ?? 3} участников волны — как только ответят остальные, сразу зафиксируем день.`,
+      `✅ Голос записан! Проголосовали ${wave?.votedCount ?? 1} из ${wave?.totalMembers ?? 3} участников круга.\n\n` +
+        `📌 Что дальше: как только ответят остальные, бот зафиксирует общий день и в нужное утро (в 09:00) напомнит отправить свежий код. Заранее скриншот QR сохранять не нужно!`,
     );
     return;
   }
@@ -4435,8 +4500,9 @@ async function handleBotAction(
         `✅ Адрес ПВЗ обновлён!\n` +
           `• Новый ПВЗ: ${formatMarketplaceLabel(mp)} · ${shortPvz}\n\n` +
           (res.changed
-            ? 'Мы уже отправили вашему получателю уведомление о смене ПВЗ. Когда посылка доедет, нажмите кнопку ниже:'
-            : 'Адрес остался прежним. Когда посылка доедет, нажмите кнопку ниже:'),
+            ? 'Мы уже отправили вашему получателю уведомление о смене ПВЗ.\n'
+            : 'Адрес остался прежним.\n') +
+          `📌 Когда посылка приедет в ПВЗ («Готов к выдаче») — нажмите кнопку ниже (скринить QR заранее не нужно, код меняется каждый день):`,
         [
           [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
           [{ text: '📍 Изменить ПВЗ / маркетплейс', action: 'santa_change_pvz' }],
@@ -4448,7 +4514,10 @@ async function handleBotAction(
     await sendForMe(
       `✅ Отлично! Заказ отмечен:\n` +
         `• ПВЗ: ${formatMarketplaceLabel(mp)} · ${shortPvz}\n\n` +
-        `Мы сообщили получателю, что подарок в пути. Когда заказ прибудет в ПВЗ, нажмите кнопку ниже:`,
+        `📌 Что делать дальше:\n` +
+        `1. Мы уже сообщили получателю, что подарок в пути.\n` +
+        `2. Как только в приложении ${formatMarketplaceLabel(mp)} появится статус «Готов к выдаче» — нажмите «📦 Подарок приехал в ПВЗ» ниже.\n` +
+        `3. ⚠️ Скриншот QR и цифры кода сейчас сохранять НЕ нужно — у WB/Ozon они меняются каждые сутки, свежий код понадобится только в день выдачи!`,
       [
         [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
         [{ text: '📍 Изменить ПВЗ / маркетплейс', action: 'santa_change_pvz' }],
@@ -4474,7 +4543,11 @@ async function handleBotAction(
       return;
     }
     if (rec.gift_status === 'arrived_pvz') {
-      await sendForMe('Мы уже отметили, что подарок в ПВЗ — ждём остальные подарки волны или голосование.');
+      await sendForMe(
+        'Мы уже отметили, что подарок в ПВЗ!\n\n' +
+          '📌 Что дальше: ждём голосование за общий день выдачи в вашем кругу.\n' +
+          '⚠️ НЕ сохраняйте сейчас скриншот QR и цифры кода — они меняются каждый день. Когда наступит день выдачи, бот сам напомнит открыть приложение и взять свежий код!',
+      );
       return;
     }
     if (rec.gift_status === 'pickup_day_chosen' || rec.gift_status === 'code_sent') {
@@ -4513,9 +4586,32 @@ async function handleBotAction(
       await sendForMe(res.error || 'Не удалось обновить статус.');
       return;
     }
-    await sendForMe(
-      'Супер! Отметили прибытие в ПВЗ. Как только все подарки волны будут в ПВЗ и выберется день, пришлём уведомление!',
-    );
+    const mpLbl = res.mpLabel || 'WB/Ozon';
+    if (res.inWave && res.voteStarted) {
+      await sendForMe(
+        `✅ Отметили прибытие в ПВЗ — все подарки вашего круга (${res.waveTotal}/${res.waveTotal}) уже на месте!\n\n` +
+          `📌 Что делать дальше:\n` +
+          `1. Прямо сейчас вам пришли кнопки для выбора общего дня выдачи (победит большинство) — нажмите удобный день.\n` +
+          `2. ⚠️ НЕ делайте скриншот QR-кода и НЕ запоминайте цифры заранее! На WB и Ozon код обновляется каждые сутки, старый скриншот протухнет.\n` +
+          `3. В день выдачи бот сам пришлёт напоминание: тогда откроете ${mpLbl} и отправите свежий сегодняшний код!`,
+      );
+    } else if (res.inWave) {
+      await sendForMe(
+        `✅ Отметили прибытие в ПВЗ! В вашем кругу на месте ${res.waveArrived ?? 1} из ${res.waveTotal ?? 3} подарков.\n\n` +
+          `📌 Что будет дальше:\n` +
+          `1. Ждём, пока приедут остальные подарки круга — сразу после этого бот пришлёт голосование на 2 дня для выбора общего дня выдачи.\n` +
+          `2. ⚠️ НЕ сохраняйте сейчас скриншот QR и цифры кода! На WB/Ozon коды меняются каждый день, вчерашний скриншот не сработает.\n` +
+          `3. Когда настанет день выдачи, бот сам напомнит — просто откроете ${mpLbl} и отправите свежий сегодняшний код!`,
+      );
+    } else {
+      await sendForMe(
+        `✅ Отметили прибытие в ПВЗ!\n\n` +
+          `📌 Что дальше:\n` +
+          `1. Получателю уже отправлены кнопки выбора дня.\n` +
+          `2. ⚠️ НЕ делайте скриншот QR заранее — код на WB/Ozon действует только один день.\n` +
+          `3. Когда сосед выберет день, бот напишет вам — тогда откроете ${mpLbl} и отправите свежий сегодняшний код!`,
+      );
+    }
     return;
   }
 
@@ -4537,7 +4633,12 @@ async function handleBotAction(
       await sendForMe(res.error || 'Не удалось выбрать день.');
       return;
     }
-    await sendForMe(`Записали ваш выбор дня${res.dayLabel ? `: ${res.dayLabel}` : ''}!`);
+    await sendForMe(
+      `✅ Записали ваш выбор дня${res.dayLabel ? `: ${res.dayLabel}` : ''}!\n\n` +
+        (offset === 0
+          ? 'Мы уже попросили вашего Санту прислать свежий сегодняшний код выдачи — он придёт сюда!'
+          : 'Утром выбранного дня мы напомним вашему Санте, и свежий код выдачи придёт сюда.'),
+    );
     return;
   }
 
@@ -4562,7 +4663,8 @@ async function handleBotAction(
     const todayIso = getKrasnoyarskTodayIso();
     if (!rec.fresh_code_requested_at && rec.pickup_target_date && rec.pickup_target_date > todayIso) {
       await sendForMe(
-        `День выдачи вашей волны: ${rec.pickup_day_label || rec.pickup_target_date}. Код WB/Ozon действует один день, поэтому отправить его нужно будет утром выбранного дня (в 09:00 пришлём напоминание!).`,
+        `📅 День выдачи вашей волны: ${rec.pickup_day_label || rec.pickup_target_date}.\n\n` +
+          `⚠️ Заранее код отправлять и скриншотить НЕ нужно — у WB/Ozon код меняется каждые сутки. Утром ${rec.pickup_day_label || rec.pickup_target_date} (в 09:00) бот сам пришлёт напоминание и откроет ввод свежего кода!`,
       );
       return;
     }
@@ -4573,8 +4675,10 @@ async function handleBotAction(
       }
     }
     await setAwaitingBotInput(me.id, 'awaiting_wb_code');
+    const mpLbl = formatMarketplaceLabel(rec.order_marketplace);
     await sendForMe(
-      `Напишите следующим сообщением цифровой код выдачи из приложения WB/Ozon для ${rec.nick} (или пришлите скриншот QR-кода).`,
+      `🔑 Откройте приложение ${mpLbl} ПРЯМО СЕЙЧАС и пришлите следующим сообщением цифровой код выдачи или свежий скриншот QR-кода для ${rec.nick}.\n\n` +
+        `⚠️ Не присылайте старый вчерашний скриншот — код на WB/Ozon обновляется каждый день, и просроченный код на ПВЗ не примут!`,
       [[{ text: '❌ Отмена', action: 'santa_cancel_input' }]],
     );
     return;

@@ -1512,7 +1512,13 @@ async function startServer() {
       res.status(400).json({ error: result.error || 'Не удалось обновить статус.' });
       return;
     }
-    res.json({ ok: true });
+    const mpLbl = result.mpLabel || 'WB/Ozon';
+    const message = result.inWave
+      ? result.voteStarted
+        ? `Все подарки круга (${result.waveTotal}/${result.waveTotal}) в ПВЗ — выберите общий день на Шаге 5! Скриншот QR заранее НЕ делайте: код на ${mpLbl} меняется каждый день.`
+        : `Подарок отмечен в ПВЗ (${result.waveArrived ?? 1} из ${result.waveTotal ?? 3} в кругу)! Ждём остальные посылки. Скриншот QR заранее НЕ сохраняйте — свежий код понадобится только утром в день выдачи.`
+      : `Подарок отмечен в ПВЗ! Ждём, когда получатель выберет день. Скриншот QR заранее НЕ делайте — код на ${mpLbl} обновляется каждые сутки.`;
+    res.json({ ok: true, message });
   });
 
   // Step 3b+: Santa nudges recipient to choose pickup day
