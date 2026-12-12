@@ -1593,22 +1593,20 @@ async function buildAdminWavesReportText(): Promise<string> {
       }
     }
 
-    lines.push(
-      `\n🏘 ${dMeta.shortName}: заказано ${dRows.filter(isGiftOrderedStatus).length}/${dRows.length}, в ПВЗ ${dRows.filter((r) => isGiftArrivedOrBeyond(r.gift_status)).length}/${dRows.length}, вручено ${dRows.filter((r) => r.gift_status === 'picked_up').length}/${dRows.length}`,
-    );
-
     const sortedWaves = [...waveMap.entries()].sort((a, b) => {
       const na = Number(a[0].match(/-(\d+)$/)?.[1] ?? 0);
       const nb = Number(b[0].match(/-(\d+)$/)?.[1] ?? 0);
       return na - nb;
     });
 
+    const waveSummaries: Array<{ line: string; allOrdered: boolean }> = [];
     for (const [wId, members] of sortedWaves) {
       let orderedCnt = 0;
       for (const m of members) {
         const t = m.assigned_recipient_id ? byId.get(m.assigned_recipient_id) : undefined;
         if (!t || t.covered_by_reserve_id || isGiftOrderedStatus(t)) orderedCnt += 1;
       }
+      const allOrdered = members.length > 0 && orderedCnt === members.length;
       const arrivedCnt = members.filter((m) => isGiftArrivedOrBeyond(m.gift_status)).length;
       const pickedCnt = members.filter((m) => m.gift_status === 'picked_up').length;
       const agreed = members.find((m) => m.wave_agreed_date)?.wave_agreed_date;
@@ -1624,13 +1622,22 @@ async function buildAdminWavesReportText(): Promise<string> {
               ? `📅 ${formatWaveDayLabel(agreed)}`
               : arrivedCnt === members.length
                 ? '🗳 голос за день'
-                : orderedCnt === members.length
-                  ? '🚚 едут'
+                : allOrdered
+                  ? '✅ все купили'
                   : '🛒 заказывают';
 
-      lines.push(
-        `• ${formatWaveLabelForAdmin(wId)} (${members.length} чел): купили ${orderedCnt}/${members.length}, ПВЗ ${arrivedCnt}/${members.length}, забрали ${pickedCnt}/${members.length} — ${stageBadge}`,
-      );
+      waveSummaries.push({
+        allOrdered,
+        line: `• ${formatWaveLabelForAdmin(wId)} (${members.length} чел): купили ${orderedCnt}/${members.length}, ПВЗ ${arrivedCnt}/${members.length}, забрали ${pickedCnt}/${members.length} — ${stageBadge}`,
+      });
+    }
+
+    const fullyOrderedWaves = waveSummaries.filter((w) => w.allOrdered).length;
+    lines.push(
+      `\n🏘 ${dMeta.shortName}: заказано ${dRows.filter(isGiftOrderedStatus).length}/${dRows.length} · волн купили полностью: ${fullyOrderedWaves}/${sortedWaves.length} · в ПВЗ ${dRows.filter((r) => isGiftArrivedOrBeyond(r.gift_status)).length}/${dRows.length} · вручено ${dRows.filter((r) => r.gift_status === 'picked_up').length}/${dRows.length}`,
+    );
+    for (const ws of waveSummaries) {
+      lines.push(ws.line);
     }
 
     if (soloRows.length > 0) {

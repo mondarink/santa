@@ -50,6 +50,7 @@ export function PairingView({
   const [selectedSantaId, setSelectedSantaId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [contactTarget, setContactTarget] = useState<Participant | null>(null);
+  const [waveFilter, setWaveFilter] = useState<'all' | 'complete' | 'incomplete'>('all');
 
   const districtMeta = getDistrictMeta(activeDistrict);
   const districtPairedAt = settings.districts?.[activeDistrict]?.pairedAt ?? null;
@@ -63,8 +64,10 @@ export function PairingView({
     () => districtParticipants.filter((p) => !p.isReserveSanta && !p.isExcluded),
     [districtParticipants],
   );
+  const isRowOrdered = (m: Participant) =>
+    m.giftStatus !== 'pending' && !(m.giftStatus === 'issue' && !m.orderMarketplace);
   const orderedCount = useMemo(
-    () => mainParticipants.filter((p) => p.giftStatus !== 'pending').length,
+    () => mainParticipants.filter(isRowOrdered).length,
     [mainParticipants],
   );
   const byId = useMemo(
@@ -85,7 +88,12 @@ export function PairingView({
       list.push(p);
       groups.set(p.waveGroupId, list);
     }
-    return Array.from(groups.entries()).map(([waveId, rawMembers], index) => {
+    const sortedEntries = Array.from(groups.entries()).sort((a, b) => {
+      const na = Number(a[0].match(/-(\d+)$/)?.[1] ?? 0);
+      const nb = Number(b[0].match(/-(\d+)$/)?.[1] ?? 0);
+      return na - nb;
+    });
+    return sortedEntries.map(([waveId, rawMembers], index) => {
       const mById = new Map(rawMembers.map((m) => [m.id, m]));
       const ordered: Participant[] = [];
       const seen = new Set<string>();
@@ -101,7 +109,11 @@ export function PairingView({
       const arrivedCount = ordered.filter((m) =>
         ['arrived_pvz', 'pickup_day_chosen', 'code_sent', 'picked_up'].includes(m.giftStatus),
       ).length;
-      const orderedWaveCount = ordered.filter((m) => m.giftStatus !== 'pending').length;
+      const orderedWaveCount = ordered.filter((m) => {
+        const target = m.assignedRecipientId ? byId.get(m.assignedRecipientId) : undefined;
+        return !target || Boolean(target.coveredByReserveId) || isRowOrdered(target);
+      }).length;
+      const allOrdered = ordered.length > 0 && orderedWaveCount === ordered.length;
       const votedCount = ordered.filter((m) => Boolean(m.waveVote)).length;
       const submittedCount = ordered.filter(
         (m) =>
@@ -132,7 +144,11 @@ export function PairingView({
       } else if (voteStartedAt) {
         stageLabel = `Голосование (${votedCount}/${ordered.length})`;
       } else if (arrivedCount > 0) {
-        stageLabel = `В ПВЗ: ${arrivedCount}/${ordered.length}`;
+        stageLabel = allOrdered
+          ? `Все заказали · в ПВЗ: ${arrivedCount}/${ordered.length}`
+          : `Заказано: ${orderedWaveCount}/${ordered.length} · в ПВЗ: ${arrivedCount}/${ordered.length}`;
+      } else if (allOrdered) {
+        stageLabel = `Все заказали (${orderedWaveCount}/${ordered.length})`;
       } else if (orderedWaveCount > 0) {
         stageLabel = `Заказано: ${orderedWaveCount}/${ordered.length}`;
       }
@@ -143,6 +159,7 @@ export function PairingView({
         members: ordered,
         arrivedCount,
         orderedWaveCount,
+        allOrdered,
         votedCount,
         submittedCount,
         pickedUpCount,
@@ -154,7 +171,17 @@ export function PairingView({
         stageLabel,
       };
     });
-  }, [mainParticipants]);
+  }, [mainParticipants, byId]);
+
+  const fullyOrderedWavesCount = useMemo(
+    () => waves.filter((w) => w.allOrdered).length,
+    [waves],
+  );
+  const filteredWaves = useMemo(() => {
+    if (waveFilter === 'complete') return waves.filter((w) => w.allOrdered);
+    if (waveFilter === 'incomplete') return waves.filter((w) => !w.allOrdered);
+    return waves;
+  }, [waves, waveFilter]);
 
   const linkedMainCount = useMemo(
     () => mainParticipants.filter((p) => p.telegramConnected || p.maxConnected).length,
@@ -306,6 +333,11 @@ export function PairingView({
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">Волн (кругов выдачи)</div>
           <div className="mt-1 text-xl font-bold text-slate-900 tabular-nums">{waves.length}</div>
+          {waves.length > 0 && (
+            <div className="mt-1 text-xs font-semibold text-emerald-700 tabular-nums">
+              Купили полностью: {fullyOrderedWavesCount} из {waves.length}
+            </div>
+          )}
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">Получат в Telegram / MAX</div>
@@ -324,20 +356,48 @@ export function PairingView({
       {/* Waves / Circles Inspector */}
       {waves.length > 0 && (
         <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-bold text-slate-900">
-                Круги и волны выдачи ({waves.length})
+                Круги и волны выдачи ({waves.length}) · Полностью купили:{' '}
+                <span className="text-emerald-700 tabular-nums">
+                  {fullyOrderedWavesCount} из {waves.length}
+                </span>
               </h3>
               <p className="text-xs text-slate-500">
                 Состояние каждого 3–4-местного круга: кто кому дарит, голоса за день, сейф кодов и
                 связь в ТГ / MAX
               </p>
             </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `Все (${waves.length})` },
+                  { id: 'complete', label: `Купили полностью (${fullyOrderedWavesCount})` },
+                  {
+                    id: 'incomplete',
+                    label: `Ещё заказывают (${waves.length - fullyOrderedWavesCount})`,
+                  },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setWaveFilter(tab.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors tabular-nums ${
+                    waveFilter === tab.id
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="space-y-4">
-            {waves.map((wave) => (
+            {filteredWaves.map((wave) => (
               <div
                 key={wave.waveId}
                 className="bg-white border border-slate-200 rounded-xl overflow-hidden"
@@ -349,7 +409,11 @@ export function PairingView({
                       <span className="text-sm font-bold text-slate-900 tabular-nums">
                         Волна #{wave.index} ({wave.members.length} чел.)
                       </span>
-                      <span className="text-xs font-semibold text-orange-700">
+                      <span
+                        className={`text-xs font-semibold tabular-nums ${
+                          wave.allOrdered ? 'text-emerald-700' : 'text-orange-700'
+                        }`}
+                      >
                         · {wave.stageLabel}
                       </span>
                       <span className="text-[11px] font-mono text-slate-400">{wave.waveId}</span>

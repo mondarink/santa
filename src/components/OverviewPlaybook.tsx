@@ -161,8 +161,36 @@ export function OverviewPlaybook({
 
   const svetlyCount = mainParticipants.filter((p) => p.district === 'svetly').length;
   const preobrazCount = mainParticipants.filter((p) => p.district === 'preobrazhensky').length;
-  const orderedCount = mainParticipants.filter((p) => p.giftStatus !== 'pending').length;
+  const orderedCount = mainParticipants.filter(
+    (p) => p.giftStatus !== 'pending' && !(p.giftStatus === 'issue' && !p.orderMarketplace),
+  ).length;
   const anyPaired = DISTRICT_IDS.some((d) => Boolean(settings.districts?.[d]?.pairedAt));
+
+  const waveStats = (() => {
+    const byId = new Map(participants.map((p) => [p.id, p]));
+    const activeWaves = new Map<string, Participant[]>();
+    for (const p of mainParticipants) {
+      if (p.isTest || p.isExcluded || !p.waveGroupId) continue;
+      const list = activeWaves.get(p.waveGroupId) ?? [];
+      list.push(p);
+      activeWaves.set(p.waveGroupId, list);
+    }
+    let fullyOrdered = 0;
+    for (const members of activeWaves.values()) {
+      const ok =
+        members.length > 0 &&
+        members.every((m) => {
+          const t = m.assignedRecipientId ? byId.get(m.assignedRecipientId) : undefined;
+          return (
+            !t ||
+            Boolean(t.coveredByReserveId) ||
+            (t.giftStatus !== 'pending' && !(t.giftStatus === 'issue' && !t.orderMarketplace))
+          );
+        });
+      if (ok) fullyOrdered += 1;
+    }
+    return { total: activeWaves.size, fullyOrdered };
+  })();
 
   const toggleDistrictRegistration = async (d: DistrictId) => {
     const cur = settings.districts?.[d] ?? {
@@ -254,6 +282,11 @@ export function OverviewPlaybook({
               {anyPaired ? 'оформили подарки' : 'ждём жеребьёвку'}
             </span>
           </div>
+          {anyPaired && waveStats.total > 0 && (
+            <div className="mt-1.5 text-xs font-semibold text-emerald-700 tabular-nums">
+              Волн купили полностью: {waveStats.fullyOrdered} из {waveStats.total}
+            </div>
+          )}
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
