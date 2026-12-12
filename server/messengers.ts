@@ -46,6 +46,7 @@ import {
   setWaveVoteWindow,
   tryAcquirePgPollerLock,
   unlockWaveMembers,
+  updateGiftOrderEta,
   updateParticipantMessengerProfile,
   upsertAffiliateOffer,
   type ParticipantRow,
@@ -81,6 +82,8 @@ import {
   isAllowedPvzForMarketplace,
   normalizeDistrictId,
   ORDER_DEADLINE_LABEL,
+  ORDER_ETA_OPTIONS,
+  resolveOrderEtaLabel,
 } from '../src/lib/houses.ts';
 import type {
   MarketplaceType,
@@ -589,6 +592,30 @@ function buildPvzKeyboard(mp: MarketplaceType, district: DistrictId): ButtonRows
     }
   }
   rows.push([{ text: '↩️ Назад', action: 'santa_target' }]);
+  return rows;
+}
+
+function buildOrderEtaKeyboard(actionPrefix: string, backAction: string): ButtonRows {
+  const rows: ButtonRows = [];
+  for (let i = 0; i < ORDER_ETA_OPTIONS.length; i += 2) {
+    const row: BotActionButton[] = [];
+    const first = ORDER_ETA_OPTIONS[i];
+    if (first) {
+      row.push({
+        text: first.key === 'unknown' ? `❔ ${first.label}` : `📅 ${first.label}`,
+        action: `${actionPrefix}:${first.key}`,
+      });
+    }
+    const second = ORDER_ETA_OPTIONS[i + 1];
+    if (second) {
+      row.push({
+        text: second.key === 'unknown' ? `❔ ${second.label}` : `📅 ${second.label}`,
+        action: `${actionPrefix}:${second.key}`,
+      });
+    }
+    rows.push(row);
+  }
+  rows.push([{ text: '↩️ Назад', action: backAction }]);
   return rows;
 }
 
@@ -2306,6 +2333,7 @@ export async function processSantaOrdered(params: {
   santaId: string;
   marketplace: MarketplaceType;
   pvzAddress: string;
+  etaLabel?: string | null;
 }): Promise<{ ok: boolean; error?: string; updated?: boolean; changed?: boolean }> {
   const santa = await getParticipantRowById(params.santaId);
   if (!santa) return { ok: false, error: 'Участник не найден.' };
@@ -2345,18 +2373,22 @@ export async function processSantaOrdered(params: {
     recipientId: rec.id,
     marketplace: params.marketplace,
     pvzAddress: params.pvzAddress,
+    ...(params.etaLabel !== undefined ? { etaLabel: params.etaLabel } : {}),
   });
 
   const mpLabel = formatMarketplaceLabel(params.marketplace);
   const shortPvz = getShortPvzLabel(params.pvzAddress, district);
+  const cleanEta =
+    params.etaLabel && params.etaLabel !== 'Пока не точно' ? params.etaLabel : null;
 
   if (!wasAlreadyOrdered) {
     await notifyParticipant({
       participantId: rec.id,
       title: 'Ваш Тайный Санта уже заказал подарок!',
       body:
-        `Подарок оформлен на ${mpLabel} и скоро поедет в ПВЗ.\n` +
-        `Когда посылки в вашей волне выдачи доедут в ПВЗ, мы предложим выбрать удобный день получения.`,
+        `Подарок оформлен на ${mpLabel} и скоро поедет в ПВЗ.` +
+        (cleanEta ? `\n📅 Ориентировочно приедет: ${cleanEta}.` : '') +
+        `\nКогда посылки в вашей волне выдачи доедут в ПВЗ, мы предложим выбрать удобный день получения.`,
       buttons: MAIN_MENU_BUTTONS,
     });
   } else if (changed) {
@@ -2438,6 +2470,7 @@ export async function processSantaOrdered(params: {
         void notifyAdminTelegram(
           `🛒 Новый заказ (${snap.districtShort}): ${santa.nick} → ${rec.nick}\n` +
             `• ПВЗ: ${mpLabel} · ${shortPvz}` +
+            (params.etaLabel ? `\n• Приедет: ${params.etaLabel}` : '') +
             waveLine +
             `\n• По району: ${snap.districtOrdered}/${snap.districtActive} | Всего: ${snap.totalOrdered}/${snap.totalActive}`,
           ADMIN_CONTROL_BUTTONS,
@@ -3950,17 +3983,24 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
   }
 
   if (rec.gift_status === 'ordered') {
+    const etaLine = rec.order_eta_label
+      ? `📅 Примерно приедет: ${rec.order_eta_label}\n`
+      : '';
     return {
       text:
         baseCard +
-        `📦 Статус: Заказ оформлен (${mpLabel}, ПВЗ ${pvz}).\n\n` +
-        `📌 Что делать дальше:\n` +
+        `📦 Статус: Заказ оформлен (${mpLabel}, ПВЗ ${pvz}).\n` +
+        etaLine +
+        `\n📌 Что делать дальше:\n` +
         `1. Когда в приложении ${mpLabel} статус станет «Готов к выдаче» — нажмите кнопку «📦 Подарок приехал в ПВЗ» ниже.\n` +
         `2. ⚠️ Код и скриншот QR сейчас делать НЕ нужно — на WB/Ozon они меняются каждый день, свежий код понадобится только в день выдачи.\n` +
-        `Если перезаказали на другой пункт выдачи — обновите адрес кнопкой ниже:`,
+        `Если изменился адрес ПВЗ или примерная дата доставки — обновите кнопками ниже:`,
       buttons: [
         [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
-        [{ text: '📍 Изменить ПВЗ / маркетплейс', action: 'santa_change_pvz' }],
+        [
+          { text: '📍 Изменить ПВЗ', action: 'santa_change_pvz' },
+          { text: '📅 Когда приедет', action: 'santa_edit_eta' },
+        ],
         [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
       ],
     };
@@ -4126,8 +4166,12 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
   }
 
   if (me.gift_status === 'ordered') {
+    const myEta =
+      me.order_eta_label && me.order_eta_label !== 'Пока не точно'
+        ? ` Примерно приедет: ${me.order_eta_label}.`
+        : '';
     return {
-      text: `🛒 Статус: Подарок уже заказан (${mpLabel})! Ждём прибытия в ПВЗ — напишем, чтобы выбрать день получения.`,
+      text: `🛒 Статус: Подарок уже заказан (${mpLabel})!${myEta} Ждём прибытия в ПВЗ — напишем, чтобы выбрать день получения.`,
       buttons: MAIN_MENU_BUTTONS,
     };
   }
@@ -4597,13 +4641,15 @@ async function handleBotAction(
       await sendForMe('Некорректный адрес ПВЗ. Нажмите «🎁 Кому я дарю» и выберите ПВЗ заново.', MAIN_MENU_BUTTONS);
       return;
     }
-    const res = await processSantaOrdered({ santaId: me.id, marketplace: mp, pvzAddress: pvz });
-    if (!res.ok) {
-      await sendForMe(res.error || 'Не удалось сохранить заказ.');
-      return;
-    }
     const shortPvz = getShortPvzLabel(pvz, recDistrict);
-    if (res.updated) {
+
+    // If changing PVZ for an already-ordered gift, update PVZ immediately without re-asking ETA
+    if (rec.gift_status === 'ordered') {
+      const res = await processSantaOrdered({ santaId: me.id, marketplace: mp, pvzAddress: pvz });
+      if (!res.ok) {
+        await sendForMe(res.error || 'Не удалось сохранить заказ.');
+        return;
+      }
       await sendForMe(
         `✅ Адрес ПВЗ обновлён!\n` +
           `• Новый ПВЗ: ${formatMarketplaceLabel(mp)} · ${shortPvz}\n\n` +
@@ -4613,23 +4659,109 @@ async function handleBotAction(
           `📌 Когда посылка приедет в ПВЗ («Готов к выдаче») — нажмите кнопку ниже (скринить QR заранее не нужно, код меняется каждый день):`,
         [
           [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
-          [{ text: '📍 Изменить ПВЗ / маркетплейс', action: 'santa_change_pvz' }],
+          [
+            { text: '📍 Изменить ПВЗ', action: 'santa_change_pvz' },
+            { text: '📅 Когда приедет', action: 'santa_edit_eta' },
+          ],
           [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
         ],
       );
       return;
     }
+
+    await sendForMe(
+      `📅 Шаг 2 из 2: Когда примерно приедет подарок в ПВЗ (${formatMarketplaceLabel(mp)} · ${shortPvz})?\n\n` +
+        `Выберите примерную дату доставки, чтобы завершить отметку заказа:`,
+      buildOrderEtaKeyboard(`santa_eta:${mp}:${idxRaw}`, `santa_mp:${mp}`),
+    );
+    return;
+  }
+
+  if (action.startsWith('santa_eta:')) {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) {
+      await sendForMe('🎲 Жеребьёвка пройдёт 11 декабря — сначала дождитесь распределения пар.');
+      return;
+    }
+    if (rec.gift_status !== 'pending' && rec.gift_status !== 'ordered' && rec.gift_status !== 'issue') {
+      await sendForMe('Этот этап уже пройден. Нажмите «🎁 Кому я дарю», чтобы увидеть текущий шаг.');
+      return;
+    }
+    const [, mpRaw, idxRaw, etaKey] = action.split(':');
+    const mp: MarketplaceType = mpRaw === 'ozon' ? 'ozon' : 'wb';
+    const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
+    const allowedPvzs = getAllowedPvzAddresses(mp, recDistrict);
+    const pvz = allowedPvzs[Number(idxRaw)];
+    if (!pvz) {
+      await sendForMe('Некорректный адрес ПВЗ. Нажмите «🎁 Кому я дарю» и выберите ПВЗ заново.', MAIN_MENU_BUTTONS);
+      return;
+    }
+    const etaLabel = resolveOrderEtaLabel(etaKey);
+    const res = await processSantaOrdered({
+      santaId: me.id,
+      marketplace: mp,
+      pvzAddress: pvz,
+      etaLabel,
+    });
+    if (!res.ok) {
+      await sendForMe(res.error || 'Не удалось сохранить заказ.');
+      return;
+    }
+    const shortPvz = getShortPvzLabel(pvz, recDistrict);
     await sendForMe(
       `✅ Отлично! Заказ отмечен:\n` +
-        `• ПВЗ: ${formatMarketplaceLabel(mp)} · ${shortPvz}\n\n` +
+        `• ПВЗ: ${formatMarketplaceLabel(mp)} · ${shortPvz}\n` +
+        (etaLabel ? `• Примерно приедет: ${etaLabel}\n\n` : '\n') +
         `📌 Что делать дальше:\n` +
         `1. Мы уже сообщили получателю, что подарок в пути.\n` +
         `2. Как только в приложении ${formatMarketplaceLabel(mp)} появится статус «Готов к выдаче» — нажмите «📦 Подарок приехал в ПВЗ» ниже.\n` +
         `3. ⚠️ Скриншот QR и цифры кода сейчас сохранять НЕ нужно — у WB/Ozon они меняются каждые сутки, свежий код понадобится только в день выдачи!`,
       [
         [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
-        [{ text: '📍 Изменить ПВЗ / маркетплейс', action: 'santa_change_pvz' }],
+        [
+          { text: '📍 Изменить ПВЗ', action: 'santa_change_pvz' },
+          { text: '📅 Изменить дату', action: 'santa_edit_eta' },
+        ],
         [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
+      ],
+    );
+    return;
+  }
+
+  if (action === 'santa_edit_eta') {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) {
+      await sendForMe('Получатель пока не назначен.');
+      return;
+    }
+    if (rec.gift_status !== 'ordered') {
+      await sendForMe('Указать примерную дату доставки можно только пока заказ ещё в пути.', MAIN_MENU_BUTTONS);
+      return;
+    }
+    await sendForMe(
+      `📅 Когда примерно приедет подарок для ${rec.nick}?\n\n` +
+        (rec.order_eta_label ? `Сейчас указано: ${rec.order_eta_label}.\n` : '') +
+        `Выберите примерный срок (получателю лишних уведомлений не отправим):`,
+      buildOrderEtaKeyboard('santa_set_eta', 'santa_target'),
+    );
+    return;
+  }
+
+  if (action.startsWith('santa_set_eta:')) {
+    const rec = await getRecipientForSanta(me);
+    if (!rec || rec.gift_status !== 'ordered') {
+      await sendForMe('Обновить срок доставки можно только пока подарок ещё в пути.', MAIN_MENU_BUTTONS);
+      return;
+    }
+    const etaKey = action.slice('santa_set_eta:'.length);
+    const etaLabel = resolveOrderEtaLabel(etaKey);
+    await updateGiftOrderEta(rec.id, etaLabel);
+    await sendForMe(
+      `✅ Примерный срок доставки сохранён: ${etaLabel || 'не указано'}.\n` +
+        `Получателю лишних уведомлений не отправляли. Когда посылка доедет в ПВЗ — нажмите кнопку ниже:`,
+      [
+        [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
+        [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
       ],
     );
     return;

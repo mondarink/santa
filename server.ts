@@ -38,6 +38,7 @@ import {
   isValidBuildingForDistrict,
   normalizeDistrictId,
   ORDER_DEADLINE_LABEL,
+  resolveOrderEtaLabel,
 } from './src/lib/houses.ts';
 import {
   bindParticipantChats,
@@ -73,6 +74,7 @@ import {
   setOrderedAtForTest,
   setWaveGroupDatesAdmin,
   unlockWaveMembers,
+  updateGiftOrderEta,
   updatePairingAssignments,
   updateParticipantGiftStatus,
   updatePreferredMessenger,
@@ -729,6 +731,7 @@ async function startServer() {
             ? row.order_marketplace
             : null,
         orderPvzAddress: row.order_pvz_address ?? null,
+        orderEtaLabel: row.order_eta_label ?? null,
         pickupTargetDate: row.pickup_target_date ?? null,
         pickupDayLabel: row.pickup_day_label ?? null,
         pickupCodeText: waveLocked ? null : (row.pickup_code_text ?? null),
@@ -763,6 +766,7 @@ async function startServer() {
                 ? recRow.order_marketplace
                 : null,
             orderPvzAddress: recRow.order_pvz_address ?? null,
+            orderEtaLabel: recRow.order_eta_label ?? null,
             pickupTargetDate: recRow.pickup_target_date ?? null,
             pickupDayLabel: recRow.pickup_day_label ?? null,
             pickupCodeText: recRow.pickup_code_text ?? null,
@@ -1460,10 +1464,15 @@ async function startServer() {
       return;
     }
 
+    const etaLabel =
+      typeof req.body?.etaLabel === 'string'
+        ? resolveOrderEtaLabel(req.body.etaLabel)
+        : undefined;
     const result = await processSantaOrdered({
       santaId: row.id,
       marketplace: marketplace as MarketplaceType,
       pvzAddress,
+      ...(etaLabel !== undefined ? { etaLabel } : {}),
     });
     if (!result.ok) {
       res.status(400).json({ error: result.error || 'Не удалось сохранить заказ.' });
@@ -1478,6 +1487,36 @@ async function startServer() {
               : 'Адрес ПВЗ остался прежним.',
           }
         : {}),
+    });
+  });
+
+  // Step 3a+: Santa silently sets/updates estimated arrival date for an existing ordered gift (no extra notifications)
+  app.post('/api/public/gift/eta', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+    if (row.is_excluded) {
+      res.status(403).json({ error: 'Ваше участие аннулировано организатором.' });
+      return;
+    }
+    const rec = await resolveRecipientRowForSanta(row);
+    if (!rec) {
+      res.status(400).json({ error: 'Получатель пока не назначен.' });
+      return;
+    }
+    if (rec.gift_status !== 'ordered') {
+      res.status(400).json({ error: 'Срок доставки можно указать, пока подарок в пути.' });
+      return;
+    }
+    const etaLabel = resolveOrderEtaLabel(
+      typeof req.body?.etaLabel === 'string' ? req.body.etaLabel : null,
+    );
+    await updateGiftOrderEta(rec.id, etaLabel);
+    res.json({
+      ok: true,
+      etaLabel,
+      message: etaLabel
+        ? `Примерную дату доставки сохранили: ${etaLabel}`
+        : 'Примерная дата доставки очищена.',
     });
   });
 

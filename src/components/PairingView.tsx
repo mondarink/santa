@@ -545,6 +545,11 @@ export function PairingView({
                                   {member.orderPvzAddress}
                                 </div>
                               )}
+                              {member.orderEtaLabel && member.giftStatus === 'ordered' && (
+                                <div className="text-[11px] font-medium text-amber-700 mt-0.5">
+                                  Приедет: {member.orderEtaLabel}
+                                </div>
+                              )}
                             </td>
 
                             <td className="py-2.5 px-4 align-top whitespace-nowrap">

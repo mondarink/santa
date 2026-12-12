@@ -38,6 +38,7 @@ export interface Participant {
   giftStatus: GiftStatus;
   orderMarketplace: MarketplaceType | null;
   orderPvzAddress: string | null;
+  orderEtaLabel?: string | null;
   pickupTargetDate: string | null;
   pickupDayLabel: string | null;
   pickupCodeText: string | null;
@@ -252,6 +253,7 @@ export interface NeighborLookupResponse {
     giftStatus: GiftStatus;
     orderMarketplace: MarketplaceType | null;
     orderPvzAddress: string | null;
+    orderEtaLabel?: string | null;
     pickupTargetDate: string | null;
     pickupDayLabel: string | null;
     pickupCodeText: string | null;
@@ -279,6 +281,7 @@ export interface NeighborLookupResponse {
     giftStatus: GiftStatus;
     orderMarketplace: MarketplaceType | null;
     orderPvzAddress: string | null;
+    orderEtaLabel?: string | null;
     pickupTargetDate: string | null;
     pickupDayLabel: string | null;
     pickupCodeText: string | null;

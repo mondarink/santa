@@ -54,6 +54,7 @@ export interface ParticipantRow {
   gift_status: string;
   order_marketplace: string | null;
   order_pvz_address: string | null;
+  order_eta_label: string | null;
   pickup_target_date: string | null;
   pickup_day_label: string | null;
   pickup_code_text: string | null;
@@ -162,6 +163,7 @@ function mapParticipant(row: ParticipantRow): Participant {
     giftStatus: row.gift_status as GiftStatus,
     orderMarketplace: mp,
     orderPvzAddress: row.order_pvz_address ?? null,
+    orderEtaLabel: row.order_eta_label ?? null,
     pickupTargetDate: row.pickup_target_date ?? null,
     pickupDayLabel: row.pickup_day_label ?? null,
     pickupCodeText: row.pickup_code_text ?? null,
@@ -377,6 +379,7 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS max_display_name TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS order_marketplace TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS order_pvz_address TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS order_eta_label TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS pickup_target_date TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS pickup_day_label TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS pickup_code_text TEXT;
@@ -501,6 +504,7 @@ export async function initDatabase(): Promise<void> {
         gift_status TEXT NOT NULL DEFAULT 'pending',
         order_marketplace TEXT,
         order_pvz_address TEXT,
+        order_eta_label TEXT,
         pickup_target_date TEXT,
         pickup_day_label TEXT,
         pickup_code_text TEXT,
@@ -597,6 +601,7 @@ export async function initDatabase(): Promise<void> {
       'max_display_name TEXT',
       'order_marketplace TEXT',
       'order_pvz_address TEXT',
+      'order_eta_label TEXT',
       'pickup_target_date TEXT',
       'pickup_day_label TEXT',
       'pickup_code_text TEXT',
@@ -1375,6 +1380,7 @@ export async function resetGiftStateToPending(id: string): Promise<void> {
        SET gift_status = 'pending',
            order_marketplace = NULL,
            order_pvz_address = NULL,
+           order_eta_label = NULL,
            pickup_target_date = NULL,
            pickup_day_label = NULL,
            pickup_code_text = NULL,
@@ -1401,6 +1407,7 @@ export async function resetGiftStateToPending(id: string): Promise<void> {
          SET gift_status = 'pending',
              order_marketplace = NULL,
              order_pvz_address = NULL,
+             order_eta_label = NULL,
              pickup_target_date = NULL,
              pickup_day_label = NULL,
              pickup_code_text = NULL,
@@ -1460,8 +1467,11 @@ export async function markGiftOrdered(params: {
   recipientId: string;
   marketplace: 'wb' | 'ozon';
   pvzAddress: string;
+  etaLabel?: string | null;
 }): Promise<void> {
   const nowIso = new Date().toISOString();
+  const hasEta = params.etaLabel !== undefined;
+  const nextEta = params.etaLabel ?? null;
   if (DB_ENGINE === 'postgres') {
     await getPg().query(
       `UPDATE participants
@@ -1469,9 +1479,10 @@ export async function markGiftOrdered(params: {
            order_marketplace = $1,
            order_pvz_address = $2,
            ordered_at = COALESCE(ordered_at, $3),
+           order_eta_label = CASE WHEN $5::boolean THEN $6 ELSE order_eta_label END,
            issue_note = NULL
        WHERE id = $4`,
-      [params.marketplace, params.pvzAddress, nowIso, params.recipientId],
+      [params.marketplace, params.pvzAddress, nowIso, params.recipientId, hasEta, nextEta],
     );
   } else {
     getSqlite()
@@ -1481,10 +1492,34 @@ export async function markGiftOrdered(params: {
              order_marketplace = ?,
              order_pvz_address = ?,
              ordered_at = COALESCE(ordered_at, ?),
+             order_eta_label = CASE WHEN ? = 1 THEN ? ELSE order_eta_label END,
              issue_note = NULL
          WHERE id = ?`,
       )
-      .run(params.marketplace, params.pvzAddress, nowIso, params.recipientId);
+      .run(
+        params.marketplace,
+        params.pvzAddress,
+        nowIso,
+        hasEta ? 1 : 0,
+        nextEta,
+        params.recipientId,
+      );
+  }
+}
+
+export async function updateGiftOrderEta(
+  recipientId: string,
+  etaLabel: string | null,
+): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET order_eta_label = $1 WHERE id = $2', [
+      etaLabel,
+      recipientId,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET order_eta_label = ? WHERE id = ?')
+      .run(etaLabel, recipientId);
   }
 }
 

@@ -222,6 +222,23 @@ export function getHouseShortName(id: number): string {
   return getHouseById(id).shortName;
 }
 
+export const ORDER_ETA_OPTIONS = [
+  { key: '13-14', label: '13–14 дек' },
+  { key: '15-16', label: '15–16 дек' },
+  { key: '17-18', label: '17–18 дек' },
+  { key: '19-21', label: '19–21 дек' },
+  { key: '22-25', label: '22–25 дек' },
+  { key: 'unknown', label: 'Пока не точно' },
+] as const;
+
+export function resolveOrderEtaLabel(keyOrText: string | null | undefined): string | null {
+  const clean = (keyOrText ?? '').trim();
+  if (!clean) return null;
+  const preset = ORDER_ETA_OPTIONS.find((opt) => opt.key === clean);
+  if (preset) return preset.label;
+  return clean.slice(0, 60);
+}
+
 export function getMaxEntrances(buildingId: number): number {
   return getHouseById(buildingId).entrances;
 }

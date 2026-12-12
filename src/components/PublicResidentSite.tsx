@@ -54,6 +54,7 @@ import {
   getMaxEntrances,
   getPickupDayOptions,
   ORDER_DEADLINE_LABEL,
+  ORDER_ETA_OPTIONS,
 } from '../lib/houses';
 import { WinterMotionBackdrop } from './WinterMotionBackdrop';
 import heroWinterCourtyardImg from '../assets/images/hero_winter_courtyard_1796288273146.jpg';
@@ -548,6 +549,7 @@ export function PublicResidentSite({
   // Interactive step 3 & step 4 controls
   const [selectedMp, setSelectedMp] = useState<MarketplaceType | null>(null);
   const [selectedPvz, setSelectedPvz] = useState<string>('');
+  const [selectedEta, setSelectedEta] = useState<string>('');
   const [codeInput, setCodeInput] = useState('');
   const [qrPreview, setQrPreview] = useState<string | null>(null);
   const [showResendForm, setShowResendForm] = useState(false);
@@ -2813,6 +2815,34 @@ export function PublicResidentSite({
                                             </div>
                                           )}
 
+                                          {selectedMp && selectedPvz && (
+                                            <div className="p-3 rounded-xl bg-[#F8F6F1] border border-stone-200/80 space-y-2">
+                                              <div className="text-[11px] font-semibold text-[#181412]">
+                                                Когда примерно приедет в ПВЗ? (необязательно)
+                                              </div>
+                                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                                                {ORDER_ETA_OPTIONS.map((opt) => (
+                                                  <button
+                                                    key={opt.key}
+                                                    type="button"
+                                                    onClick={() =>
+                                                      setSelectedEta((prev) =>
+                                                        prev === opt.label ? '' : opt.label,
+                                                      )
+                                                    }
+                                                    className={`py-1.5 px-2.5 text-[11px] font-semibold rounded-lg border transition-colors ${
+                                                      selectedEta === opt.label
+                                                        ? 'border-[#181412] bg-[#181412] text-white'
+                                                        : 'border-stone-200 bg-white text-[#181412] hover:bg-stone-50'
+                                                    }`}
+                                                  >
+                                                    {opt.label}
+                                                  </button>
+                                                ))}
+                                              </div>
+                                            </div>
+                                          )}
+
                                           <motion.button
                                             type="button"
                                             whileTap={{ scale: 0.985 }}
@@ -2823,6 +2853,7 @@ export function PublicResidentSite({
                                                 {
                                                   marketplace: selectedMp,
                                                   pvzAddress: selectedPvz,
+                                                  ...(selectedEta ? { etaLabel: selectedEta } : {}),
                                                 },
                                                 'Отметили заказ и сообщили вашему получателю! Шаг 5 разблокирован.',
                                               )
@@ -2841,6 +2872,15 @@ export function PublicResidentSite({
                                                 {formatMarketplace(rec.orderMarketplace)} ·{' '}
                                                 {rec.orderPvzAddress}
                                               </strong>
+                                              {rec.orderEtaLabel ? (
+                                                <>
+                                                  {' '}
+                                                  · примерно приедет:{' '}
+                                                  <strong className="text-[#1C1917]">
+                                                    {rec.orderEtaLabel}
+                                                  </strong>
+                                                </>
+                                              ) : null}
                                               . Когда в приложении появится статус «Готов к выдаче»,
                                               нажмите:
                                             </p>
@@ -2958,6 +2998,35 @@ export function PublicResidentSite({
                                               </div>
                                             </div>
                                           )}
+
+                                          <div className="p-3 rounded-2xl bg-[#F8F6F1] border border-stone-200/80 space-y-2">
+                                            <div className="text-[11px] font-semibold text-[#181412]">
+                                              Когда примерно приедет посылка? (для ориентира, без лишних уведомлений)
+                                            </div>
+                                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                                              {ORDER_ETA_OPTIONS.map((opt) => (
+                                                <button
+                                                  key={opt.key}
+                                                  type="button"
+                                                  disabled={actionBusy}
+                                                  onClick={() =>
+                                                    callGiftApi(
+                                                      '/api/public/gift/eta',
+                                                      { etaLabel: opt.label },
+                                                      `Примерную дату сохранили: ${opt.label}`,
+                                                    )
+                                                  }
+                                                  className={`py-1.5 px-2.5 text-[11px] font-semibold rounded-lg border transition-colors disabled:opacity-50 ${
+                                                    rec.orderEtaLabel === opt.label
+                                                      ? 'border-[#181412] bg-[#181412] text-white'
+                                                      : 'border-stone-200 bg-white text-[#181412] hover:bg-stone-50'
+                                                  }`}
+                                                >
+                                                  {opt.label}
+                                                </button>
+                                              ))}
+                                            </div>
+                                          </div>
                                         </div>
                                         ) : rec.giftStatus === 'arrived_pvz' ? (
                                           <div className="space-y-3">
@@ -3360,6 +3429,10 @@ export function PublicResidentSite({
                                         <div className="font-semibold text-[#181412]">
                                           Подарок едет с{' '}
                                           {formatMarketplace(cabinet.participant.orderMarketplace)}!
+                                          {cabinet.participant.orderEtaLabel &&
+                                          cabinet.participant.orderEtaLabel !== 'Пока не точно'
+                                            ? ` (примерно приедет: ${cabinet.participant.orderEtaLabel})`
+                                            : ''}
                                         </div>
                                         <p className="mt-0.5">
                                           Кнопки выбора дня откроются автоматически, как только
