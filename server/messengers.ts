@@ -500,6 +500,21 @@ const MAIN_MENU_BUTTONS: ButtonRows = [
   ],
 ];
 
+export const ORDER_REMINDER_BUTTONS: ButtonRows = [
+  [
+    { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
+    { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
+  ],
+  [
+    { text: '📅 Закажу сегодня', action: 'ord_plan:today' },
+    { text: '📆 Закажу завтра', action: 'ord_plan:tomorrow' },
+  ],
+  [
+    { text: '⏳ Закажу позже', action: 'ord_plan:later' },
+    { text: '🎁 Кому я дарю', action: 'santa_target' },
+  ],
+];
+
 function toTgKeyboard(rows: ButtonRows): TgInlineKeyboard {
   return {
     inline_keyboard: rows.map((row) =>
@@ -3364,7 +3379,17 @@ async function runUnorderedOrderEscalationTick(): Promise<void> {
   };
 
   let stage: OrderStage | null = null;
-  if (todayIso === '2026-12-12' && hour >= 12) {
+  if (todayIso === '2026-12-12' && hour >= 18) {
+    stage = {
+      token: 'ord_nudge:dec12_eve',
+      build: ({ recNick, recHouse }) => ({
+        title: '🌙 Вечернее напоминание: удобно заказать в выходной',
+        body:
+          `Добрый вечер! Напоминаем, что ваш сосед ${recNick} (${recHouse}) всё ещё ждёт заказа подарка (WB или Ozon, 800–1000 ₽).\n\n` +
+          `Пока выходные, проще спокойно выбрать подарок сегодня вечером или завтра — в понедельник в рабочих делах может быть не до этого. Как закажете, нажмите кнопку ниже!`,
+      }),
+    };
+  } else if (todayIso === '2026-12-12' && hour >= 12) {
     stage = {
       token: 'ord_nudge:dec12',
       build: ({ recNick, recHouse }) => ({
@@ -3372,6 +3397,16 @@ async function runUnorderedOrderEscalationTick(): Promise<void> {
         body:
           `Привет! Напоминаем, что вы дарите подарок соседу ${recNick} (${recHouse}).\n\n` +
           `Выбирать можно любой подарок с WB или Ozon (800–1000 ₽) — подборки были просто для идей. Как закажете, нажмите кнопку ниже!`,
+      }),
+    };
+  } else if (todayIso === '2026-12-13' && hour >= 12) {
+    stage = {
+      token: 'ord_nudge:dec13',
+      build: ({ recNick, recHouse }) => ({
+        title: '📅 Воскресенье — завтра рабочая неделя, закажите сегодня',
+        body:
+          `Привет! Напоминаем про подарок для соседа ${recNick} (${recHouse}).\n\n` +
+          `Завтра уже понедельник и рабочая суета, а до конца основного окна заказов остаётся 2 дня (до 15 дек). Проще оформить заказ на WB или Ozon сегодня в выходной на ПВЗ вашего района без ваших личных заказов — и сразу отметить его кнопкой ниже:`,
       }),
     };
   } else if (todayIso === '2026-12-14' && hour >= 12) {
@@ -3457,13 +3492,7 @@ async function runUnorderedOrderEscalationTick(): Promise<void> {
       participantId: santa.id,
       title,
       body,
-      buttons: [
-        [
-          { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
-          { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
-        ],
-        [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
-      ],
+      buttons: ORDER_REMINDER_BUTTONS,
     });
   }
 }
@@ -4442,6 +4471,78 @@ async function handleBotAction(
         [{ text: '↩️ Назад', action: 'santa_target' }],
       ],
     );
+    return;
+  }
+
+  if (action.startsWith('ord_plan:')) {
+    const planRaw = action.split(':')[1];
+    const planKey = planRaw === 'today' || planRaw === 'tomorrow' ? planRaw : 'later';
+    const rec = await getRecipientForSanta(me);
+    if (!rec) {
+      await sendForMe('🎲 Жеребьёвка ещё не проведена.');
+      return;
+    }
+    if (isGiftOrderedStatus(rec)) {
+      await sendForMe(
+        `Вы уже отметили заказ для ${rec.nick}! Нажмите «🎁 Кому я дарю», чтобы посмотреть текущий статус.`,
+        MAIN_MENU_BUTTONS,
+      );
+      return;
+    }
+
+    const planLabels: Record<'today' | 'tomorrow' | 'later', { short: string; reply: string }> = {
+      today: {
+        short: 'Закажу сегодня',
+        reply:
+          'Отлично, передали организатору, что закажете сегодня! 👍\n\n' +
+          'Как только оформите на WB или Ozon, сразу нажмите кнопку «🛒 Заказал» ниже — иначе круг не сможет перейти к выбору дня выдачи.',
+      },
+      tomorrow: {
+        short: 'Закажу завтра',
+        reply:
+          'Принято, передали организатору, что закажете завтра! 📅\n\n' +
+          'Как оформите заказ на WB или Ozon, обязательно нажмите кнопку ниже, чтобы подтвердить участие:',
+      },
+      later: {
+        short: 'Закажу позже',
+        reply:
+          'Хорошо, передали организатору! ⏳\n\n' +
+          'Главное — успеть оформить до 15 декабря (крайний срок до авто-исключения — 18 дек в 20:00), чтобы подарок доехал до Нового года.',
+      },
+    };
+
+    const todayIso = getKrasnoyarskTodayIso();
+    const dedupeToken = `ord_plan:${planKey}:${todayIso}`;
+    const mask = parseRemindedMask(me.wave_reminded_mask);
+    const alreadySentSameToday = mask.has(dedupeToken);
+    if (!alreadySentSameToday) {
+      await appendWaveRemindedToken(me.id, dedupeToken);
+    }
+
+    await sendForMe(planLabels[planKey].reply, [
+      [
+        { text: '🛒 Заказал на WB', action: 'santa_mp:wb' },
+        { text: '🛒 Заказал на Ozon', action: 'santa_mp:ozon' },
+      ],
+      [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+    ]);
+
+    if (!me.is_test && !alreadySentSameToday) {
+      const meDistrict = normalizeDistrictId(me.district, Number(me.building));
+      const snap = await buildLiveControlSnapshot(meDistrict, me.wave_group_id);
+      const waveLine = snap.waveLabel
+        ? `🔄 Круг: ${snap.waveLabel} — заказали ${snap.waveOrdered} из ${snap.waveTotal}`
+        : `🏠 Вне круга`;
+      void notifyAdminTelegram(
+        `💬 Отклик по напоминанию о заказе!\n` +
+          `👤 Участник: ${me.nick} (${getHouseName(Number(me.building))}, ${snap.districtShort})\n` +
+          `${waveLine}\n` +
+          `📌 Ответ: «${planLabels[planKey].short}»\n` +
+          `🎁 Дарит для: ${rec.nick} (${getHouseName(Number(rec.building))})\n` +
+          `📊 По району заказали: ${snap.districtOrdered} из ${snap.districtActive}`,
+        ADMIN_CONTROL_BUTTONS,
+      );
+    }
     return;
   }
 

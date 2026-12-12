@@ -95,6 +95,7 @@ import {
   isTelegramEnabled,
   notifyAdminTelegram,
   notifyParticipant,
+  ORDER_REMINDER_BUTTONS,
   processConfirmPickedUp,
   formatDrawAssignmentTexts,
   processRecipientBadCode,
@@ -1995,6 +1996,7 @@ async function startServer() {
         title: `Напоминание (${meta.shortName}): закажите подарок до ${ORDER_DEADLINE_LABEL}!`,
         body,
         recommendations: recs,
+        buttons: notOrderedSantas.length > 0 ? ORDER_REMINDER_BUTTONS : undefined,
       });
     });
 

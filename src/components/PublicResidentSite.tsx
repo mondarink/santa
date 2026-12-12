@@ -82,9 +82,9 @@ const HERO_SNOW_CIRCLES = [
 const PAIRING_TARGET_MS = new Date('2026-12-11T09:00:00+07:00').getTime();
 const VIRTUAL_ORDERS_END_MS = new Date('2026-12-13T23:59:59+07:00').getTime();
 const ORDER_WINDOW_END_MS = new Date('2026-12-15T23:59:59+07:00').getTime();
-const PVZ_ARRIVAL_START_MS = new Date('2026-12-14T10:00:00+07:00').getTime();
-const PVZ_ARRIVAL_END_MS = new Date('2026-12-22T21:00:00+07:00').getTime();
-const PICKUP_WINDOW_START_MS = new Date('2026-12-16T12:00:00+07:00').getTime();
+const PVZ_ARRIVAL_START_MS = new Date('2026-12-12T10:00:00+07:00').getTime();
+const PVZ_ARRIVAL_END_MS = new Date('2026-12-21T21:00:00+07:00').getTime();
+const PICKUP_WINDOW_START_MS = new Date('2026-12-13T10:00:00+07:00').getTime();
 const PICKUP_STAGE_SWITCH_MS = new Date('2026-12-19T18:00:00+07:00').getTime();
 const AUTO_EXCLUDE_FALLBACK_MS = new Date('2026-12-18T20:00:00+07:00').getTime();
 const EXCHANGE_END_MS = new Date('2026-12-27T21:00:00+07:00').getTime();
@@ -129,6 +129,9 @@ function computePublicStageProgress(
   total: number;
   percent: number;
   sublabel: string;
+  ordered: number;
+  arrived: number;
+  pickedUp: number;
 } | null {
   if (!heroPaired && nowMs < PAIRING_TARGET_MS) {
     return null;
@@ -164,10 +167,10 @@ function computePublicStageProgress(
       current: orderedDisplay,
       total: totalDisplay,
       percent,
-      sublabel:
-        arrivedDisplay > 0
-          ? `Уже пришло в ПВЗ: ${arrivedDisplay} из ${totalDisplay}`
-          : 'Окно заказов на WB и Ozon открыто до 15 декабря',
+      sublabel: 'Окно заказов на WB и Ozon открыто до 15 декабря',
+      ordered: orderedDisplay,
+      arrived: arrivedDisplay,
+      pickedUp: pickedUpDisplay,
     };
   }
 
@@ -177,24 +180,27 @@ function computePublicStageProgress(
   if (!shouldShowPickupStage) {
     const percent = totalDisplay > 0 ? Math.min(100, Math.round((arrivedDisplay / totalDisplay) * 100)) : 0;
     return {
-      label: 'Пришло в ПВЗ',
+      label: 'Прибыли в ПВЗ',
       current: arrivedDisplay,
       total: totalDisplay,
       percent,
-      sublabel:
-        pickedUpDisplay > 0
-          ? `Заказали: ${orderedDisplay} · Уже получили: ${pickedUpDisplay}`
-          : `Всего заказали подарки: ${orderedDisplay} из ${totalDisplay}`,
+      sublabel: 'Подарки постепенно поступают на пункты выдачи',
+      ordered: orderedDisplay,
+      arrived: arrivedDisplay,
+      pickedUp: pickedUpDisplay,
     };
   }
 
   const percent = totalDisplay > 0 ? Math.min(100, Math.round((pickedUpDisplay / totalDisplay) * 100)) : 0;
   return {
-    label: 'Уже получили подарки',
+    label: 'Уже забрали подарки',
     current: pickedUpDisplay,
     total: totalDisplay,
     percent,
-    sublabel: `Пришло в ПВЗ: ${arrivedDisplay} · Заказали: ${orderedDisplay}`,
+    sublabel: 'Соседи обмениваются QR-кодами и получают подарки',
+    ordered: orderedDisplay,
+    arrived: arrivedDisplay,
+    pickedUp: pickedUpDisplay,
   };
 }
 
@@ -1365,7 +1371,7 @@ export function PublicResidentSite({
                       ))}
                     </div>
                     {stageProgress && (
-                      <div className="mt-2.5 pt-2.5 border-t border-[#E8E2D9] space-y-1.5">
+                      <div className="mt-2.5 pt-2.5 border-t border-[#E8E2D9] space-y-2">
                         <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs font-semibold text-[#1C1917]">
                           <span>{stageProgress.label}</span>
                           <span className="tabular-nums font-bold text-[#BE123C]">
@@ -1378,6 +1384,24 @@ export function PublicResidentSite({
                             style={{ width: `${stageProgress.percent}%` }}
                           />
                         </div>
+                        <div className="grid grid-cols-2 gap-2 pt-0.5">
+                          <div className="bg-[#F8F5EE] border border-[#E8E2D9] rounded-[11px] px-2.5 py-1.5 text-center">
+                            <div className="text-[10px] font-medium text-[#57534E] leading-tight">
+                              Прибыли в ПВЗ
+                            </div>
+                            <div className="text-xs sm:text-sm font-bold text-[#B45309] tabular-nums mt-0.5">
+                              {stageProgress.arrived}
+                            </div>
+                          </div>
+                          <div className="bg-[#F8F5EE] border border-[#E8E2D9] rounded-[11px] px-2.5 py-1.5 text-center">
+                            <div className="text-[10px] font-medium text-[#57534E] leading-tight">
+                              Забрали
+                            </div>
+                            <div className="text-xs sm:text-sm font-bold text-[#15803D] tabular-nums mt-0.5">
+                              {stageProgress.pickedUp}
+                            </div>
+                          </div>
+                        </div>
                         <div className="text-[11px] text-[#57534E] font-medium">
                           {stageProgress.sublabel}
                         </div>
@@ -1385,7 +1409,7 @@ export function PublicResidentSite({
                     )}
                   </div>
                 ) : stageProgress ? (
-                  <div className="max-w-[436px] bg-[#FCFAF6] text-[#1C1917] rounded-[18px] p-3 sm:p-3.5 border border-white/90 shadow-[0_14px_30px_rgba(28,25,23,0.22)] space-y-1.5">
+                  <div className="max-w-[436px] bg-[#FCFAF6] text-[#1C1917] rounded-[18px] p-3 sm:p-3.5 border border-white/90 shadow-[0_14px_30px_rgba(28,25,23,0.22)] space-y-2">
                     <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#1C1917]">
                       <span>{stageProgress.label}</span>
                       <span className="tabular-nums font-bold text-[#BE123C]">
@@ -1397,6 +1421,24 @@ export function PublicResidentSite({
                         className="h-full rounded-full bg-gradient-to-r from-[#D92638] to-[#F59E0B] transition-all duration-500"
                         style={{ width: `${stageProgress.percent}%` }}
                       />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 pt-0.5">
+                      <div className="bg-[#F8F5EE] border border-[#E8E2D9] rounded-[11px] px-2.5 py-1.5 text-center">
+                        <div className="text-[10px] font-medium text-[#57534E] leading-tight">
+                          Прибыли в ПВЗ
+                        </div>
+                        <div className="text-xs sm:text-sm font-bold text-[#B45309] tabular-nums mt-0.5">
+                          {stageProgress.arrived}
+                        </div>
+                      </div>
+                      <div className="bg-[#F8F5EE] border border-[#E8E2D9] rounded-[11px] px-2.5 py-1.5 text-center">
+                        <div className="text-[10px] font-medium text-[#57534E] leading-tight">
+                          Забрали
+                        </div>
+                        <div className="text-xs sm:text-sm font-bold text-[#15803D] tabular-nums mt-0.5">
+                          {stageProgress.pickedUp}
+                        </div>
+                      </div>
                     </div>
                     <div className="text-[11px] text-[#57534E] font-medium">
                       {stageProgress.sublabel}
