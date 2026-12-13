@@ -103,6 +103,7 @@ import {
   processRecipientBadCode,
   processRecipientChooseDay,
   processRecipientFakeCode,
+  processRecipientThankYou,
   processSantaArrivedPvz,
   processSantaNudgeRecipientDay,
   processSantaOrdered,
@@ -749,6 +750,7 @@ async function startServer() {
         waveCodeSubmittedAt: row.wave_code_submitted_at ?? null,
         waveUnlockedAt: row.wave_unlocked_at ?? null,
         freshCodeRequestedAt: row.fresh_code_requested_at ?? null,
+        santaThanksSent: (row.wave_reminded_mask ?? '').split(',').includes('santa_thanks_sent'),
         isTest: Boolean(row.is_test),
       },
       recipient: recRow
@@ -1692,6 +1694,29 @@ async function startServer() {
               'Ура! Подарок получен! С наступающим Новым годом! Загляните в общий чат «Светлого» и расскажите соседям, что пришло и что понравилось — вашему Тайному Санте будет очень приятно!',
           }
         : {}),
+    });
+  });
+
+  // Step 4b+: Recipient sends warm thank-you message to their Santa (and admin live feed)
+  app.post('/api/public/gift/thanks', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+    if (row.is_excluded) {
+      res.status(403).json({ error: 'Ваше участие аннулировано организатором.' });
+      return;
+    }
+    const messageText = typeof req.body?.message === 'string' ? req.body.message : '';
+    const result = await processRecipientThankYou({
+      recipientId: row.id,
+      messageText,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось отправить сообщение.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      message: '💌 Передали ваши тёплые слова вашему Тайному Санте!',
     });
   });
 

@@ -268,6 +268,7 @@ export interface NeighborLookupResponse {
     waveCodeSubmittedAt: string | null;
     waveUnlockedAt: string | null;
     freshCodeRequestedAt: string | null;
+    santaThanksSent?: boolean;
     isTest?: boolean;
   };
   recipient: {

@@ -73,6 +73,7 @@ import {
   getDistrictMeta,
   getDistrictPvzSummary,
   getHouseName,
+  getHouseShortName,
   getKrasnoyarskHour,
   getKrasnoyarskHourMinute,
   getKrasnoyarskTodayIso,
@@ -1509,7 +1510,10 @@ export async function notifyAdminTelegram(
 }
 
 const ADMIN_CONTROL_BUTTONS: ButtonRows = [
-  [{ text: '📊 Сводка по всем кругам', action: 'admin_waves' }],
+  [
+    { text: '📊 Все круги', action: 'admin_waves' },
+    { text: '⏳ Кто не заказал (/dolg)', action: 'admin_dolg' },
+  ],
 ];
 
 function formatWaveLabelForAdmin(waveGroupId: string | null | undefined): string {
@@ -1675,6 +1679,87 @@ async function buildAdminWavesReportText(): Promise<string> {
   }
 
   return lines.join('\n').slice(0, 3900);
+}
+
+function extractLatestOrderPlanLabel(maskStr: string | null | undefined): string | null {
+  const mask = parseRemindedMask(maskStr);
+  let latestDate = '';
+  let latestPlan: string | null = null;
+  for (const token of mask) {
+    if (!token.startsWith('ord_plan:')) continue;
+    const parts = token.split(':');
+    const key = parts[1];
+    const dateIso = parts[2] ?? '';
+    if (dateIso >= latestDate) {
+      latestDate = dateIso;
+      latestPlan =
+        key === 'today'
+          ? 'Закажу сегодня'
+          : key === 'tomorrow'
+            ? 'Закажу завтра'
+            : 'Закажу позже';
+    }
+  }
+  if (!latestPlan) return null;
+  const dm = latestDate.match(/^\d{4}-(\d{2})-(\d{2})$/);
+  return dm ? `${latestPlan} (${dm[2]}.${dm[1]})` : latestPlan;
+}
+
+async function buildAdminDolgReportText(): Promise<string> {
+  const allRows = await getAllParticipantRows();
+  const active = allRows.filter((r) => !r.is_test && !r.is_excluded && !r.is_reserve_santa);
+  const byId = new Map(allRows.map((r) => [r.id, r]));
+
+  const laggards: Array<{
+    district: DistrictId;
+    santa: ParticipantRow;
+    target: ParticipantRow;
+    plan: string | null;
+  }> = [];
+
+  for (const santa of active) {
+    if (!santa.assigned_recipient_id) continue;
+    const target = byId.get(santa.assigned_recipient_id);
+    if (!target || target.covered_by_reserve_id) continue;
+    if (isGiftOrderedStatus(target)) continue;
+    laggards.push({
+      district: normalizeDistrictId(santa.district, Number(santa.building)),
+      santa,
+      target,
+      plan: extractLatestOrderPlanLabel(santa.wave_reminded_mask),
+    });
+  }
+
+  if (laggards.length === 0) {
+    return `🎉 В активных кругах все ${active.length} чел. уже оформили заказы! Должников нет.`;
+  }
+
+  const lines: string[] = [
+    `⏳ Кто ещё НЕ заказал подарок (${laggards.length} из ${active.length} активных):`,
+  ];
+
+  for (const d of DISTRICT_IDS) {
+    const list = laggards.filter((item) => item.district === d);
+    if (list.length === 0) continue;
+    const dMeta = getDistrictMeta(d);
+    lines.push(`\n🏘 ${dMeta.shortName} (${list.length} чел.):`);
+    for (const { santa, target, plan } of list) {
+      const waveShort = santa.wave_group_id ? formatWaveLabelForAdmin(santa.wave_group_id) : 'Вне круга';
+      const linkBadge = santa.telegram_chat_id
+        ? 'ТГ'
+        : santa.max_chat_id
+          ? 'MAX'
+          : '⚠️ нет бота';
+      const planBadge = plan ? `💬 ${plan}` : 'молчит';
+      lines.push(
+        `• ${santa.nick} (${getHouseShortName(Number(santa.building))}, ${waveShort}) → ${target.nick} · ${linkBadge} · ${planBadge}`,
+      );
+    }
+  }
+
+  const full = lines.join('\n');
+  if (full.length <= 3900) return full;
+  return `${full.slice(0, 3830)}\n… и ещё (список обрезан, всего ${laggards.length})`;
 }
 
 function escapeHtml(value: string): string {
@@ -2994,7 +3079,10 @@ export async function processConfirmPickedUp(params: {
     body:
       'Ваш Тайный Санта отметил в приложении WB/Ozon, что подарок уже получен. С наступающим Новым годом!' +
       (recDistrict === 'svetly' ? SVETLY_PICKUP_CHAT_INVITE : ''),
-    buttons: MAIN_MENU_BUTTONS,
+    buttons: [
+      [{ text: '💌 Передать спасибо Санте', action: 'rec_thanks' }],
+      ...MAIN_MENU_BUTTONS,
+    ],
   });
   if (!actor.is_test && !rec.is_test) {
     try {
@@ -3015,6 +3103,58 @@ export async function processConfirmPickedUp(params: {
       console.warn('[Admin Control Feed] Santa picked up notice error:', err);
     }
   }
+  return { ok: true };
+}
+
+export async function processRecipientThankYou(params: {
+  recipientId: string;
+  messageText: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const rec = await getParticipantRowById(params.recipientId);
+  if (!rec) return { ok: false, error: 'Участник не найден.' };
+  if (rec.is_excluded) {
+    return { ok: false, error: 'Ваше участие аннулировано организатором.' };
+  }
+  if (rec.gift_status !== 'picked_up') {
+    return { ok: false, error: 'Сначала подтвердите, что получили подарок.' };
+  }
+  const mask = parseRemindedMask(rec.wave_reminded_mask);
+  if (mask.has('santa_thanks_sent')) {
+    return { ok: false, error: 'Вы уже отправили тёплое спасибо своему Тайному Санте!' };
+  }
+  const cleanText = params.messageText.replace(/\s+/g, ' ').trim().slice(0, 400);
+  if (cleanText.length < 3) {
+    return { ok: false, error: 'Напишите хотя бы пару слов (от 3 символов).' };
+  }
+
+  await appendWaveRemindedToken(rec.id, 'santa_thanks_sent');
+  const recHouse = getHouseName(Number(rec.building));
+  const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
+  const districtShort = getDistrictMeta(recDistrict).shortName;
+  const santa = await getActiveSantaForRecipient(rec);
+
+  if (santa) {
+    await notifyParticipant({
+      participantId: santa.id,
+      title: `💌 Тёплое спасибо от ${rec.nick}!`,
+      body:
+        `Ваш получатель ${rec.nick} (${recHouse}) забрал(а) подарок и передаёт вам:\n\n` +
+        `«${cleanText}»\n\n` +
+        `Спасибо, что подарили новогоднее настроение! 🎄`,
+      buttons: MAIN_MENU_BUTTONS,
+    });
+  }
+
+  if (!rec.is_test && !santa?.is_test) {
+    void notifyAdminTelegram(
+      `💌 СПАСИБО САНТЕ (${districtShort})!\n` +
+        `• От кого: ${rec.nick} (${recHouse})\n` +
+        `• Кому (Санта): ${santa?.nick || '—'}\n` +
+        `• Сообщение: «${cleanText}»`,
+      ADMIN_CONTROL_BUTTONS,
+    ).catch(() => {});
+  }
+
   return { ok: true };
 }
 
@@ -4277,11 +4417,14 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
   }
 
   if (me.gift_status === 'picked_up') {
+    const thanksSent = parseRemindedMask(me.wave_reminded_mask).has('santa_thanks_sent');
     return {
       text:
         '🎉 Вы уже получили свой подарок! С наступающим Новым годом!' +
         (myDistrict === 'svetly' ? SVETLY_PICKUP_CHAT_INVITE : ''),
-      buttons: MAIN_MENU_BUTTONS,
+      buttons: thanksSent
+        ? MAIN_MENU_BUTTONS
+        : [[{ text: '💌 Передать спасибо Санте', action: 'rec_thanks' }], ...MAIN_MENU_BUTTONS],
     };
   }
 
@@ -4314,6 +4457,7 @@ async function handleBotAction(
     channel === 'telegram' &&
     (rawAction === 'admin_test_menu' ||
       rawAction === 'admin_waves' ||
+      rawAction === 'admin_dolg' ||
       rawAction.startsWith('admin_test_draw:'))
   ) {
     const allowed = await isAuthorizedTelegramAdmin(chatId, tgUsername);
@@ -4323,6 +4467,11 @@ async function handleBotAction(
     }
     if (rawAction === 'admin_waves') {
       const report = await buildAdminWavesReportText();
+      await sendTelegramText(chatId, report, toTgKeyboard(ADMIN_CONTROL_BUTTONS));
+      return;
+    }
+    if (rawAction === 'admin_dolg') {
+      const report = await buildAdminDolgReportText();
       await sendTelegramText(chatId, report, toTgKeyboard(ADMIN_CONTROL_BUTTONS));
       return;
     }
@@ -4925,8 +5074,14 @@ async function handleBotAction(
   }
 
   if (action === 'santa_cancel_input') {
+    const wasThanks = me.awaiting_bot_input === 'awaiting_santa_thanks';
     await setAwaitingBotInput(me.id, null);
-    await sendForMe('Хорошо, отменили ввод кода.', MAIN_MENU_BUTTONS);
+    await sendForMe(
+      wasThanks
+        ? 'Хорошо, можно отправить тёплые слова Санте позже из раздела «🎀 Мой подарок».'
+        : 'Хорошо, отменили ввод кода.',
+      MAIN_MENU_BUTTONS,
+    );
     return;
   }
 
@@ -4947,7 +5102,13 @@ async function handleBotAction(
 
   if (action === 'rec_picked_up') {
     if (me.gift_status === 'picked_up') {
-      await sendForMe('Вы уже отметили, что подарок получен! 🎄');
+      const thanksSent = parseRemindedMask(me.wave_reminded_mask).has('santa_thanks_sent');
+      await sendForMe(
+        'Вы уже отметили, что подарок получен! 🎄',
+        thanksSent
+          ? MAIN_MENU_BUTTONS
+          : [[{ text: '💌 Передать спасибо Санте', action: 'rec_thanks' }], ...MAIN_MENU_BUTTONS],
+      );
       return;
     }
     if (me.gift_status !== 'code_sent' && me.gift_status !== 'pickup_day_chosen' && me.gift_status !== 'arrived_pvz') {
@@ -4963,6 +5124,49 @@ async function handleBotAction(
     await sendForMe(
       'Ура! Отметили, что подарок получен. С наступающим Новым годом! 🎄' +
         (myDistrict === 'svetly' ? SVETLY_PICKUP_CHAT_INVITE : ''),
+      [[{ text: '💌 Передать спасибо Санте', action: 'rec_thanks' }], ...MAIN_MENU_BUTTONS],
+    );
+    return;
+  }
+
+  if (action === 'rec_thanks') {
+    if (me.gift_status !== 'picked_up') {
+      await sendForMe('Отправить спасибо Санте можно сразу после получения подарка!');
+      return;
+    }
+    if (parseRemindedMask(me.wave_reminded_mask).has('santa_thanks_sent')) {
+      await sendForMe('💌 Вы уже передали тёплое спасибо своему Тайному Санте!', MAIN_MENU_BUTTONS);
+      return;
+    }
+    for (const c of candidates) {
+      if (c.id !== me.id && c.awaiting_bot_input) {
+        await setAwaitingBotInput(c.id, null);
+      }
+    }
+    await setAwaitingBotInput(me.id, 'awaiting_santa_thanks');
+    await sendForMe(
+      '💌 Напишите следующим сообщением пару тёплых слов или отзыв о подарке — мы сразу передадим их вашему Тайному Санте!\n\nИли выберите готовый ответ кнопкой ниже:',
+      [
+        [{ text: '🎄 Спасибо за чудесный подарок!', action: 'rec_thanks_preset:1' }],
+        [{ text: '🎁 Всё очень понравилось, вы супер!', action: 'rec_thanks_preset:2' }],
+        [{ text: '❌ Не сейчас', action: 'santa_cancel_input' }],
+      ],
+    );
+    return;
+  }
+
+  if (action === 'rec_thanks_preset:1' || action === 'rec_thanks_preset:2') {
+    await setAwaitingBotInput(me.id, null);
+    const presetText =
+      action === 'rec_thanks_preset:1'
+        ? 'Спасибо за чудесный подарок! Очень приятно!'
+        : 'Всё супер, подарок очень понравился! Вы супер!';
+    const res = await processRecipientThankYou({ recipientId: me.id, messageText: presetText });
+    await sendForMe(
+      res.ok
+        ? '💌 Передали ваши тёплые слова вашему Тайному Санте! С наступающим Новым годом! 🎄'
+        : res.error || 'Не удалось отправить сообщение.',
+      MAIN_MENU_BUTTONS,
     );
     return;
   }
@@ -5066,6 +5270,46 @@ async function handlePendingBotCodeInput(
       ],
     );
   }
+  return true;
+}
+
+async function handlePendingBotThanksInput(
+  channel: 'telegram' | 'max',
+  chatId: string,
+  me: ParticipantRow,
+  text: string,
+): Promise<boolean> {
+  if (me.awaiting_bot_input !== 'awaiting_santa_thanks') return false;
+  const candidates =
+    channel === 'telegram'
+      ? await getParticipantsByTelegramChatId(chatId)
+      : await getParticipantsByMaxChatId(chatId);
+  const isMulti = candidates.length > 1 || Boolean(me.is_test);
+  const send = (outText: string, buttons?: ButtonRows) => {
+    const outBtns = buttons ?? MAIN_MENU_BUTTONS;
+    const finalBtns = isMulti ? prefixButtonsForParticipant(me.id, outBtns) : outBtns;
+    return channel === 'telegram'
+      ? sendTelegramText(chatId, outText, toTgKeyboard(finalBtns))
+      : sendMaxText(chatId, outText, finalBtns);
+  };
+
+  const trimmed = text.trim();
+  if (trimmed.length < 3) {
+    await send('Напишите хотя бы пару слов для вашего Санты (или нажмите отмену):', [
+      [{ text: '🎄 Спасибо за чудесный подарок!', action: 'rec_thanks_preset:1' }],
+      [{ text: '❌ Отмена', action: 'santa_cancel_input' }],
+    ]);
+    return true;
+  }
+
+  await setAwaitingBotInput(me.id, null);
+  const res = await processRecipientThankYou({ recipientId: me.id, messageText: trimmed });
+  await send(
+    res.ok
+      ? '💌 Передали ваши тёплые слова вашему Тайному Санте! С наступающим Новым годом! 🎄'
+      : res.error || 'Не удалось отправить сообщение.',
+    MAIN_MENU_BUTTONS,
+  );
   return true;
 }
 
@@ -5503,6 +5747,19 @@ export function startTelegramPolling(): void {
             }
 
             if (
+              (lower === '/dolg' || lower === '/pending') &&
+              (await isAuthorizedTelegramAdmin(chatId, tgFromUsername))
+            ) {
+              const report = await buildAdminDolgReportText();
+              await sendTelegramText(
+                chatId,
+                report,
+                toTgKeyboard(ADMIN_CONTROL_BUTTONS),
+              );
+              continue;
+            }
+
+            if (
               (lower === '/import' || lower === '/import_offers') &&
               (await isAuthorizedTelegramAdmin(chatId, tgFromUsername))
             ) {
@@ -5552,7 +5809,9 @@ export function startTelegramPolling(): void {
               lower === '/testdraw' ||
               lower === '/stats' ||
               lower === '/waves' ||
-              lower === '/circles';
+              lower === '/circles' ||
+              lower === '/dolg' ||
+              lower === '/pending';
 
             const isForwardedFromChannel = Boolean(
               msg.forward_from_chat?.type === 'channel' ||
@@ -5692,6 +5951,14 @@ export function startTelegramPolling(): void {
               }
             }
 
+            const awaitingThanks = tgCandidates.find(
+              (c) => c.awaiting_bot_input === 'awaiting_santa_thanks',
+            );
+            if (!isCommand && awaitingThanks && text) {
+              await handlePendingBotThanksInput('telegram', chatId, awaitingThanks, text);
+              continue;
+            }
+
             const awaitingMe = tgCandidates.find(
               (c) => c.awaiting_bot_input === 'awaiting_wb_code',
             );
@@ -5770,7 +6037,7 @@ export function startTelegramPolling(): void {
                     ]),
                     ...(isAdm
                       ? [
-                          [{ text: '📊 Сводка по всем кругам', action: 'admin_waves' }],
+                          ...ADMIN_CONTROL_BUTTONS,
                           [{ text: '🧪 Тест жеребьёвки 11 дек', action: 'admin_test_menu' }],
                         ]
                       : []),
@@ -5789,7 +6056,7 @@ export function startTelegramPolling(): void {
                     ...startBtns,
                     ...(isAdm
                       ? [
-                          [{ text: '📊 Сводка по всем кругам', action: 'admin_waves' }],
+                          ...ADMIN_CONTROL_BUTTONS,
                           [{ text: '🧪 Тест жеребьёвки 11 дек', action: 'admin_test_menu' }],
                         ]
                       : []),
@@ -5808,7 +6075,7 @@ export function startTelegramPolling(): void {
                       ...MAIN_MENU_BUTTONS,
                       ...(isAdm
                         ? [
-                            [{ text: '📊 Сводка по всем кругам', action: 'admin_waves' }],
+                            ...ADMIN_CONTROL_BUTTONS,
                             [{ text: '🧪 Тест жеребьёвки 11 дек', action: 'admin_test_menu' }],
                           ]
                         : []),
@@ -5820,7 +6087,7 @@ export function startTelegramPolling(): void {
               if (isAdm) {
                 await sendTelegramText(
                   chatId,
-                  'Привет, организатор! Ваш Telegram запомнен для контроля и тестов (@mondarink).\n\nНажмите кнопку ниже, чтобы посмотреть сводку по кругам, или отправьте /waves /stats:',
+                  'Привет, организатор! Ваш Telegram запомнен для контроля (@mondarink).\n\nДоступные команды: /waves (все круги) и /dolg (кто ещё не заказал):',
                   toTgKeyboard([...ADMIN_CONTROL_BUTTONS, ...ADMIN_TEST_DRAW_BUTTONS]),
                 );
                 continue;
@@ -6182,6 +6449,14 @@ export function startMaxPolling(): void {
                 lower.startsWith('/start ') ||
                 text.startsWith('snt_') ||
                 text.startsWith('tg_');
+
+              const awaitingMaxThanks = maxCandidates.find(
+                (c) => c.awaiting_bot_input === 'awaiting_santa_thanks',
+              );
+              if (!isCommand && awaitingMaxThanks && text) {
+                await handlePendingBotThanksInput('max', rawChatId, awaitingMaxThanks, text);
+                continue;
+              }
 
               const awaitingMaxMe = maxCandidates.find(
                 (c) => c.awaiting_bot_input === 'awaiting_wb_code',

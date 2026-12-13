@@ -85,7 +85,7 @@ const VIRTUAL_ORDERS_END_MS = new Date('2026-12-13T23:59:59+07:00').getTime();
 const ORDER_WINDOW_END_MS = new Date('2026-12-15T23:59:59+07:00').getTime();
 const PVZ_ARRIVAL_START_MS = new Date('2026-12-12T10:00:00+07:00').getTime();
 const PVZ_ARRIVAL_END_MS = new Date('2026-12-21T21:00:00+07:00').getTime();
-const PICKUP_WINDOW_START_MS = new Date('2026-12-13T10:00:00+07:00').getTime();
+const PICKUP_WINDOW_START_MS = new Date('2026-12-18T12:00:00+07:00').getTime();
 const PICKUP_STAGE_SWITCH_MS = new Date('2026-12-19T18:00:00+07:00').getTime();
 const AUTO_EXCLUDE_FALLBACK_MS = new Date('2026-12-18T20:00:00+07:00').getTime();
 const EXCHANGE_END_MS = new Date('2026-12-27T21:00:00+07:00').getTime();
@@ -550,6 +550,7 @@ export function PublicResidentSite({
   const [selectedMp, setSelectedMp] = useState<MarketplaceType | null>(null);
   const [selectedPvz, setSelectedPvz] = useState<string>('');
   const [selectedEta, setSelectedEta] = useState<string>('');
+  const [thanksDraft, setThanksDraft] = useState('');
   const [codeInput, setCodeInput] = useState('');
   const [qrPreview, setQrPreview] = useState<string | null>(null);
   const [showResendForm, setShowResendForm] = useState(false);
@@ -3716,7 +3717,7 @@ export function PublicResidentSite({
                                       </div>
                                     </div>
                                   ) : myStatus === 'picked_up' ? (
-                                    <div className="space-y-2 text-xs">
+                                    <div className="space-y-3 text-xs">
                                       <div className="font-semibold text-[#166544]">
                                         Вы уже получили свой подарок! С наступающим Новым годом!
                                       </div>
@@ -3726,6 +3727,64 @@ export function PublicResidentSite({
                                           микрорайона «Светлый» и напишите пару слов соседям (можно с
                                           фото), что именно попалось и что понравилось — вашему Тайному
                                           Санте и всему двору будет очень приятно!
+                                        </div>
+                                      )}
+                                      {cabinet.participant.santaThanksSent ? (
+                                        <div className="p-3 rounded-xl bg-[#F2FBF6] border border-[#CBEBD9] text-[#145339] font-medium">
+                                          💌 Ваши тёплые слова уже переданы вашему Тайному Санте!
+                                        </div>
+                                      ) : (
+                                        <div className="p-3.5 rounded-xl bg-[#FFF8F6] border border-[#F5D6CE] space-y-2.5">
+                                          <div className="font-semibold text-[#181412]">
+                                            💌 Передать тёплое «Спасибо» вашему Тайному Санте
+                                          </div>
+                                          <div className="flex flex-wrap gap-1.5">
+                                            {[
+                                              'Спасибо за чудесный подарок! Очень приятно!',
+                                              'Всё супер, подарок очень понравился! С наступающим!',
+                                            ].map((preset) => (
+                                              <button
+                                                key={preset}
+                                                type="button"
+                                                disabled={actionBusy}
+                                                onClick={() =>
+                                                  callGiftApi(
+                                                    '/api/public/gift/thanks',
+                                                    { message: preset },
+                                                    'Передали ваши тёплые слова Тайному Санте!',
+                                                  )
+                                                }
+                                                className="px-2.5 py-1.5 text-[11px] font-medium text-[#181412] bg-white hover:bg-[#181412] hover:text-white border border-stone-200 rounded-lg transition-colors text-left"
+                                              >
+                                                {preset}
+                                              </button>
+                                            ))}
+                                          </div>
+                                          <div className="flex flex-col sm:flex-row gap-2">
+                                            <input
+                                              type="text"
+                                              value={thanksDraft}
+                                              onChange={(e) => setThanksDraft(e.target.value)}
+                                              maxLength={400}
+                                              placeholder="Или напишите пару слов от себя..."
+                                              className="flex-1 px-3 py-2 text-xs bg-white border border-stone-200 rounded-xl text-[#181412] placeholder:text-stone-400 focus:outline-none focus:border-[#D92638]"
+                                            />
+                                            <button
+                                              type="button"
+                                              disabled={actionBusy || thanksDraft.trim().length < 3}
+                                              onClick={async () => {
+                                                await callGiftApi(
+                                                  '/api/public/gift/thanks',
+                                                  { message: thanksDraft.trim() },
+                                                  'Передали ваши тёплые слова Тайному Санте!',
+                                                );
+                                                setThanksDraft('');
+                                              }}
+                                              className="px-4 py-2 text-xs font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] disabled:opacity-40 rounded-xl whitespace-nowrap"
+                                            >
+                                              Отправить Санте
+                                            </button>
+                                          </div>
                                         </div>
                                       )}
                                     </div>
