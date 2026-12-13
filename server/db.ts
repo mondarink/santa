@@ -117,8 +117,8 @@ function defaultSettings(): EventSettings {
       { id: 'c-1', label: 'Написать анонс в дворовый чат (605 участников)', deadline: 'Сегодня', done: true },
       { id: 'c-2', label: 'Проверить ботов Telegram и MAX перед набором', deadline: 'До 5 дек', done: true },
       { id: 'c-3', label: 'Закрыть запись 10 дек и провести жеребьёвку 11 дек', deadline: '10–11 дек', done: false },
-      { id: 'c-4', label: 'Контроль заказов на WB/Ozon (окно 11–15 дек, авто-срез 18 дек в 20:00)', deadline: '11–18 дек', done: false },
-      { id: 'c-5', label: 'Авто-исключение не заказавших и перенос их подарков подопечным', deadline: '18–27 дек', done: false },
+      { id: 'c-4', label: 'Контроль заказов на WB/Ozon (окно 11–15 дек, авто-срез 15 дек в 23:59)', deadline: '11–15 дек', done: false },
+      { id: 'c-5', label: 'Авто-исключение не заказавших и перенос их подарков подопечным', deadline: '15–27 дек', done: false },
       { id: 'c-6', label: 'Удалить анкеты и личные данные после раздачи', deadline: '28+ дек', done: false },
     ],
     affiliate: {
@@ -745,7 +745,8 @@ export async function getSettings(): Promise<EventSettings> {
   }
   if (
     !parsed.autoExcludeDeadlineIso ||
-    parsed.autoExcludeDeadlineIso === '2026-12-24T20:00:00+07:00'
+    parsed.autoExcludeDeadlineIso === '2026-12-24T20:00:00+07:00' ||
+    parsed.autoExcludeDeadlineIso === '2026-12-18T20:00:00+07:00'
   ) {
     parsed.autoExcludeDeadlineIso = DEFAULT_AUTO_EXCLUDE_ISO;
     changed = true;

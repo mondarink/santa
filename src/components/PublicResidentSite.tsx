@@ -82,12 +82,12 @@ const HERO_SNOW_CIRCLES = [
 
 const PAIRING_TARGET_MS = new Date('2026-12-11T09:00:00+07:00').getTime();
 const VIRTUAL_ORDERS_END_MS = new Date('2026-12-13T23:59:59+07:00').getTime();
-const ORDER_WINDOW_END_MS = new Date('2026-12-15T23:59:59+07:00').getTime();
+const ORDER_WINDOW_END_MS = new Date('2026-12-15T23:59:00+07:00').getTime();
 const PVZ_ARRIVAL_START_MS = new Date('2026-12-12T10:00:00+07:00').getTime();
 const PVZ_ARRIVAL_END_MS = new Date('2026-12-21T21:00:00+07:00').getTime();
 const PICKUP_WINDOW_START_MS = new Date('2026-12-18T12:00:00+07:00').getTime();
 const PICKUP_STAGE_SWITCH_MS = new Date('2026-12-19T18:00:00+07:00').getTime();
-const AUTO_EXCLUDE_FALLBACK_MS = new Date('2026-12-18T20:00:00+07:00').getTime();
+const AUTO_EXCLUDE_FALLBACK_MS = new Date('2026-12-15T23:59:00+07:00').getTime();
 const EXCHANGE_END_MS = new Date('2026-12-27T21:00:00+07:00').getTime();
 
 const VIRTUAL_POOL_BASE = 100;
@@ -218,19 +218,29 @@ function getNextEventCountdown(
       badge: 'Обратный отсчёт',
     };
   }
+  const parsedAutoMs = autoExcludeDeadlineIso ? Date.parse(autoExcludeDeadlineIso) : NaN;
+  const autoExcludeMs = Number.isFinite(parsedAutoMs) ? parsedAutoMs : AUTO_EXCLUDE_FALLBACK_MS;
   if (nowMs < ORDER_WINDOW_END_MS) {
     return {
-      targetMs: ORDER_WINDOW_END_MS,
-      label: 'До конца окна заказов · 15 декабря',
+      targetMs: autoExcludeEnabled !== false ? autoExcludeMs : ORDER_WINDOW_END_MS,
+      label:
+        autoExcludeEnabled !== false
+          ? `До конца окна заказов и авто-среза · ${AUTO_EXCLUDE_DEADLINE_LABEL}`
+          : 'До конца окна заказов · 15 декабря',
       badge: 'Заказ подарка',
     };
   }
-  const parsedAutoMs = autoExcludeDeadlineIso ? Date.parse(autoExcludeDeadlineIso) : NaN;
-  const autoExcludeMs = Number.isFinite(parsedAutoMs) ? parsedAutoMs : AUTO_EXCLUDE_FALLBACK_MS;
   if (autoExcludeEnabled !== false && nowMs < autoExcludeMs) {
+    const customLabel = new Date(autoExcludeMs).toLocaleString('ru-RU', {
+      timeZone: 'Asia/Krasnoyarsk',
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
     return {
       targetMs: autoExcludeMs,
-      label: 'До авто-исключения не заказавших · 18 дек 20:00',
+      label: `До авто-исключения не заказавших · ${customLabel}`,
       badge: 'Защита кругов',
     };
   }
@@ -294,7 +304,7 @@ function buildOverviewSteps(district: DistrictId) {
     },
     {
       num: '04',
-      when: `До ${ORDER_DEADLINE_LABEL} (срез 18 дек)`,
+      when: `До ${AUTO_EXCLUDE_DEADLINE_LABEL}`,
       title: 'Нажмите «Я заказал»',
       short: `Без отметки заказа получение вашего подарка заблокировано, а ${AUTO_EXCLUDE_DEADLINE_LABEL} не заказавшие выбывают.`,
       detail: `Сразу после оплаты заказа на WB или Ozon нажмите «Я заказал подарок» — без этого выбор дня и получение вашего собственного подарка закрыты. Если не подтвердить заказ до ${AUTO_EXCLUDE_DEADLINE_LABEL}, система автоматически исключит из игры и передаст ваш подарок другому соседу.`,
@@ -338,7 +348,7 @@ function buildFaqItems(district: DistrictId) {
     },
     {
       q: 'В каких случаях и в какие даты участник выбывает из игры?',
-      a: `Есть два случая исключения: 1) Автоматически ${AUTO_EXCLUDE_DEADLINE_LABEL} — если вы не заказали подарок соседу и не нажали кнопку «Я заказал подарок» до этого момента (основной срок заказа — 11–${ORDER_DEADLINE_LABEL}, с 16 по 18 декабря идут финальные напоминания). При исключении получение вашего подарка аннулируется, а уже купленный подарок передаётся другому соседу (если заказ всё же висел без отметки — отмените его на WB/Ozon). 2) Вручную организатором на этапе выдачи — за отправку неработающего/фейкового кода или систематическое игнорирование запросов свежего кода. А вот если вы просто не успели зайти в ПВЗ в общий день или опоздали к 14:00 — из игры вас НЕ исключают: перенос на утро безопасен.`,
+      a: `Есть два случая исключения: 1) Автоматически ${AUTO_EXCLUDE_DEADLINE_LABEL} — если вы не заказали подарок соседу и не нажали кнопку «Я заказал подарок» до закрытия окна заказов (11–${ORDER_DEADLINE_LABEL} до 23:59). При исключении получение вашего подарка аннулируется, а уже купленный подарок передаётся другому соседу (если заказ всё же висел без отметки — отмените его на WB/Ozon). 2) Вручную организатором на этапе выдачи — за отправку неработающего/фейкового кода или систематическое игнорирование запросов свежего кода. А вот если вы просто не успели зайти в ПВЗ в общий день или опоздали к 14:00 — из игры вас НЕ исключают: перенос на утро безопасен.`,
     },
     {
       q: 'Что делать, если я не могу пойти в ПВЗ в день большинства?',

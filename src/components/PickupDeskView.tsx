@@ -84,11 +84,11 @@ export function PickupDeskView({
   const districtAutoExcludedAt = districtState?.autoExcludedAt ?? null;
 
   const initialKrasnoyarsk = useMemo(() => {
-    const raw = settings.autoExcludeDeadlineIso || '2026-12-18T20:00:00+07:00';
+    const raw = settings.autoExcludeDeadlineIso || '2026-12-15T23:59:00+07:00';
     const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(raw);
     return {
-      date: match?.[1] ?? '2026-12-18',
-      time: match?.[2] ?? '20:00',
+      date: match?.[1] ?? '2026-12-15',
+      time: match?.[2] ?? '23:59',
     };
   }, [settings.autoExcludeDeadlineIso]);
 
