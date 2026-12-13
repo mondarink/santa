@@ -161,9 +161,14 @@ export function OverviewPlaybook({
 
   const svetlyCount = mainParticipants.filter((p) => p.district === 'svetly').length;
   const preobrazCount = mainParticipants.filter((p) => p.district === 'preobrazhensky').length;
+  const activeMain = mainParticipants.filter((p) => !p.isExcluded);
   const orderedCount = mainParticipants.filter(
     (p) => p.giftStatus !== 'pending' && !(p.giftStatus === 'issue' && !p.orderMarketplace),
   ).length;
+  const arrivedCount = activeMain.filter((p) =>
+    ['arrived_pvz', 'pickup_day_chosen', 'code_sent', 'picked_up'].includes(p.giftStatus),
+  ).length;
+  const pickedUpCount = activeMain.filter((p) => p.giftStatus === 'picked_up').length;
   const anyPaired = DISTRICT_IDS.some((d) => Boolean(settings.districts?.[d]?.pairedAt));
 
   const waveStats = (() => {
@@ -176,8 +181,9 @@ export function OverviewPlaybook({
       activeWaves.set(p.waveGroupId, list);
     }
     let fullyOrdered = 0;
+    let fullyArrived = 0;
     for (const members of activeWaves.values()) {
-      const ok =
+      const okOrdered =
         members.length > 0 &&
         members.every((m) => {
           const t = m.assignedRecipientId ? byId.get(m.assignedRecipientId) : undefined;
@@ -187,9 +193,16 @@ export function OverviewPlaybook({
             (t.giftStatus !== 'pending' && !(t.giftStatus === 'issue' && !t.orderMarketplace))
           );
         });
-      if (ok) fullyOrdered += 1;
+      if (okOrdered) fullyOrdered += 1;
+
+      const okArrived =
+        members.length > 0 &&
+        members.every((m) =>
+          ['arrived_pvz', 'pickup_day_chosen', 'code_sent', 'picked_up'].includes(m.giftStatus),
+        );
+      if (okArrived) fullyArrived += 1;
     }
-    return { total: activeWaves.size, fullyOrdered };
+    return { total: activeWaves.size, fullyOrdered, fullyArrived };
   })();
 
   const toggleDistrictRegistration = async (d: DistrictId) => {
@@ -249,7 +262,7 @@ export function OverviewPlaybook({
   return (
     <div className="space-y-6">
       {/* KPI Strip */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="text-xs font-medium text-slate-500">Участников в базе</div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
@@ -285,6 +298,23 @@ export function OverviewPlaybook({
           {anyPaired && waveStats.total > 0 && (
             <div className="mt-1.5 text-xs font-semibold text-emerald-700 tabular-nums">
               Волн купили полностью: {waveStats.fullyOrdered} из {waveStats.total}
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="text-xs font-medium text-slate-500">Подарки в ПВЗ</div>
+          <div className="mt-2 flex items-baseline justify-between gap-2">
+            <span className="text-2xl font-bold text-slate-900 tabular-nums">
+              {anyPaired ? `${arrivedCount} / ${activeMain.length}` : 'До 11 дек'}
+            </span>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {anyPaired ? `забрали: ${pickedUpCount}` : 'ждём жеребьёвку'}
+            </span>
+          </div>
+          {anyPaired && waveStats.total > 0 && (
+            <div className="mt-1.5 text-xs font-semibold text-amber-700 tabular-nums">
+              Волн полностью в ПВЗ: {waveStats.fullyArrived} из {waveStats.total}
             </div>
           )}
         </div>
