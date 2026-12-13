@@ -2102,7 +2102,7 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
         body:
           `Большинство участников вашей волны выбрало день: ${agreedLabel}.\n\n` +
           `📌 Что делать дальше (без лишних проблем):\n` +
-          `1. ${isTodayMorningReady ? 'Прямо сейчас (до 14:00)' : `Утром ${agreedLabel} (напоминание придёт в 09:00, сдать нужно до 14:00)`} не нужно идти в ПВЗ — просто откройте приложение WB/Ozon ПРЯМО В ЭТОТ ДЕНЬ и отправьте свежий код выдачи для вашего получателя с телефона.\n` +
+          `1. ${isTodayMorningReady ? 'Прямо сейчас (ПВЗ открыты до 21:00)' : `Утром ${agreedLabel} (напоминание придёт в 09:00)`} не нужно идти в ПВЗ — просто откройте приложение WB/Ozon ПРЯМО В ЭТОТ ДЕНЬ и отправьте свежий код выдачи для вашего получателя с телефона (чем раньше, тем быстрее откроются подарки).\n` +
           (isTodayMorningReady
             ? ''
             : `⚠️ НЕ делайте скриншот QR и НЕ сохраняйте код заранее — на WB/Ozon он меняется каждые сутки!\n`) +
@@ -2120,10 +2120,10 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
         title: `📅 День вашей волны — СЕГОДНЯ (${agreedLabel})!`,
         body:
           `Все выбрали день выдачи: ${agreedLabel}!\n\n` +
-          `📌 Что делать сейчас (до 14:00):\n` +
+          `📌 Что делать сейчас (чем раньше — тем быстрее откроются подарки, ПВЗ до 21:00):\n` +
           `1. Проверьте, что на этом ПВЗ нет ваших личных заказов.\n` +
           `2. Откройте приложение WB/Ozon ПРЯМО СЕЙЧАС (не берите старый скриншот, код меняется каждый день!) и отправьте свежий сегодняшний код кнопкой ниже.\n` +
-          `3. Как только все в кругу сдадут коды — подарки откроются всем одновременно!`,
+          `3. Как только все в группе сдадут коды — подарки откроются всем одновременно!`,
         buttons: [
           [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
           [{ text: '⏳ Заберу свои покупки позже', action: 'santa_personal_later' }],
@@ -2134,11 +2134,11 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
         participantId: m.id,
         title: `📅 Общий день выдачи зафиксирован: ${agreedLabel}`,
         body:
-          `Голосование завершено — ваша волна выбрала ${agreedLabel}!\n\n` +
+          `Голосование завершено — ваша группа выбрала ${agreedLabel}!\n\n` +
           `📌 Что делать дальше:\n` +
           `1. Сейчас ничего отправлять и сохранять НЕ нужно!\n` +
           `⚠️ НЕ делайте скриншот QR-кода заранее: на WB и Ozon коды выдачи обновляются каждые сутки, старый скриншот потом не сработает.\n` +
-          `2. Утром ${agreedLabel} в 09:00 бот сам пришлёт напоминание: откроете приложение в этот день, отправите свежий код до 14:00, и когда сдадут все — подарки откроются одновременно!`,
+          `2. Утром ${agreedLabel} в 09:00 бот сам пришлёт напоминание: откроете приложение в этот день, отправите свежий код (чем быстрее, тем раньше заберёте, ПВЗ до 21:00), и когда сдадут все — подарки откроются одновременно!`,
         buttons: MAIN_MENU_BUTTONS,
       });
     }
@@ -2228,7 +2228,7 @@ export async function evaluateWaveReadiness(waveGroupId: string): Promise<void> 
         `📌 Как всё будет происходить дальше:\n` +
         `1. Выберите удобный день кнопками ниже (победит большинство).\n` +
         `2. ⚠️ НЕ делайте скриншот QR-кода заранее! На WB/Ozon код меняется каждые сутки.\n` +
-        `3. В день выдачи бот сам напомнит утром: тогда откроете WB/Ozon и сдадите свежий сегодняшний код (до 14:00), и подарки откроются всем одновременно!\n` +
+        `3. В день выдачи бот сам напомнит утром: тогда откроете WB/Ozon и сдадите свежий сегодняшний код (чем раньше — тем быстрее откроются подарки, ПВЗ работают до 21:00), и они откроются всем одновременно!\n` +
         `(Если выбранный день вам не подойдёт — сдадите код с телефона, а свой подарок заберёте на следующий день, запросив свежий код дома с утра.)`,
       buttons: [
         [{ text: `📅 День 1: ${day1Label}`, action: 'wave_vote:day1' }],
@@ -3213,6 +3213,10 @@ export async function runWaveSchedulerTick(options?: {
     | 'tick_1200'
     | 'tick_1330'
     | 'tick_1405'
+    | 'tick_1700'
+    | 'tick_1930_nudge'
+    | 'tick_2130'
+    | 'tick_2200'
     | 'tick_1930'
     | 'tick_4d'
     | 'tick_fresh2h';
@@ -3294,7 +3298,7 @@ export async function runWaveSchedulerTick(options?: {
     }
   }
 
-  // 2. Wave Pickup Day schedule (09:00, 12:00, 13:30, 14:05 cutoff)
+  // 2. Wave Pickup Day schedule (09:00, 12:00, 13:45 требовательный к 14:00, 17:00, 19:00, 22:00 nightly reset after 21:00 PVZ close)
   const freshWaveRows = options?.simulatePhase ? await getAllParticipantRows() : allRows;
   const freshActive = freshWaveRows.filter((r) => {
     if (r.is_excluded || r.is_reserve_santa) return false;
@@ -3328,24 +3332,38 @@ export async function runWaveSchedulerTick(options?: {
     if (isUnlocked) continue;
 
     const dayDue = sim
-      ? ['tick_0900', 'tick_1200', 'tick_1330', 'tick_1405'].includes(sim)
+      ? ['tick_0900', 'tick_1200', 'tick_1330', 'tick_1405', 'tick_1700', 'tick_1930_nudge', 'tick_2130', 'tick_2200'].includes(sim)
       : agreedDate <= todayIso;
     if (!dayDue) continue;
 
-    const do1405 = sim === 'tick_1405' || (!sim && (hour > 14 || (hour === 14 && minute >= 5)));
-    const do1330 = sim === 'tick_1330' || (!sim && !do1405 && (hour > 13 || (hour === 13 && minute >= 30)));
-    const do1200 = sim === 'tick_1200' || (!sim && !do1405 && !do1330 && hour >= 12);
-    const do0900 = sim === 'tick_0900' || (!sim && !do1405 && !do1330 && !do1200 && hour >= 9);
+    const do2200 =
+      sim === 'tick_2200' ||
+      sim === 'tick_2130' ||
+      sim === 'tick_1405' ||
+      (!sim && hour >= 22);
+    const do1900Nudge =
+      sim === 'tick_1930_nudge' ||
+      (!sim && !do2200 && hour >= 19);
+    const do1700 = sim === 'tick_1700' || (!sim && !do2200 && !do1900Nudge && hour >= 17);
+    const do1345 =
+      sim === 'tick_1330' ||
+      (!sim && !do2200 && !do1900Nudge && !do1700 && (hour > 13 || (hour === 13 && minute >= 45)));
+    const do1200 =
+      sim === 'tick_1200' ||
+      (!sim && !do2200 && !do1900Nudge && !do1700 && !do1345 && hour >= 12);
+    const do0900 =
+      sim === 'tick_0900' ||
+      (!sim && !do2200 && !do1900Nudge && !do1700 && !do1345 && !do1200 && hour >= 9);
 
-    if (do1405) {
-      const alreadyCutoff = members.every((m) => parseRemindedMask(m.wave_reminded_mask).has(`cutoff1405:${todayIso}`));
+    if (do2200) {
+      const alreadyCutoff = members.every((m) => parseRemindedMask(m.wave_reminded_mask).has(`cutoff2200:${todayIso}`));
       if (!alreadyCutoff) {
         const laggardSantas: string[] = [];
         const honestSantas: ParticipantRow[] = [];
         const lazySantas: ParticipantRow[] = [];
 
         for (const recMember of members) {
-          await appendWaveRemindedToken(recMember.id, `cutoff1405:${todayIso}`);
+          await appendWaveRemindedToken(recMember.id, `cutoff2200:${todayIso}`);
           const santaForRec = recMember.covered_by_reserve_id
             ? freshById.get(recMember.covered_by_reserve_id)
             : santaByRecId.get(recMember.id);
@@ -3374,10 +3392,10 @@ export async function runWaveSchedulerTick(options?: {
         for (const h of honestSantas) {
           await notifyParticipant({
             participantId: h.id,
-            title: '🔒 Отсечка 14:05 — поход перенесён на завтра',
+            title: '🌙 22:00 — ПВЗ уже закрылись, переносим на завтра',
             body:
-              `Не все участники волны успели сдать код до 14:00, поэтому ваш утренний код НЕ был показан получателю и обнулён.\n\n` +
-              `Выдача волны автоматически перенесена на завтра (${tomorrowLabel}). Ничего страшного — завтра утром отправите свежий код!`,
+              `Не все участники группы успели отправить код сегодня (ПВЗ работают до 21:00), поэтому ваш сегодняшний код НЕ был показан получателю и обнулён в 22:00, чтобы не устарел за ночь.\n\n` +
+              `Выдача перенесена на завтра (${tomorrowLabel}). Завтра с 09:00 отправьте свежий код!`,
             buttons: MAIN_MENU_BUTTONS,
           });
           actionsTriggered += 1;
@@ -3385,10 +3403,10 @@ export async function runWaveSchedulerTick(options?: {
         for (const l of lazySantas) {
           await notifyParticipant({
             participantId: l.id,
-            title: '⚠️ Вы пропустили отсечку 14:00!',
+            title: '⚠️ День выдачи закончился — группа ждёт ваш код завтра!',
             body:
-              `Из-за того, что ваш код выдачи не был отправлен до 14:00, выдача всей волны перенесена на завтра (${tomorrowLabel}).\n\n` +
-              `Пожалуйста, обязательно отправьте код завтра утром до 14:00, иначе организатор исключит вас из игры!`,
+              `ПВЗ уже закрылись (работают до 21:00), а ваш код так и не пришёл до 22:00. Чтобы ни у кого не осталось вчерашних нерабочих кодов, сегодняшние коды сброшены, а выдача всей группы перенесена на завтра (${tomorrowLabel}).\n\n` +
+              `Пожалуйста, завтра с 09:00 отправьте свежий код как можно раньше — остальные соседи уже сдали свои и очень ждут!`,
             buttons: [
               [{ text: '🔑 Отправить код (завтра утром)', action: 'santa_target' }],
             ],
@@ -3396,9 +3414,9 @@ export async function runWaveSchedulerTick(options?: {
           actionsTriggered += 1;
         }
         await notifyAdminTelegram(
-          `⏰ Отсечка 14:05 по волне ${waveId}:\n• Код не сдали: ${laggardSantas.join(', ') || '—'}\n• Введённые коды честных сброшены без утечки, волна перенесена на ${tomorrowLabel}.`,
+          `⏰ Ночной сброс 22:00 по группе ${waveId} (ПВЗ до 21:00):\n• Код не сдали: ${laggardSantas.join(', ') || '—'}\n• Коды остальных сброшены без утечки, перенос на ${tomorrowLabel}.`,
         );
-        summary.push(`Отсечка 14:05 по ${waveId}: перенос на ${tomorrowLabel}, не сдали: ${laggardSantas.join(', ')}`);
+        summary.push(`Сброс 22:00 по ${waveId}: перенос на ${tomorrowLabel}, не сдали: ${laggardSantas.join(', ')}`);
       }
       continue;
     }
@@ -3415,27 +3433,56 @@ export async function runWaveSchedulerTick(options?: {
       const mpLabel = formatMarketplaceLabel(target.order_marketplace);
       const pvz = target.order_pvz_address || 'ПВЗ';
 
-      if (do1330 && !mask.has(`cutoff1330:${todayIso}`)) {
-        await appendWaveRemindedToken(santaForRec.id, `cutoff1330:${todayIso}`);
+      if (do1900Nudge && !mask.has(`cutoff1930:${todayIso}`)) {
+        await appendWaveRemindedToken(santaForRec.id, `cutoff1930:${todayIso}`);
         await notifyParticipant({
           participantId: santaForRec.id,
-          title: '⏳ Осталось 30 минут (до 14:00) — вся волна ждёт только вас!',
+          title: '🔥 Срочно: до закрытия ПВЗ (21:00) осталось 2 часа!',
           body:
-            `Пожалуйста, откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС (не используйте старый скриншот — нужен свежий сегодняшний код!) и отправьте код для ${target.nick} (ПВЗ: ${pvz}).\n` +
-            `Если до 14:05 не сдать код, отсечка автоматически сбросит сейф и перенесёт выдачу всей волны на завтра.`,
+            `Вся ваша группа до сих пор не может забрать подарки, потому что не хватает только вашего кода для ${target.nick} (${mpLabel}, ${pvz})!\n\n` +
+            `Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС и отправьте свежий код — до закрытия ПВЗ (21:00) ещё успеете все!\n` +
+            `(В 22:00 сегодняшние коды обнулятся на ночь, и вся группа потеряет день до завтра.)`,
+          buttons: [
+            [{ text: '🔑 Отправить код прямо сейчас', action: 'santa_send_code' }],
+          ],
+        });
+        actionsTriggered += 1;
+        summary.push(`Срочный пинок 19:00 для ${santaForRec.nick}`);
+      } else if (do1700 && !mask.has(`cutoff1700:${todayIso}`)) {
+        await appendWaveRemindedToken(santaForRec.id, `cutoff1700:${todayIso}`);
+        await notifyParticipant({
+          participantId: santaForRec.id,
+          title: '🚨 17:00 — вся группа ждёт только ваш код!',
+          body:
+            `Соседи из вашей группы уже отправили свои коды и ждут, пока приедет последний — ваш для ${target.nick} (${mpLabel}, ${pvz}).\n\n` +
+            `Рабочий день заканчивается, ПВЗ открыты до 21:00 — пожалуйста, откройте ${mpLabel} и скиньте свежий сегодняшний код прямо сейчас, чтобы все успели забрать подарки вечером!`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
           ],
         });
         actionsTriggered += 1;
-        summary.push(`Пинок 13:30 для ${santaForRec.nick}`);
+        summary.push(`Вечерний пинок 17:00 для ${santaForRec.nick}`);
+      } else if (do1345 && !mask.has(`cutoff1330:${todayIso}`)) {
+        await appendWaveRemindedToken(santaForRec.id, `cutoff1330:${todayIso}`);
+        await notifyParticipant({
+          participantId: santaForRec.id,
+          title: '⏰ Уже почти 14:00 — не задерживайте всю группу!',
+          body:
+            `Остальные участники уже сдают коды, а вы ещё не отправили код для ${target.nick} (ПВЗ: ${pvz}).\n\n` +
+            `Откройте ${mpLabel} ПРЯМО СЕЙЧАС и отправьте свежий сегодняшний код — чем быстрее сдадите, тем скорее вся группа сможет забрать подарки сегодня днём!`,
+          buttons: [
+            [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
+          ],
+        });
+        actionsTriggered += 1;
+        summary.push(`Требовательный дожим 13:45 для ${santaForRec.nick}`);
       } else if (do1200 && !mask.has(`cutoff1200:${todayIso}`)) {
         await appendWaveRemindedToken(santaForRec.id, `cutoff1200:${todayIso}`);
         await notifyParticipant({
           participantId: santaForRec.id,
-          title: '🔔 Ждём ваш свежий код выдачи к 14:00',
+          title: '🔔 Полдень — вся группа ждёт ваш код выдачи!',
           body:
-            `Другие участники волны уже сдают коды в сейф. Откройте ${mpLabel} ПРЯМО СЕЙЧАС (возьмите сегодняшний актуальный код, не старый скриншот) и отправьте для ${target.nick} (${pvz}), чтобы открыть подарки всей волне!`,
+            `Другие участники уже отправляют коды. Пожалуйста, откройте ${mpLabel} ПРЯМО СЕЙЧАС (не используйте старый скриншот — нужен сегодняшний код!) и отправьте для ${target.nick} (${pvz}). Чем быстрее сдадите, тем раньше откроются подарки!`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
           ],
@@ -3446,11 +3493,11 @@ export async function runWaveSchedulerTick(options?: {
         await appendWaveRemindedToken(santaForRec.id, `day0900:${todayIso}`);
         await notifyParticipant({
           participantId: santaForRec.id,
-          title: `☀️ Доброе утро! Сегодня день выдачи вашей волны (${target.pickup_day_label || todayIso})`,
+          title: `☀️ Доброе утро! Сегодня день выдачи вашей группы (${target.pickup_day_label || todayIso})`,
           body:
             `⚠️ Важно: на ПВЗ ${mpLabel} (${pvz}) не должно быть ваших личных заказов!\n\n` +
-            `Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС и отправьте свежий сегодняшний код (не используйте вчерашний скриншот — коды обновляются каждый день!) до 14:00.\n` +
-            `Когда все в волне сдадут коды, ваш собственный код откроется одновременно со всеми!`,
+            `Откройте приложение ${mpLabel} и отправьте свежий сегодняшний код (не берите вчерашний скриншот — коды меняются каждый день!).\n` +
+            `Чем раньше все сдадут коды, тем быстрее откроются подарки (ПВЗ работают до 21:00).`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
             [{ text: '⏳ Заберу своё позже', action: 'santa_personal_later' }],
@@ -3462,7 +3509,7 @@ export async function runWaveSchedulerTick(options?: {
     }
   }
 
-  // 3. Evening 19:30 unpicked reminder (Ситуация 3 — просить свежий код утром ДОМА, не у ПВЗ!)
+  // 3. Evening 19:30 unpicked reminder (ПВЗ работают до 21:00 — просить свежий код утром ДОМА, не у ПВЗ!)
   const do1930 = sim === 'tick_1930' || (!sim && (hour > 19 || (hour === 19 && minute >= 30)));
   if (do1930) {
     for (const r of freshActive) {
@@ -3667,7 +3714,7 @@ async function runUnorderedOrderEscalationTick(): Promise<void> {
   }
 }
 
-// Background scheduler for wave voting timeouts, 09:00/12:00/13:30/14:05 cutoff, 19:30 evening, 4d delivery & 2h SLA
+// Background scheduler for wave voting timeouts, 09:00/12:00/13:45/17:00/19:00 nudges & 22:00 reset, 19:30 evening, 4d delivery & 2h SLA
 let reminderLoopStarted = false;
 export function startPickupDayReminderLoop(): void {
   if (reminderLoopStarted) return;
@@ -3791,7 +3838,7 @@ export function formatDrawAssignmentTexts(params: {
     `  — WB: ${wbSummary}\n` +
     `  — Ozon: ${ozonSummary}\n` +
     `• Выбирайте ПВЗ, где нет ваших личных покупок.\n` +
-    `• Когда посылки волны приедут, выберете день выдачи, а утром до 14:00 откроются коды.\n` +
+    `• Когда посылки группы приедут, выберете день выдачи и загрузите коды — чем быстрее, тем раньше откроются подарки (ПВЗ до 21:00).\n` +
     `⚠️ После заказа нажмите «Я заказал» ниже (иначе исключение ${AUTO_EXCLUDE_DEADLINE_LABEL}).` +
     (params.recommendationsCount > 0
       ? `\n\n👇 Варианты подарка под анкету:`
@@ -3811,7 +3858,7 @@ export function formatDrawAssignmentTexts(params: {
     `  — <b>WB:</b> ${escapeTgHtml(wbSummary)}\n` +
     `  — <b>Ozon:</b> ${escapeTgHtml(ozonSummary)}\n` +
     `• Выбирайте ПВЗ, где нет ваших личных покупок.\n` +
-    `• Когда посылки волны приедут, выберете день выдачи, а утром до 14:00 откроются коды.\n` +
+    `• Когда посылки группы приедут, выберете день выдачи и загрузите коды — чем быстрее, тем раньше откроются подарки (ПВЗ до 21:00).\n` +
     `⚠️ После заказа нажмите «Я заказал» ниже (иначе исключение ${escapeTgHtml(AUTO_EXCLUDE_DEADLINE_LABEL)}).</blockquote>` +
     (params.recommendationsCount > 0
       ? `\n\n👇 <b>Варианты подарка под анкету:</b>`
@@ -4196,7 +4243,7 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         text:
           baseCard +
           `🔐 Вы уже сдали код выдачи в сейф волны (${waveSummary ? `${waveSummary.submittedCount}/${waveSummary.totalMembers}` : '1'})!\n\n` +
-          `📌 Что дальше: просто ждите — как только последний участник волны сдаст свой код (до 14:00), подарки откроются всем одновременно и ваш код сразу придёт в раздел «🎀 Мой подарок»!`,
+          `📌 Что дальше: просто ждите — как только последний участник группы сдаст свой код (ПВЗ работают до 21:00), подарки откроются всем одновременно и ваш код сразу придёт в раздел «🎀 Мой подарок»!`,
         buttons: MAIN_MENU_BUTTONS,
       };
     }
@@ -4366,7 +4413,7 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
           `🔐 Кодов в сейфе волны: ${wave.submittedCount} из ${wave.totalMembers}.\n\n` +
           (wave.recipientCodeSubmitted
             ? 'Код для вас уже в сейфе! Подарки откроются всем одновременно, как только сдадут все.'
-            : 'Утром выбранного дня до 14:00 собираем коды со всех участников волны и открываем их одновременно!'),
+            : 'В выбранный день чем быстрее все сдадут коды, тем раньше они откроются одновременно (ПВЗ работают до 21:00)!'),
         buttons: [
           ...(!wave.myCodeSubmitted
             ? [[{ text: '🔑 Отправить код получателю', action: 'santa_send_code' }]]
@@ -4609,7 +4656,7 @@ async function handleBotAction(
 
   if (action === 'santa_personal_later') {
     await sendForMe(
-      '✅ Отлично! Напомним: как будете готовы сдать код выдачи (до 14:00) — нажмите кнопку ниже.',
+      '✅ Отлично! Напомним: как будете готовы сдать код выдачи (чем быстрее, тем лучше; ПВЗ до 21:00) — нажмите кнопку ниже.',
       [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
     );
     return;
