@@ -355,11 +355,11 @@ export function PickupDeskView({
               }
               className="rounded border-slate-300 text-orange-600 focus:ring-orange-500"
             />
-            <span>Авто-срез включён</span>
+            <span>Авто-исключение включено</span>
           </label>
 
           <div className="flex items-center gap-2 text-xs">
-            <span className="text-slate-500">Дедлайн (Красноярск):</span>
+            <span className="text-slate-500">Крайний срок (Красноярск):</span>
             <input
               type="date"
               value={deadlineDate}
@@ -383,7 +383,7 @@ export function PickupDeskView({
                   await onUpdateSettings({
                     autoExcludeDeadlineIso: `${deadlineDate}T${deadlineTime}:00+07:00`,
                   });
-                  setSweepReport('Дата автоматического среза сохранена.');
+                  setSweepReport('Дата авто-исключения сохранена.');
                 } finally {
                   setSavingAutomation(false);
                 }
@@ -402,7 +402,7 @@ export function PickupDeskView({
                 onClick={() => setConfirmSweep(true)}
                 className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-40 rounded-lg transition-colors"
               >
-                Запустить срез и перенос подарков сейчас
+                Исключить не заказавших и перенести подарки сейчас
               </button>
             ) : (
               <div className="flex items-center gap-2 bg-red-50 border border-red-200 rounded-lg px-3 py-1.5">
@@ -445,7 +445,7 @@ export function PickupDeskView({
           <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
             <span>
               {sweepReport ||
-                `Автоматический срез (${districtMeta.shortName}) выполнен: ${new Date(districtAutoExcludedAt!).toLocaleString('ru-RU', { timeZone: 'Asia/Krasnoyarsk' })} (КРСК)`}
+                `Авто-исключение (${districtMeta.shortName}) выполнено: ${new Date(districtAutoExcludedAt!).toLocaleString('ru-RU', { timeZone: 'Asia/Krasnoyarsk' })} (КРСК)`}
             </span>
             {districtAutoExcludedAt && (
               <button

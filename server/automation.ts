@@ -485,8 +485,8 @@ export async function excludeAndSpliceBatch(
             : `Организатор исключил вас из игры, так как заказ соседу не был отмечен до ${ORDER_DEADLINE_LABEL}.\n`) +
           `━━━━━━━━━━━━━━\n\n` +
           (movedToNick
-            ? 'Ваш входящий подарок автоматически перенесён другому участнику, выдача для вас закрыта.'
-            : 'Ваш даритель получил уведомление не заказывать подарок, выдача для вас закрыта.') +
+            ? 'Подарок, который должен был приехать к вам, автоматически передан другому участнику, получение для вас закрыто.'
+            : 'Ваш даритель получил уведомление не заказывать подарок, получение для вас закрыто.') +
           '\n\n💡 Если вы всё-таки успели оформить товар для соседа на WB/Ozon — просто отмените заказ в приложении маркетплейса или не забирайте посылку, деньги вернутся на карту автоматически.\n\nЕсли произошла ошибка — напишите @mondarink.',
       }),
     );
@@ -678,7 +678,7 @@ export async function runAutoExcludeSweep(options: {
           templateTitle:
             options.triggeredBy === 'auto'
               ? `Авто-исключение и перенос (${dName})`
-              : `Ручной срез не заказавших (${dName})`,
+              : `Исключение не заказавших (${dName})`,
           message: `Район ${dName}. Исключено: ${res.excludedNicks.join(', ')}. Перенесено заказов: ${res.transferredCount}, переключено дарителей: ${res.reassignedCount}.`,
           recipientCount: res.excludedCount,
           telegramSentCount: res.excludedCount,
@@ -687,14 +687,14 @@ export async function runAutoExcludeSweep(options: {
         });
 
         await notifyAdminTelegram(
-          `🤖 ${options.triggeredBy === 'auto' ? 'Авто-исключение по дедлайну' : 'Срез не заказавших'} (${dName}) выполнен!\n` +
-            `• Исключено молчунов: ${res.excludedCount} (${res.excludedNicks.join(', ')})\n` +
+          `🤖 ${options.triggeredBy === 'auto' ? 'Авто-исключение по сроку заказа' : 'Исключение не заказавших'} (${dName}) выполнено!\n` +
+            `• Исключено не заказавших: ${res.excludedCount} (${res.excludedNicks.join(', ')})\n` +
             `• Перенесено готовых подарков: ${res.transferredCount}\n` +
             `• Переключено дарителей: ${res.reassignedCount}`,
         );
       } else if (options.triggeredBy === 'auto') {
         await notifyAdminTelegram(
-          `🤖 Авто-проверка дедлайна (${dName}) выполнена: все активные Санты уже заказали подарки! 🎄`,
+          `🤖 Авто-проверка срока заказов (${dName}) выполнена: все активные Санты уже заказали подарки! 🎄`,
         );
       }
     }
