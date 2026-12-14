@@ -415,3 +415,68 @@ export function buildWaitingRecipientReassuranceMessage(
       `Так что без подарка вы точно не останетесь — главное, чтобы ваш собственный заказ для соседа тоже был оформлен вовремя. Как только статус обновится, бот сразу пришлёт уведомление!`,
   };
 }
+
+interface ParsedYardAddress {
+  street: 'podzolkova' | 'lomako' | 'aviatorov' | 'other';
+  num: number;
+  letter: string;
+  korpus: number;
+}
+
+function parseYardAddress(raw: string): ParsedYardAddress {
+  const clean = raw.toLowerCase().replace(/ё/g, 'е').trim();
+  const street: ParsedYardAddress['street'] = /ломако/.test(clean)
+    ? 'lomako'
+    : /авиатор/.test(clean)
+      ? 'aviatorov'
+      : /подзолков/.test(clean) || /^\d/.test(clean)
+        ? 'podzolkova'
+        : 'other';
+
+  const m = /(\d+)\s*([а-яa-z])?(?:\s*(?:к|корп\.?|стр\.?)\s*(\d+))?/i.exec(clean);
+  return {
+    street,
+    num: m ? Number(m[1]) || 0 : 0,
+    letter: m?.[2]?.toLowerCase() ?? '',
+    korpus: m?.[3] ? Number(m[3]) || 0 : 0,
+  };
+}
+
+export function scoreParsedAddressPair(a: ParsedYardAddress, b: ParsedYardAddress): number {
+  if (a.street === 'other' || b.street === 'other' || a.num === 0 || b.num === 0) return 0;
+  if (a.street !== b.street) return 0;
+
+  if (a.num === b.num && a.letter === b.letter && a.korpus === b.korpus) {
+    return 1200; // Exact same building
+  }
+  if (a.num === b.num && a.letter === b.letter) {
+    // Same complex, adjacent korpus (e.g. 15б к1 vs 15б к2)
+    return Math.max(700, 950 - Math.abs(a.korpus - b.korpus) * 80);
+  }
+  if (a.num === b.num) {
+    // Same number, different letter (e.g. 5 vs 5а, 3в vs 3и)
+    return 800;
+  }
+
+  const diff = Math.abs(a.num - b.num);
+  if (diff <= 2) return 650; // Adjacent house numbers (e.g. Ломако 2 vs 4, Подзолкова 3 vs 5)
+  if (diff <= 4) return 480;
+  if (diff <= 8) return 320;
+  return 180; // Same street
+}
+
+export function scorePvzProximityToBuilding(
+  pvzAddress: string | null | undefined,
+  buildingId: number,
+): number {
+  if (!pvzAddress || !pvzAddress.trim()) return 0;
+  const houseName = getHouseName(buildingId);
+  return scoreParsedAddressPair(parseYardAddress(pvzAddress), parseYardAddress(houseName));
+}
+
+export function scoreBuildingsProximity(buildingA: number, buildingB: number): number {
+  return scoreParsedAddressPair(
+    parseYardAddress(getHouseName(buildingA)),
+    parseYardAddress(getHouseName(buildingB)),
+  );
+}

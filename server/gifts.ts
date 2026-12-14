@@ -425,7 +425,7 @@ export function extractForbiddenTerms(interests: string, wishes: string): {
 
   const patterns = [
     /(?:^|[\s,(.;])без\s+([a-zа-я0-9-]+(?:\s*(?:,|и|или)?\s*[a-zа-я0-9-]+){0,4})/g,
-    /(?:аллерги[яюи]\s+(?:на\s+)?|нельзя\s+|не\s+ем\s+|не\s+пью\s+|не\s+люблю\s+|кроме\s+)([a-zа-я0-9-]+(?:\s*(?:,|и|или)?\s*[a-zа-я0-9-]+){0,4})/g,
+    /(?:аллерги[яюи]\s+(?:на\s+)?|нельзя\s+|не\s+ем\s+|не\s+пью\s+|не\s+люблю\s+|не\s+хоч[уе]\w*\s+|не\s+надо\s+|не\s+нужн[оаы]\s+|не\s+дари(?:те)?\s+|только\s+не\s+|исключи(?:ть|те)?\s+|кроме\s+)([a-zа-я0-9-]+(?:\s*(?:,|и|или)?\s*[a-zа-я0-9-]+){0,4})/g,
   ];
 
   for (const regex of patterns) {
@@ -511,7 +511,7 @@ const SURPRISE_GENERIC_TOKENS = new Set([
 function stripExclusionsAndSurpriseBoilerplate(text: string): string {
   return normalizeRu(text)
     .replace(
-      /(?:^|[\s,(.;])(?:без|кроме|нельзя|не\s+ем|не\s+пью|не\s+люблю|аллерги[яюи]\s+(?:на\s+)?)[a-zа-я0-9-]+(?:\s+(?:и|или|[a-zа-я0-9-]+)){0,3}/gi,
+      /(?:^|[\s,(.;])(?:без|кроме|нельзя|не\s+ем|не\s+пью|не\s+люблю|не\s+хоч[уе]\w*|не\s+надо|не\s+нужн[оаы]|не\s+дари(?:те)?|только\s+не|исключи(?:ть|те)?|аллерги[яюи]\s+(?:на\s+)?)[a-zа-я0-9-]+(?:\s+(?:и|или|[a-zа-я0-9-]+)){0,3}/gi,
       ' ',
     )
     .replace(/любой\s+приятный\s+новогодний\s+сюрприз(?:\s*\(тест\))?/gi, ' ')
@@ -1440,5 +1440,122 @@ export function analyzeProductTextMetadata(
     keywords: Array.from(tagSet).slice(0, 12).join(', '),
     allergenTags: allergenList.join(', '),
     isUniversal,
+  };
+}
+
+export interface ProfileCompatibilityReport {
+  score: number;
+  hardAllergenOrDislikeConflict: boolean;
+  conflictingTerms: string[];
+  recipientHasAllergies: boolean;
+  sharedTopics: string[];
+}
+
+export function evaluateTransferProfileCompatibility(
+  boughtFor: { interests: string; wishes: string },
+  newRecipient: { interests: string; wishes: string },
+): ProfileCompatibilityReport {
+  const { rawExclusions, forbiddenStems } = extractForbiddenTerms(
+    newRecipient.interests,
+    newRecipient.wishes,
+  );
+  const recipientHasAllergies = forbiddenStems.length > 0;
+
+  const boughtPositiveText = stripExclusionsAndSurpriseBoilerplate(
+    `${boughtFor.interests} ${boughtFor.wishes}`,
+  );
+  const recipientPositiveText = stripExclusionsAndSurpriseBoilerplate(
+    `${newRecipient.interests} ${newRecipient.wishes}`,
+  );
+
+  const boughtClusters = new Set<string>();
+  const recipientClusters = new Set<string>();
+  for (const cluster of TOPIC_CLUSTERS) {
+    if (cluster.stems.some((st) => textHasStem(boughtPositiveText, st))) {
+      boughtClusters.add(cluster.id);
+    }
+    if (cluster.stems.some((st) => textHasStem(recipientPositiveText, st))) {
+      recipientClusters.add(cluster.id);
+    }
+  }
+
+  // Also check positive clusters on boughtFor against forbiddenStems of newRecipient
+  const boughtClusterLabelsText = TOPIC_CLUSTERS.filter((c) => boughtClusters.has(c.id))
+    .map((c) => `${c.label} ${c.stems.slice(0, 4).join(' ')}`)
+    .join(' ');
+  const boughtCheckSurface = `${boughtPositiveText} ${boughtClusterLabelsText}`.trim();
+
+  const conflictingTerms: string[] = [];
+  for (const stem of forbiddenStems) {
+    if (stem.length >= 3 && textHasStem(boughtCheckSurface, stem)) {
+      if (!conflictingTerms.includes(stem)) conflictingTerms.push(stem);
+    }
+  }
+
+  const hardAllergenOrDislikeConflict = conflictingTerms.length > 0;
+  let score = 0;
+
+  if (hardAllergenOrDislikeConflict) {
+    score -= 10_000;
+  }
+
+  const boughtSurprise = isSurpriseIntent(boughtFor.interests, boughtFor.wishes);
+  const recipientSurprise = isSurpriseIntent(newRecipient.interests, newRecipient.wishes);
+
+  // If recipient has strict allergies/dislikes and the bought-for profile was vague "surprise", prefer safer matches
+  if (recipientHasAllergies && boughtSurprise && !hardAllergenOrDislikeConflict) {
+    score -= 450;
+  } else if (!recipientHasAllergies) {
+    score += 120;
+  }
+
+  const sharedTopics: string[] = [];
+  for (const cluster of TOPIC_CLUSTERS) {
+    if (boughtClusters.has(cluster.id) && recipientClusters.has(cluster.id)) {
+      sharedTopics.push(cluster.label);
+      score += 220;
+    }
+  }
+
+  const boughtStems = new Set(
+    tokenizeRu(boughtPositiveText)
+      .map((t) => getStem(t))
+      .filter((s) => s.length >= 3),
+  );
+  const recipientStems = new Set(
+    tokenizeRu(recipientPositiveText)
+      .map((t) => getStem(t))
+      .filter((s) => s.length >= 3),
+  );
+  let tokenOverlap = 0;
+  for (const s of boughtStems) {
+    if (recipientStems.has(s)) tokenOverlap += 1;
+  }
+  score += Math.min(225, tokenOverlap * 45);
+
+  if (recipientSurprise) {
+    score += 140;
+  }
+
+  // Slight penalty if boughtFor was very niche (kids/pets/auto) while newRecipient explicitly asked for a specific different category
+  if (
+    !hardAllergenOrDislikeConflict &&
+    sharedTopics.length === 0 &&
+    !recipientSurprise &&
+    (boughtClusters.has('kids') || boughtClusters.has('pets') || boughtClusters.has('auto')) &&
+    !recipientClusters.has('kids') &&
+    !recipientClusters.has('pets') &&
+    !recipientClusters.has('auto')
+  ) {
+    score -= 300;
+  }
+
+  void rawExclusions;
+  return {
+    score,
+    hardAllergenOrDislikeConflict,
+    conflictingTerms,
+    recipientHasAllergies,
+    sharedTopics,
   };
 }

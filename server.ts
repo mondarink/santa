@@ -128,6 +128,7 @@ import {
   type DrawPreviewScenario,
 } from './server/messengers.ts';
 import {
+  buildSmartWavePartitions,
   excludeAndSpliceParticipant,
   insertUnassignedParticipantIntoWave,
   runAutoExcludeSweep,
@@ -1913,8 +1914,7 @@ async function startServer() {
       return;
     }
 
-    const allShuffled = shuffle(mainParticipants);
-    const waveChunks = buildWavePartitions(allShuffled);
+    const waveChunks = buildSmartWavePartitions(mainParticipants);
     const assignment = new Map<string, string>();
     const waveIdByMember = new Map<string, string>();
     const stamp = Date.now().toString(36).slice(-5);
