@@ -101,8 +101,49 @@ export async function excludeAndSpliceBatch(
   const handledChainHeads = new Set<string>();
   const pendingNotifications: Array<() => Promise<unknown>> = [];
   const transfers: SpliceResult['transfers'] = [];
+  const survivingWaveIds = new Set<string>();
   let transferredCount = 0;
   let reassignedCount = 0;
+
+  const parseWaveIndex = (waveId: string | null): number => {
+    if (!waveId) return Number.MAX_SAFE_INTEGER;
+    const match = /-(\d+)$/.exec(waveId);
+    return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+  };
+
+  type PathSegment = {
+    nodes: ParticipantRow[];
+    start: ParticipantRow;
+    end: ParticipantRow;
+    head: ParticipantRow;
+    waveId: string | null;
+    len: number;
+  };
+
+  const groupSmallSegments = (smallSegments: PathSegment[]): PathSegment[][] => {
+    const twos = smallSegments.filter((s) => s.len === 2);
+    const ones = smallSegments.filter((s) => s.len === 1);
+    const groups: PathSegment[][] = [];
+    while (twos.length > 0 || ones.length > 0) {
+      const total = twos.length * 2 + ones.length;
+      if (total <= 5) {
+        groups.push([...twos, ...ones]);
+        break;
+      }
+      if (total === 6 && twos.length === 3 && ones.length === 0) {
+        groups.push([twos.shift()!, twos.shift()!, twos.shift()!]);
+        break;
+      }
+      if (twos.length >= 1 && ones.length >= 1) {
+        groups.push([twos.shift()!, ones.shift()!]);
+      } else if (twos.length >= 2) {
+        groups.push([twos.shift()!, twos.shift()!]);
+      } else {
+        groups.push([ones.shift()!, ones.shift()!, ones.shift()!]);
+      }
+    }
+    return groups;
+  };
 
   for (const isTestGroup of [false, true]) {
     for (const district of DISTRICT_IDS) {
@@ -123,37 +164,55 @@ export async function excludeAndSpliceBatch(
       );
       if (districtTargetIds.size === 0) continue;
 
-      // Walk from every active non-excluded Santa in this district whose current target is in districtTargetIds
-      const activeOuterSantas = districtRows.filter(
-        (r) =>
-          !r.is_excluded &&
-          !r.is_reserve_santa &&
-          !districtTargetIds.has(r.id) &&
-          r.assigned_recipient_id &&
-          districtTargetIds.has(r.assigned_recipient_id),
+      const survivingRows = districtRows.filter(
+        (r) => !r.is_excluded && !r.is_reserve_santa && !districtTargetIds.has(r.id),
       );
+      const survivingById = new Map(survivingRows.map((r) => [r.id, r]));
 
-      const plannedPairs: Array<{
-        santaA: ParticipantRow;
-        head: ParticipantRow;
-        recipientB: ParticipantRow | undefined;
-      }> = [];
+      // Build surviving directed graph (each node has out-degree <= 1 and in-degree <= 1)
+      const nextSurvivingId = new Map<string, string>();
+      const prevSurvivingId = new Map<string, string>();
+      for (const u of survivingRows) {
+        if (u.assigned_recipient_id && survivingById.has(u.assigned_recipient_id)) {
+          nextSurvivingId.set(u.id, u.assigned_recipient_id);
+          if (!prevSurvivingId.has(u.assigned_recipient_id)) {
+            prevSurvivingId.set(u.assigned_recipient_id, u.id);
+          }
+        }
+      }
 
-      for (const santaA of activeOuterSantas) {
-        const headId = santaA.assigned_recipient_id!;
-        const head = byId.get(headId);
+      const segments: PathSegment[] = [];
+      const extraOpenSantas: Array<{ santaA: ParticipantRow; head: ParticipantRow }> = [];
+      const visitedInChains = new Set<string>();
+
+      for (const s of survivingRows) {
+        if (prevSurvivingId.has(s.id) || visitedInChains.has(s.id)) continue;
+        const nodes: ParticipantRow[] = [];
+        let curr: ParticipantRow | undefined = s;
+        while (curr && !visitedInChains.has(curr.id)) {
+          visitedInChains.add(curr.id);
+          nodes.push(curr);
+          const nxtId = nextSurvivingId.get(curr.id);
+          curr = nxtId ? survivingById.get(nxtId) : undefined;
+        }
+        if (nodes.length === 0) continue;
+
+        const start = nodes[0];
+        const end = nodes[nodes.length - 1];
+        const headId = end.assigned_recipient_id;
+        const head = headId && districtTargetIds.has(headId) ? byId.get(headId) : undefined;
         if (!head) continue;
 
-        // Follow chain through consecutive excluded participants until first active non-excluded recipient B in the same district
-        const chainVisited = new Set<string>([santaA.id]);
-        let curr: ParticipantRow | undefined = head;
-        while (curr && districtTargetIds.has(curr.id) && !chainVisited.has(curr.id)) {
-          chainVisited.add(curr.id);
-          handledChainHeads.add(curr.id);
-          const nextRow: ParticipantRow | undefined = curr.assigned_recipient_id
-            ? byId.get(curr.assigned_recipient_id)
+        // Mark all excluded nodes along head -> ... as handled so reserve-Santa sweep skips them
+        const chainVisited = new Set<string>([end.id]);
+        let excl: ParticipantRow | undefined = head;
+        while (excl && districtTargetIds.has(excl.id) && !chainVisited.has(excl.id)) {
+          chainVisited.add(excl.id);
+          handledChainHeads.add(excl.id);
+          const nextRow: ParticipantRow | undefined = excl.assigned_recipient_id
+            ? byId.get(excl.assigned_recipient_id)
             : undefined;
-          curr =
+          excl =
             nextRow &&
             Boolean(nextRow.is_test) === isTestGroup &&
             normalizeDistrictId(nextRow.district, Number(nextRow.building)) === district
@@ -161,40 +220,151 @@ export async function excludeAndSpliceBatch(
               : undefined;
         }
 
-        let recipientB: ParticipantRow | undefined =
-          curr &&
-          !curr.is_excluded &&
-          !districtTargetIds.has(curr.id) &&
-          curr.id !== santaA.id &&
-          Boolean(curr.is_test) === isTestGroup &&
-          normalizeDistrictId(curr.district, Number(curr.building)) === district
-            ? curr
-            : undefined;
+        if (needsGift(start, districtTargetIds, santaByRecipientId)) {
+          segments.push({
+            nodes,
+            start,
+            end,
+            head,
+            waveId: nodes.find((n) => n.wave_group_id)?.wave_group_id ?? null,
+            len: nodes.length,
+          });
+        } else {
+          extraOpenSantas.push({ santaA: end, head });
+        }
+      }
 
-        // If B already has an active gift or no valid B, prefer same-wave neighbor first, then same-district neighbor
+      // Catch any outer Santa missed by chain starts (defensive)
+      for (const r of survivingRows) {
         if (
-          !recipientB ||
-          !needsGift(recipientB, districtTargetIds, santaByRecipientId) ||
-          claimedRecipientIds.has(recipientB.id)
+          !visitedInChains.has(r.id) &&
+          r.assigned_recipient_id &&
+          districtTargetIds.has(r.assigned_recipient_id)
         ) {
-          recipientB =
-            (santaA.wave_group_id
-              ? districtRows.find(
-                  (r) =>
-                    r.id !== santaA.id &&
-                    r.wave_group_id === santaA.wave_group_id &&
-                    needsGift(r, districtTargetIds, santaByRecipientId) &&
-                    !claimedRecipientIds.has(r.id),
-                )
-              : undefined) ??
-            districtRows.find(
-              (r) =>
-                r.id !== santaA.id &&
-                needsGift(r, districtTargetIds, santaByRecipientId) &&
-                !claimedRecipientIds.has(r.id),
-            );
+          const head = byId.get(r.assigned_recipient_id);
+          if (head) {
+            handledChainHeads.add(head.id);
+            extraOpenSantas.push({ santaA: r, head });
+          }
+        }
+      }
+
+      segments.sort((a, b) => parseWaveIndex(a.waveId) - parseWaveIndex(b.waveId));
+
+      const largeSegments = segments.filter((s) => s.len >= 3);
+      const smallSegments = segments.filter((s) => s.len < 3);
+
+      // If undersized remnants sum to 1 or 2 (no other small remnant to merge with), absorb into a modified 3-person wave if present
+      const smallTotal = smallSegments.reduce((acc, s) => acc + s.len, 0);
+      if ((smallTotal === 1 || smallTotal === 2) && largeSegments.length > 0) {
+        let absorbIdx = largeSegments.findIndex(
+          (s) =>
+            s.len === 3 &&
+            !s.nodes.some((m) => Boolean(m.wave_vote_started_at) || Boolean(m.wave_agreed_date) || Boolean(m.wave_unlocked_at)),
+        );
+        if (absorbIdx < 0) {
+          absorbIdx = largeSegments.findIndex((s) => s.len === 3);
+        }
+        if (absorbIdx >= 0) {
+          smallSegments.unshift(largeSegments.splice(absorbIdx, 1)[0]);
+        }
+      }
+
+      const cycleGroups: PathSegment[][] = [
+        ...largeSegments.map((s) => [s]),
+        ...groupSmallSegments(smallSegments),
+      ];
+
+      const plannedPairs: Array<{
+        santaA: ParticipantRow;
+        head: ParticipantRow;
+        recipientB: ParticipantRow | undefined;
+      }> = [];
+
+      for (const group of cycleGroups) {
+        // Rare case: single 1-person survivor left alone (only 1 wave lost 2 people and no other wave changed)
+        if (group.length === 1 && group[0].len === 1) {
+          const solo = group[0];
+          // Try splicing solo into an unstarted untouched wave (3-4 members) if solo already ordered a gift
+          let splicedIntoUntouched = false;
+          if (hasActiveGiftPayload(solo.head)) {
+            const candidateAnchor = survivingRows.find((m) => {
+              if (!m.wave_group_id || !nextSurvivingId.has(m.id)) return false;
+              if (m.wave_vote_started_at || m.wave_agreed_date || m.wave_unlocked_at) return false;
+              const waveSize = survivingRows.filter((w) => w.wave_group_id === m.wave_group_id).length;
+              if (waveSize < 3 || waveSize >= 5) return false;
+              const t = survivingById.get(nextSurvivingId.get(m.id)!);
+              return Boolean(
+                t &&
+                  t.id !== solo.start.id &&
+                  !claimedRecipientIds.has(t.id) &&
+                  (t.gift_status === 'ordered' || t.gift_status === 'arrived_pvz'),
+              );
+            });
+            if (candidateAnchor) {
+              const targetT = survivingById.get(nextSurvivingId.get(candidateAnchor.id)!)!;
+              claimedRecipientIds.add(solo.start.id);
+              claimedRecipientIds.add(targetT.id);
+              plannedPairs.push({ santaA: candidateAnchor, head: targetT, recipientB: solo.start });
+              plannedPairs.push({ santaA: solo.end, head: solo.head, recipientB: targetT });
+              if (candidateAnchor.wave_group_id) {
+                await setParticipantWaveGroupId(solo.start.id, candidateAnchor.wave_group_id);
+                solo.start.wave_group_id = candidateAnchor.wave_group_id;
+                survivingWaveIds.add(candidateAnchor.wave_group_id);
+              }
+              splicedIntoUntouched = true;
+            }
+          }
+          if (!splicedIntoUntouched) {
+            extraOpenSantas.push({ santaA: solo.end, head: solo.head });
+          }
+          continue;
         }
 
+        // Connect segments inside `group` in a closed cycle: P_0.end -> P_1.start -> ... -> P_0.start
+        const targetWaveId = group.find((seg) => seg.waveId)?.waveId ?? null;
+        for (let i = 0; i < group.length; i += 1) {
+          const currSeg = group[i];
+          const nextSeg = group[(i + 1) % group.length];
+          claimedRecipientIds.add(nextSeg.start.id);
+          plannedPairs.push({
+            santaA: currSeg.end,
+            head: currSeg.head,
+            recipientB: nextSeg.start,
+          });
+        }
+
+        if (targetWaveId) {
+          survivingWaveIds.add(targetWaveId);
+          for (const seg of group) {
+            for (const m of seg.nodes) {
+              if (m.wave_group_id !== targetWaveId) {
+                await setParticipantWaveGroupId(m.id, targetWaveId);
+                m.wave_group_id = targetWaveId;
+              }
+            }
+          }
+        }
+      }
+
+      // Handle any extra outer Santas (reserve overlaps or broken links)
+      for (const { santaA, head } of extraOpenSantas) {
+        const recipientB =
+          (santaA.wave_group_id
+            ? districtRows.find(
+                (r) =>
+                  r.id !== santaA.id &&
+                  r.wave_group_id === santaA.wave_group_id &&
+                  needsGift(r, districtTargetIds, santaByRecipientId) &&
+                  !claimedRecipientIds.has(r.id),
+              )
+            : undefined) ??
+          districtRows.find(
+            (r) =>
+              r.id !== santaA.id &&
+              needsGift(r, districtTargetIds, santaByRecipientId) &&
+              !claimedRecipientIds.has(r.id),
+          );
         if (recipientB) {
           claimedRecipientIds.add(recipientB.id);
         }
@@ -257,12 +427,16 @@ export async function excludeAndSpliceBatch(
         const pvz = head.order_pvz_address || 'ПВЗ по заказу';
         const statusLabel = formatGiftStatusRussian(nextStatus);
 
+        const headExcluded = targetSet.has(head.id);
+
         pendingNotifications.push(() =>
           notifyParticipant({
             participantId: santaA.id,
             title: `🔄 Подарок перенесён соседу ${recipientB!.nick}`,
             body:
-              `Ваш прежний получатель ${head.nick} исключён из-за отсутствия заказа.\n\n` +
+              (headExcluded
+                ? `Ваш прежний получатель ${head.nick} исключён из-за отсутствия заказа.\n\n`
+                : `Чтобы не оставлять участника без пары после исключения должников в соседней волне, система обновила состав вашей волны.\n\n`) +
               `✅ Оформленный заказ (${mpLabel} · ${pvz}) НЕ пропал — система перенесла его соседу:\n` +
               `• Получатель: ${recipientB!.nick} (${bHouse}, подъезд ${recipientB!.entrance})\n\n` +
               `Перезаказывать ничего не нужно — статус и код выдачи пойдут для ${recipientB!.nick}.`,
@@ -279,9 +453,13 @@ export async function excludeAndSpliceBatch(
         pendingNotifications.push(() =>
           notifyParticipant({
             participantId: recipientB!.id,
-            title: '🎁 Вам автоматически перенесён подарок!',
+            title: headExcluded
+              ? '🎁 Вам автоматически перенесён подарок!'
+              : '🔄 Волны объединены — ваш подарок закреплён за новым Сантой!',
             body:
-              `Ваш прежний Санта не оформил заказ и был исключён — но система сразу перенаправила вам уже заказанный подарок от соседа!\n\n` +
+              (headExcluded
+                ? `Ваш прежний Санта не оформил заказ и был исключён — но система сразу перенаправила вам уже заказанный подарок от соседа!\n\n`
+                : `После пересборки неполных волн к вашему кругу присоединился новый участник, и ваш подарок теперь закреплён за другим Сантой (уже в пути, перезаказывать ничего не нужно).\n\n`) +
               `• Доставка: ${mpLabel} · ${pvz}\n` +
               `• Статус: ${statusLabel}\n\n` +
               (nextStatus === 'arrived_pvz'
@@ -468,12 +646,6 @@ export async function excludeAndSpliceBatch(
       clearIncomingGift: Boolean(movedToNick) || !hasActiveGiftPayload(x),
     });
 
-    const affectedWaveIds = new Set<string>();
-    for (const xId of targetSet) {
-      const waveId = byId.get(xId)?.wave_group_id;
-      if (waveId) affectedWaveIds.add(waveId);
-    }
-
     pendingNotifications.push(() =>
       notifyParticipant({
         participantId: xId,
@@ -490,12 +662,9 @@ export async function excludeAndSpliceBatch(
           '\n\n💡 Если вы всё-таки успели оформить товар для соседа на WB/Ozon — просто отмените заказ в приложении маркетплейса или не забирайте посылку, деньги вернутся на карту автоматически.\n\nЕсли произошла ошибка — напишите @mondarink.',
       }),
     );
-
-    void affectedWaveIds;
   }
 
-  // Re-evaluate surviving waves after exclusion & adopt solo remnants into unstarted connected waves
-  const survivingWaveIds = new Set<string>();
+  // Re-evaluate surviving and merged waves after exclusion
   for (const xId of targetSet) {
     const wId = byId.get(xId)?.wave_group_id;
     if (wId) survivingWaveIds.add(wId);
