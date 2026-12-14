@@ -178,7 +178,8 @@ export type BroadcastAudience =
   | 'reserve'
   | 'issues'
   | 'unlinked'
-  | 'not_ordered';
+  | 'not_ordered'
+  | 'waiting_for_order';
 
 export interface BroadcastLog {
   id: string;

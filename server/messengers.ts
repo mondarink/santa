@@ -66,6 +66,7 @@ import { enrichOfferMetadataFromUrl } from './productMeta.ts';
 import {
   addDaysToIso,
   AUTO_EXCLUDE_DEADLINE_LABEL,
+  buildWaitingRecipientReassuranceMessage,
   DISTRICT_IDS,
   type DistrictId,
   formatWaveDayLabel,
@@ -3714,6 +3715,62 @@ async function runUnorderedOrderEscalationTick(): Promise<void> {
   }
 }
 
+async function runWaitingRecipientReassuranceTick(): Promise<void> {
+  const { hour } = getKrasnoyarskHourMinute();
+  // Send only during reasonable daytime hours in Krasnoyarsk (09:00 - 20:59)
+  if (hour < 9 || hour >= 21) return;
+
+  const settings = await getSettings();
+  if (!settings.autoExcludeEnabled) return;
+
+  const deadlineMs = Date.parse(settings.autoExcludeDeadlineIso);
+  if (!Number.isFinite(deadlineMs)) return;
+
+  const nowMs = Date.now();
+  const remainingMs = deadlineMs - nowMs;
+  // Trigger automatically in the final ~28 hours before cutoff (at least 2h before deadline)
+  if (remainingMs <= 2 * 3600_000 || remainingMs > 28 * 3600_000) return;
+
+  const nudgeToken = `rec_wait_nudge:${settings.autoExcludeDeadlineIso}`;
+  const allRows = await getAllParticipantRows();
+  const byId = new Map(allRows.map((r) => [r.id, r]));
+
+  for (const santa of allRows) {
+    if (santa.is_test || santa.is_excluded || santa.is_reserve_santa || !santa.assigned_recipient_id) {
+      continue;
+    }
+    const district = normalizeDistrictId(santa.district, Number(santa.building));
+    const districtState = settings.districts?.[district];
+    const pairedAtStr = districtState?.pairedAt ?? settings.pairedAt;
+    if (!pairedAtStr || districtState?.autoExcludedAt) continue;
+
+    const pairedMs = Date.parse(pairedAtStr);
+    if (Number.isFinite(pairedMs) && nowMs - pairedMs < 12 * 3600_000) continue;
+
+    const target = byId.get(santa.assigned_recipient_id);
+    if (!target || target.is_test || target.is_excluded || target.is_reserve_santa) continue;
+    if (target.covered_by_reserve_id) continue;
+    const stillNeedsOrder =
+      target.gift_status === 'pending' ||
+      (target.gift_status === 'issue' && !target.order_marketplace);
+    if (!stillNeedsOrder) continue;
+
+    const targetMask = parseRemindedMask(target.wave_reminded_mask);
+    if (targetMask.has(nudgeToken)) continue;
+
+    await appendWaveRemindedToken(target.id, nudgeToken);
+    const { title, body } = buildWaitingRecipientReassuranceMessage(
+      settings.autoExcludeDeadlineIso,
+      nowMs,
+    );
+    await notifyParticipant({
+      participantId: target.id,
+      title,
+      body,
+    });
+  }
+}
+
 // Background scheduler for wave voting timeouts, 09:00/12:00/13:45/17:00/19:00 nudges & 22:00 reset, 19:30 evening, 4d delivery & 2h SLA
 let reminderLoopStarted = false;
 export function startPickupDayReminderLoop(): void {
@@ -3724,6 +3781,7 @@ export function startPickupDayReminderLoop(): void {
     try {
       await runWaveSchedulerTick({ onlyTest: false });
       await runUnorderedOrderEscalationTick();
+      await runWaitingRecipientReassuranceTick();
 
       // Legacy fallback for non-wave / Reserve Santa recipients
       const hour = getKrasnoyarskHour();

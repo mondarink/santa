@@ -10,6 +10,7 @@ import type {
 } from '../types';
 import { PYTHON_AIOGRAM_BOT_CODE } from '../lib/botCode';
 import {
+  buildWaitingRecipientReassuranceMessage,
   DISTRICT_IDS,
   type DistrictId,
   getDistrictMeta,
@@ -120,6 +121,39 @@ export function BotAndBroadcastView({
     [participants],
   );
 
+  const templates = useMemo(() => {
+    const reassurance = buildWaitingRecipientReassuranceMessage(settings.autoExcludeDeadlineIso);
+    return [
+      {
+        id: 'reassure-waiting',
+        title: 'Успокоение: тем, кто ждёт заказ своего Санты',
+        audience: 'waiting_for_order' as BroadcastAudience,
+        text: reassurance.body,
+        customTitle: reassurance.title,
+      },
+      ...TEMPLATES.map((t) => ({ ...t, customTitle: t.title })),
+    ];
+  }, [settings.autoExcludeDeadlineIso]);
+
+  const waitingForOrderIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const s of participants) {
+      if (s.isReserveSanta || s.isExcluded || !s.assignedRecipientId) continue;
+      const target = byId.get(s.assignedRecipientId);
+      if (
+        target &&
+        !target.isReserveSanta &&
+        !target.isExcluded &&
+        !target.coveredByReserveId &&
+        (target.giftStatus === 'pending' ||
+          (target.giftStatus === 'issue' && !target.orderMarketplace))
+      ) {
+        ids.add(target.id);
+      }
+    }
+    return ids;
+  }, [participants, byId]);
+
   const audienceCount = useMemo(() => {
     return participants.filter((p) => {
       if (broadcastDistrict !== 'all' && p.district !== broadcastDistrict) return false;
@@ -136,11 +170,12 @@ export function BotAndBroadcastView({
               (target.giftStatus === 'issue' && !target.orderMarketplace)),
         );
       }
+      if (audience === 'waiting_for_order') return waitingForOrderIds.has(p.id);
       if (audience === 'issues') return p.giftStatus === 'issue';
       if (audience === 'unlinked') return !p.telegramConnected && !p.maxConnected && !p.isExcluded;
       return false;
     }).length;
-  }, [participants, audience, broadcastDistrict, byId]);
+  }, [participants, audience, broadcastDistrict, byId, waitingForOrderIds]);
 
   const telegramConnectedCount = useMemo(
     () => participants.filter((p) => p.telegramConnected).length,
@@ -328,14 +363,18 @@ export function BotAndBroadcastView({
             <div className="space-y-2">
               <div className="text-xs font-medium text-slate-600">Быстрые шаблоны:</div>
               <div className="flex flex-wrap gap-2">
-                {TEMPLATES.map((tpl) => (
+                {templates.map((tpl) => (
                   <button
                     key={tpl.id}
                     type="button"
                     onClick={() => {
                       setAudience(tpl.audience);
-                      setTemplateTitle(tpl.title);
-                      setMessage(tpl.text);
+                      setTemplateTitle(tpl.customTitle);
+                      setMessage(
+                        tpl.id === 'reassure-waiting'
+                          ? buildWaitingRecipientReassuranceMessage(settings.autoExcludeDeadlineIso).body
+                          : tpl.text,
+                      );
                     }}
                     className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors text-left"
                   >
@@ -373,6 +412,7 @@ export function BotAndBroadcastView({
                   >
                     <option value="main">Все активные участники</option>
                     <option value="not_ordered">Только кто ещё не отметил заказ (Санта)</option>
+                    <option value="waiting_for_order">Только кто ждёт заказ своего Санты (ещё не заказан)</option>
                     <option value="all">Все участники в базе</option>
                     <option value="issues">Только обращения с проблемами</option>
                     <option value="unlinked">Кто ещё не привязал бота (в кабинет на сайте)</option>

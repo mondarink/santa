@@ -41,6 +41,7 @@ import {
   resolveOrderEtaLabel,
 } from './src/lib/houses.ts';
 import {
+  appendWaveRemindedToken,
   bindParticipantChats,
   clearWaveEscrowOnly,
   createLinkToken,
@@ -2825,6 +2826,21 @@ async function startServer() {
     const byId = new Map(participants.map((p) => [p.id, p]));
     const filterDistrict = district === 'svetly' || district === 'preobrazhensky' ? district : 'all';
 
+    const waitingForOrderIds = new Set<string>();
+    for (const s of participants) {
+      if (s.isReserveSanta || s.isExcluded || !s.assignedRecipientId) continue;
+      const target = byId.get(s.assignedRecipientId);
+      if (
+        target &&
+        !target.isReserveSanta &&
+        !target.isExcluded &&
+        !target.coveredByReserveId &&
+        (target.giftStatus === 'pending' || (target.giftStatus === 'issue' && !target.orderMarketplace))
+      ) {
+        waitingForOrderIds.add(target.id);
+      }
+    }
+
     const recipients = participants.filter((p) => {
       if (filterDistrict !== 'all' && p.district !== filterDistrict) return false;
       if (audience === 'all') return true;
@@ -2842,6 +2858,7 @@ async function startServer() {
               (target.giftStatus === 'issue' && !target.orderMarketplace)),
         );
       }
+      if (audience === 'waiting_for_order') return waitingForOrderIds.has(p.id);
       return false;
     });
 
@@ -2855,6 +2872,12 @@ async function startServer() {
         body: cleanMessage,
       }),
     );
+
+    if (audience === 'waiting_for_order' && recipients.length > 0) {
+      const settings = await getSettings();
+      const nudgeToken = `rec_wait_nudge:${settings.autoExcludeDeadlineIso}`;
+      await runInBatches(recipients, 8, (p) => appendWaveRemindedToken(p.id, nudgeToken));
+    }
     const telegramSentCount = broadcastResults.filter((r) => r.deliveredTelegram).length;
     const maxSentCount = broadcastResults.filter((r) => r.deliveredMax).length;
 

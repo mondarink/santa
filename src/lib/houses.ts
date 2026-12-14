@@ -354,3 +354,64 @@ export function getPickupDayOptions(): PickupDayOption[] {
     };
   });
 }
+
+function pluralRu(n: number, forms: [string, string, string]): string {
+  const abs = Math.abs(Math.floor(n)) % 100;
+  const mod10 = abs % 10;
+  if (abs >= 11 && abs <= 19) return forms[2];
+  if (mod10 === 1) return forms[0];
+  if (mod10 >= 2 && mod10 <= 4) return forms[1];
+  return forms[2];
+}
+
+export function formatDeadlineCountdownRu(deadlineIso: string, nowMs = Date.now()): string {
+  const deadlineMs = Date.parse(deadlineIso);
+  if (!Number.isFinite(deadlineMs)) return 'совсем немного времени';
+  const diffMs = deadlineMs - nowMs;
+  if (diffMs <= 0) return 'меньше часа';
+  const totalHours = Math.floor(diffMs / 3600_000);
+  if (totalHours < 1) return 'меньше часа';
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  if (days > 0 && hours > 0) {
+    return `${days} ${pluralRu(days, ['день', 'дня', 'дней'])} и ${hours} ${pluralRu(hours, ['час', 'часа', 'часов'])}`;
+  }
+  if (days > 0) {
+    return `${days} ${pluralRu(days, ['день', 'дня', 'дней'])}`;
+  }
+  return `${hours} ${pluralRu(hours, ['час', 'часа', 'часов'])}`;
+}
+
+export function formatAutoExcludeDeadlineShort(deadlineIso: string): string {
+  const deadlineMs = Date.parse(deadlineIso);
+  if (!Number.isFinite(deadlineMs)) return '15 декабря в 23:59';
+  const d = new Date(deadlineMs);
+  const datePart = new Intl.DateTimeFormat('ru-RU', {
+    day: 'numeric',
+    month: 'long',
+    timeZone: 'Asia/Krasnoyarsk',
+  }).format(d);
+  const timePart = new Intl.DateTimeFormat('ru-RU', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Krasnoyarsk',
+  }).format(d);
+  return `${datePart} в ${timePart}`;
+}
+
+export function buildWaitingRecipientReassuranceMessage(
+  deadlineIso: string,
+  nowMs = Date.now(),
+): { title: string; body: string } {
+  const countdown = formatDeadlineCountdownRu(deadlineIso, nowMs);
+  const deadlineText = formatAutoExcludeDeadlineShort(deadlineIso);
+  return {
+    title: '🎄 Не волнуйтесь — без подарка никто не останется',
+    body:
+      `Привет! Видим, что ваш подарок пока ещё в статусе «Ожидает заказа», и хотим сразу вас успокоить — переживать не нужно.\n\n` +
+      `Многие соседи оформляют заказы ближе к вечеру или в последний день, и бот уже напоминает вашему Санте про выбор подарка.\n\n` +
+      `До закрытия приёма заказов (${deadlineText}) осталось ${countdown}. Если до этого момента ваш текущий Санта так и не закажет подарок, он автоматически выбывает из игры, а система сразу перенаправит к вам уже купленный подарок от другого участника (или подключится резервный Санта).\n\n` +
+      `Так что без подарка вы точно не останетесь — главное, чтобы ваш собственный заказ для соседа тоже был оформлен вовремя. Как только статус обновится, бот сразу пришлёт уведомление!`,
+  };
+}
