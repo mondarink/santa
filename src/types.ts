@@ -170,6 +170,7 @@ export interface EventSettings {
   autoExcludeEnabled: boolean;
   autoExcludeDeadlineIso: string;
   autoExcludedAt: string | null;
+  virtualPickupStartedAt?: string | null;
   districts: Record<DistrictId, DistrictEventState>;
   helpers: HelperMember[];
   checklist: ChecklistItem[];
@@ -227,6 +228,7 @@ export interface PublicStatsResponse {
   orderedCount?: number;
   arrivedCount?: number;
   pickedUpCount?: number;
+  virtualPickupStartedAt?: string | null;
   districts: Record<DistrictId, DistrictPublicSummary>;
   telegramBotUsername: string | null;
   telegramBotEnabled: boolean;

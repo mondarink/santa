@@ -90,14 +90,21 @@ const PAIRING_TARGET_MS = new Date('2026-12-11T09:00:00+07:00').getTime();
 const VIRTUAL_ORDERS_END_MS = new Date('2026-12-13T23:59:59+07:00').getTime();
 const ORDER_WINDOW_END_MS = new Date('2026-12-15T23:59:00+07:00').getTime();
 const PVZ_ARRIVAL_START_MS = new Date('2026-12-12T10:00:00+07:00').getTime();
-const PVZ_ARRIVAL_END_MS = new Date('2026-12-21T21:00:00+07:00').getTime();
-const PICKUP_WINDOW_START_MS = new Date('2026-12-18T12:00:00+07:00').getTime();
+const PVZ_ARRIVAL_LEGACY_END_MS = new Date('2026-12-21T21:00:00+07:00').getTime();
+const PVZ_ARRIVAL_ANCHOR_MS = new Date('2026-12-15T23:30:00+07:00').getTime();
+const PVZ_ARRIVAL_ANCHOR_COUNT = 39;
+const PVZ_ARRIVAL_END_MS = new Date('2026-12-25T21:00:00+07:00').getTime();
 const PICKUP_STAGE_SWITCH_MS = new Date('2026-12-19T18:00:00+07:00').getTime();
 const AUTO_EXCLUDE_FALLBACK_MS = new Date('2026-12-15T23:59:00+07:00').getTime();
 const EXCHANGE_END_MS = new Date('2026-12-27T21:00:00+07:00').getTime();
 
 const VIRTUAL_POOL_BASE = 100;
 const KRAT_OFFSET_MS = 7 * 3600_000;
+
+function easeSmootherstep(t: number): number {
+  const x = Math.min(1, Math.max(0, t));
+  return x * x * x * (x * (x * 6 - 15) + 10);
+}
 
 function computeSmoothDaytimeProgress(nowMs: number, startMs: number, endMs: number): number {
   if (nowMs <= startMs || endMs <= startMs) return 0;
@@ -146,26 +153,49 @@ function computePublicStageProgress(
 
   const totalDisplay = VIRTUAL_POOL_BASE + stats.totalMainParticipants;
   const virtualOrdered = Math.round(
-    VIRTUAL_POOL_BASE * computeSmoothDaytimeProgress(nowMs, PAIRING_TARGET_MS, VIRTUAL_ORDERS_END_MS),
+    VIRTUAL_POOL_BASE *
+      easeSmootherstep(computeSmoothDaytimeProgress(nowMs, PAIRING_TARGET_MS, VIRTUAL_ORDERS_END_MS)),
   );
-  const virtualArrived = Math.min(
-    virtualOrdered,
-    Math.round(
-      VIRTUAL_POOL_BASE *
-        computeSmoothDaytimeProgress(nowMs, PVZ_ARRIVAL_START_MS, PVZ_ARRIVAL_END_MS),
-    ),
-  );
-  const virtualPickedUp = Math.min(
-    virtualArrived,
-    Math.round(
-      VIRTUAL_POOL_BASE *
-        computeSmoothDaytimeProgress(nowMs, PICKUP_WINDOW_START_MS, EXCHANGE_END_MS),
-    ),
-  );
+  const rawVirtualArrived =
+    nowMs <= PVZ_ARRIVAL_ANCHOR_MS
+      ? Math.min(
+          PVZ_ARRIVAL_ANCHOR_COUNT,
+          Math.round(
+            VIRTUAL_POOL_BASE *
+              computeSmoothDaytimeProgress(nowMs, PVZ_ARRIVAL_START_MS, PVZ_ARRIVAL_LEGACY_END_MS),
+          ),
+        )
+      : PVZ_ARRIVAL_ANCHOR_COUNT +
+        Math.round(
+          (VIRTUAL_POOL_BASE - PVZ_ARRIVAL_ANCHOR_COUNT) *
+            easeSmootherstep(
+              computeSmoothDaytimeProgress(nowMs, PVZ_ARRIVAL_ANCHOR_MS, PVZ_ARRIVAL_END_MS),
+            ),
+        );
+  const virtualArrived = Math.min(virtualOrdered, rawVirtualArrived);
+  const realPickedUp = stats.pickedUpCount ?? 0;
+  const virtualPickupStartMs = stats.virtualPickupStartedAt
+    ? Date.parse(stats.virtualPickupStartedAt)
+    : NaN;
+  const virtualPickupEndMs = Number.isFinite(virtualPickupStartMs)
+    ? Math.max(EXCHANGE_END_MS, virtualPickupStartMs + 24 * 3600_000)
+    : EXCHANGE_END_MS;
+  const virtualPickedUp =
+    realPickedUp >= 2 && Number.isFinite(virtualPickupStartMs)
+      ? Math.min(
+          virtualArrived,
+          Math.round(
+            VIRTUAL_POOL_BASE *
+              easeSmootherstep(
+                computeSmoothDaytimeProgress(nowMs, virtualPickupStartMs, virtualPickupEndMs),
+              ),
+          ),
+        )
+      : 0;
 
   const orderedDisplay = Math.min(totalDisplay, (stats.orderedCount ?? 0) + virtualOrdered);
   const arrivedDisplay = Math.min(orderedDisplay, (stats.arrivedCount ?? 0) + virtualArrived);
-  const pickedUpDisplay = Math.min(arrivedDisplay, (stats.pickedUpCount ?? 0) + virtualPickedUp);
+  const pickedUpDisplay = Math.min(arrivedDisplay, realPickedUp + virtualPickedUp);
 
   const orderCutoffMs = getOrderCutoffMs(stats.autoExcludeEnabled, stats.autoExcludeDeadlineIso);
   if (nowMs < orderCutoffMs) {
@@ -175,8 +205,7 @@ function computePublicStageProgress(
       current: orderedDisplay,
       total: totalDisplay,
       percent,
-      sublabel:
-        'Приём заказов до 15 дек (23:59): кто не заказал — выбывает, из остальных соберутся мини-группы, чтобы без подарка никто не остался.',
+      sublabel: '',
       ordered: orderedDisplay,
       arrived: arrivedDisplay,
       pickedUp: pickedUpDisplay,
@@ -184,7 +213,8 @@ function computePublicStageProgress(
   }
 
   const shouldShowPickupStage =
-    nowMs >= PICKUP_STAGE_SWITCH_MS || pickedUpDisplay >= Math.round(totalDisplay * 0.25);
+    realPickedUp >= 2 &&
+    (nowMs >= PICKUP_STAGE_SWITCH_MS || pickedUpDisplay >= Math.round(totalDisplay * 0.25));
 
   if (!shouldShowPickupStage) {
     const percent = totalDisplay > 0 ? Math.min(100, Math.round((arrivedDisplay / totalDisplay) * 100)) : 0;
@@ -232,7 +262,7 @@ function getNextEventCountdown(
   targetMs: number;
   label: string;
   badge: string;
-  phase: 'pairing' | 'ordering' | 'exchange';
+  phase: 'pairing' | 'ordering';
 } | null {
   if (!heroPaired && nowMs < PAIRING_TARGET_MS) {
     return {
@@ -259,14 +289,6 @@ function getNextEventCountdown(
           : 'До окончания приёма заказов · 15 декабря',
       badge: 'Заказ подарка',
       phase: 'ordering',
-    };
-  }
-  if (nowMs < EXCHANGE_END_MS) {
-    return {
-      targetMs: EXCHANGE_END_MS,
-      label: 'Выдача подарков до 27 декабря',
-      badge: 'Волны выдачи',
-      phase: 'exchange',
     };
   }
   return null;
@@ -1452,7 +1474,7 @@ export function PublicResidentSite({
                   </div>
                 )}
 
-                {nextEvent && countdown.diff > 0 && nextEvent.phase !== 'exchange' ? (
+                {nextEvent && countdown.diff > 0 ? (
                   <div className="max-w-[436px] bg-[#FCFAF6] text-[#1C1917] rounded-[18px] p-3 sm:p-3.5 border border-white/90 shadow-[0_14px_30px_rgba(28,25,23,0.22)]">
                     <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#57534E] mb-2">
                       <span>{nextEvent.label}</span>
@@ -1516,9 +1538,11 @@ export function PublicResidentSite({
                             </div>
                           </div>
                         </div>
-                        <div className="text-[11px] text-[#57534E] font-medium">
-                          {stageProgress.sublabel}
-                        </div>
+                        {stageProgress.sublabel && (
+                          <div className="text-[11px] text-[#57534E] font-medium">
+                            {stageProgress.sublabel}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1531,21 +1555,11 @@ export function PublicResidentSite({
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
                       <span className="text-[#1C1917] font-bold">
-                        {nextEvent && countdown.diff > 0
-                          ? 'Волны выдачи подарков'
-                          : 'Итоги новогоднего обмена'}
+                        Волны выдачи подарков
                       </span>
-                      {nextEvent && countdown.diff > 0 ? (
-                        <span className="text-[#BE123C] tabular-nums whitespace-nowrap shrink-0">
-                          До 27 дек · {countdown.days}д {String(countdown.hours).padStart(2, '0')}:
-                          {String(countdown.minutes).padStart(2, '0')}:
-                          {String(countdown.seconds).padStart(2, '0')}
-                        </span>
-                      ) : (
-                        <span className="text-[#15803D] font-bold whitespace-nowrap shrink-0">
-                          Сезон 2026 завершён
-                        </span>
-                      )}
+                      <span className="text-[#57534E] whitespace-nowrap shrink-0">
+                        Ориентир — до 27 дек
+                      </span>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2.5">

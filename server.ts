@@ -441,6 +441,13 @@ async function buildPublicStats(): Promise<PublicStatsResponse> {
       p.giftStatus === 'picked_up',
   ).length;
   const pickedUpCount = main.filter((p) => p.giftStatus === 'picked_up').length;
+  if (pickedUpCount >= 2 && !settings.virtualPickupStartedAt) {
+    settings.virtualPickupStartedAt = new Date().toISOString();
+    await saveSettings(settings);
+  } else if (pickedUpCount < 2 && settings.virtualPickupStartedAt) {
+    settings.virtualPickupStartedAt = null;
+    await saveSettings(settings);
+  }
 
   const districts = {} as Record<DistrictId, DistrictPublicSummary>;
   for (const d of DISTRICT_IDS) {
@@ -481,6 +488,7 @@ async function buildPublicStats(): Promise<PublicStatsResponse> {
     orderedCount,
     arrivedCount,
     pickedUpCount,
+    virtualPickupStartedAt: settings.virtualPickupStartedAt ?? null,
     districts,
     telegramBotUsername: TELEGRAM_BOT_USERNAME,
     telegramBotEnabled: isTelegramEnabled(),
