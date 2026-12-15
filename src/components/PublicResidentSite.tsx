@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AnimatePresence,
   MotionConfig,
@@ -43,18 +43,23 @@ import type {
 } from '../types';
 import {
   AUTO_EXCLUDE_DEADLINE_LABEL,
+  buildPvzStorageDeadlineOptions,
+  computeEstimatedStorageDeadlineDate,
   type DistrictId,
+  formatShortRuDate,
   formatWaveDayLabel,
   getAllowedPvzAddresses,
+  getDaysLeftUntilKrasnoyarskDate,
+  getDefaultStorageDays,
   getDistrictMeta,
   getDistrictPvzSummary,
+  getDynamicOrderEtaOptions,
   getHouseName,
-  getKrasnoyarskTodayIso,
   getHousesByDistrict,
+  getKrasnoyarskTodayIso,
   getMaxEntrances,
   getPickupDayOptions,
   ORDER_DEADLINE_LABEL,
-  ORDER_ETA_OPTIONS,
 } from '../lib/houses';
 import { WinterMotionBackdrop } from './WinterMotionBackdrop';
 import heroWinterCourtyardImg from '../assets/images/hero_winter_courtyard_1796288273146.jpg';
@@ -161,7 +166,8 @@ function computePublicStageProgress(
   const arrivedDisplay = Math.min(orderedDisplay, (stats.arrivedCount ?? 0) + virtualArrived);
   const pickedUpDisplay = Math.min(arrivedDisplay, (stats.pickedUpCount ?? 0) + virtualPickedUp);
 
-  if (nowMs < ORDER_WINDOW_END_MS) {
+  const orderCutoffMs = getOrderCutoffMs(stats.autoExcludeEnabled, stats.autoExcludeDeadlineIso);
+  if (nowMs < orderCutoffMs) {
     const percent = totalDisplay > 0 ? Math.min(100, Math.round((orderedDisplay / totalDisplay) * 100)) : 0;
     return {
       label: 'Уже заказали подарки',
@@ -206,33 +212,38 @@ function computePublicStageProgress(
   };
 }
 
+function getOrderCutoffMs(
+  autoExcludeEnabled?: boolean,
+  autoExcludeDeadlineIso?: string,
+): number {
+  const parsedAutoMs = autoExcludeDeadlineIso ? Date.parse(autoExcludeDeadlineIso) : NaN;
+  return autoExcludeEnabled !== false && Number.isFinite(parsedAutoMs)
+    ? parsedAutoMs
+    : ORDER_WINDOW_END_MS;
+}
+
 function getNextEventCountdown(
   nowMs: number,
   heroPaired: boolean,
   autoExcludeEnabled?: boolean,
   autoExcludeDeadlineIso?: string,
-): { targetMs: number; label: string; badge: string } | null {
+): {
+  targetMs: number;
+  label: string;
+  badge: string;
+  phase: 'pairing' | 'ordering' | 'exchange';
+} | null {
   if (!heroPaired && nowMs < PAIRING_TARGET_MS) {
     return {
       targetMs: PAIRING_TARGET_MS,
       label: 'До жеребьёвки 11 декабря · 09:00',
       badge: 'Обратный отсчёт',
+      phase: 'pairing',
     };
   }
-  const parsedAutoMs = autoExcludeDeadlineIso ? Date.parse(autoExcludeDeadlineIso) : NaN;
-  const autoExcludeMs = Number.isFinite(parsedAutoMs) ? parsedAutoMs : AUTO_EXCLUDE_FALLBACK_MS;
-  if (nowMs < ORDER_WINDOW_END_MS) {
-    return {
-      targetMs: autoExcludeEnabled !== false ? autoExcludeMs : ORDER_WINDOW_END_MS,
-      label:
-        autoExcludeEnabled !== false
-          ? `До окончания приёма заказов · ${AUTO_EXCLUDE_DEADLINE_LABEL}`
-          : 'До окончания приёма заказов · 15 декабря',
-      badge: 'Заказ подарка',
-    };
-  }
-  if (autoExcludeEnabled !== false && nowMs < autoExcludeMs) {
-    const customLabel = new Date(autoExcludeMs).toLocaleString('ru-RU', {
+  const orderCutoffMs = getOrderCutoffMs(autoExcludeEnabled, autoExcludeDeadlineIso);
+  if (nowMs < orderCutoffMs) {
+    const customLabel = new Date(orderCutoffMs).toLocaleString('ru-RU', {
       timeZone: 'Asia/Krasnoyarsk',
       day: 'numeric',
       month: 'short',
@@ -240,16 +251,21 @@ function getNextEventCountdown(
       minute: '2-digit',
     });
     return {
-      targetMs: autoExcludeMs,
-      label: `Последний срок отметки заказа · ${customLabel}`,
-      badge: 'Проверка заказов',
+      targetMs: orderCutoffMs,
+      label:
+        autoExcludeEnabled !== false
+          ? `До закрытия заказов · ${customLabel}`
+          : 'До окончания приёма заказов · 15 декабря',
+      badge: 'Заказ подарка',
+      phase: 'ordering',
     };
   }
   if (nowMs < EXCHANGE_END_MS) {
     return {
       targetMs: EXCHANGE_END_MS,
-      label: 'До завершения раздачи подарков · 27 декабря',
+      label: 'Выдача подарков до 27 декабря',
       badge: 'Волны выдачи',
+      phase: 'exchange',
     };
   }
   return null;
@@ -263,6 +279,51 @@ function computeCountdownParts(targetMs: number, nowMs: number) {
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
   return { diff, days, hours, minutes, seconds };
+}
+
+function AnimatedCounter({ value }: { value: number }) {
+  const [display, setDisplay] = useState(0);
+  const currentRef = useRef(0);
+
+  useEffect(() => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) {
+      currentRef.current = value;
+      setDisplay(value);
+      return;
+    }
+
+    const from = currentRef.current;
+    const to = value;
+    if (from === to) {
+      setDisplay(to);
+      return;
+    }
+
+    let rafId = 0;
+    const startTime = performance.now();
+    const duration = 800;
+
+    const tick = (now: number) => {
+      const progress = Math.min(1, (now - startTime) / duration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const next = Math.round(from + (to - from) * eased);
+      currentRef.current = next;
+      setDisplay(next);
+      if (progress < 1) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        currentRef.current = to;
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [value]);
+
+  return <>{display}</>;
 }
 
 function buildOverviewSteps(district: DistrictId) {
@@ -566,6 +627,8 @@ export function PublicResidentSite({
   const [qrPreview, setQrPreview] = useState<string | null>(null);
   const [showResendForm, setShowResendForm] = useState(false);
   const [editingOrderedPvz, setEditingOrderedPvz] = useState(false);
+  const [storageDateDraft, setStorageDateDraft] = useState('');
+  const [showStoragePicker, setShowStoragePicker] = useState(false);
   const [confirmFakeReport, setConfirmFakeReport] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -993,9 +1056,20 @@ export function PublicResidentSite({
       !isExcluded &&
       (rec.giftStatus === 'pending' || (rec.giftStatus === 'issue' && !rec.orderMarketplace)),
   );
+  const dynamicEtaOptions = getDynamicOrderEtaOptions(nowMs);
+  const isRescueOutgoingAllowed = Boolean(
+    rec &&
+      (rec.earlyRescueState === 'mutual_escrow' ||
+        rec.earlyRescueState === 'pledge_required' ||
+        rec.earlyRescueState === 'active_owed' ||
+        rec.earlyRescueState === 'completed' ||
+        cabinet?.participant.earlyRescueState === 'mutual_escrow' ||
+        cabinet?.participant.earlyRescueState === 'active_owed'),
+  );
   const isSendCodeDayReached =
-    cabinet?.isDayReached ??
-    (!rec?.pickupTargetDate || rec.pickupTargetDate <= todayKrasnoyarskIso);
+    isRescueOutgoingAllowed ||
+    (cabinet?.isDayReached ??
+      (!rec?.pickupTargetDate || rec.pickupTargetDate <= todayKrasnoyarskIso));
 
   const activeDistrict: DistrictId = cabinet?.participant.district ?? regDistrict;
   const activeDistrictMeta = getDistrictMeta(activeDistrict);
@@ -1006,6 +1080,8 @@ export function PublicResidentSite({
     : Boolean(stats.districts?.[activeDistrict]?.pairedAt ?? stats.pairedAt);
   const heroRegOpen =
     stats.districts?.[activeDistrict]?.registrationOpen ?? stats.registrationOpen;
+  const orderCutoffMs = getOrderCutoffMs(stats.autoExcludeEnabled, stats.autoExcludeDeadlineIso);
+  const isPostOrderPhase = nowMs >= orderCutoffMs;
   const nextEvent = getNextEventCountdown(
     nowMs,
     heroPaired,
@@ -1342,14 +1418,27 @@ export function PublicResidentSite({
                   {activeDistrict === 'svetly'
                     ? 'Дарим соседям Светлого, «Чижей» и Подзолкова 21 подарки от '
                     : 'Дарим соседям подарки от '}
-                  <strong className="text-white font-bold">800 до 1000 ₽</strong>. Заказываем на{' '}
-                  <strong className="text-[#F9A8D4] font-bold">Wildberries</strong> или{' '}
-                  <strong className="text-[#93C5FD] font-bold">Ozon</strong> до 15 декабря (кто не
-                  заказал — выбывает, а остальные делятся на небольшие группы, чтобы никто не
-                  остался без подарка), выбираем удобный день и получаем коды одновременно через бота.
+                  <strong className="text-white font-bold">800 до 1000 ₽</strong>.{' '}
+                  {isPostOrderPhase ? (
+                    <>
+                      Заказы на <strong className="text-[#F9A8D4] font-bold">Wildberries</strong> и{' '}
+                      <strong className="text-[#93C5FD] font-bold">Ozon</strong> уже едут в ПВЗ —
+                      выбирайте удобный день получения (09:00–21:00) и получайте коды одновременно
+                      в кругу через бота до 27 декабря.
+                    </>
+                  ) : (
+                    <>
+                      Заказываем на{' '}
+                      <strong className="text-[#F9A8D4] font-bold">Wildberries</strong> или{' '}
+                      <strong className="text-[#93C5FD] font-bold">Ozon</strong> до 15 декабря (кто
+                      не заказал — выбывает, а остальные делятся на небольшие группы, чтобы никто не
+                      остался без подарка), выбираем удобный день и получаем коды одновременно через
+                      бота.
+                    </>
+                  )}
                 </p>
 
-                {/* Live Countdown to Next Milestone */}
+                {/* Live Countdown or Animated Gift Exchange Showcase */}
                 {heroPaired && (
                   <div className="inline-flex items-center gap-2 px-4 py-2 bg-[#ECFDF5] border border-[#A7F3D0] rounded-[16px] text-xs font-bold text-[#15803D] w-fit">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -1357,7 +1446,7 @@ export function PublicResidentSite({
                   </div>
                 )}
 
-                {nextEvent && countdown.diff > 0 ? (
+                {nextEvent && countdown.diff > 0 && nextEvent.phase !== 'exchange' ? (
                   <div className="max-w-[436px] bg-[#FCFAF6] text-[#1C1917] rounded-[18px] p-3 sm:p-3.5 border border-white/90 shadow-[0_14px_30px_rgba(28,25,23,0.22)]">
                     <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#57534E] mb-2">
                       <span>{nextEvent.label}</span>
@@ -1390,14 +1479,18 @@ export function PublicResidentSite({
                         <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs font-semibold text-[#1C1917]">
                           <span>{stageProgress.label}</span>
                           <span className="tabular-nums font-bold text-[#BE123C]">
-                            {stageProgress.current} из {stageProgress.total}
+                            <AnimatedCounter value={stageProgress.current} /> из {stageProgress.total}
                           </span>
                         </div>
-                        <div className="h-2 w-full rounded-full bg-[#ECE6DC] overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-gradient-to-r from-[#D92638] to-[#F59E0B] transition-all duration-500"
-                            style={{ width: `${stageProgress.percent}%` }}
-                          />
+                        <div className="relative h-2.5 w-full rounded-full bg-[#ECE6DC] overflow-hidden">
+                          <motion.div
+                            className="relative h-full w-full origin-left rounded-full bg-gradient-to-r from-[#D92638] to-[#F59E0B] overflow-hidden"
+                            initial={{ scaleX: 0 }}
+                            animate={{ scaleX: Math.max(0.02, stageProgress.percent / 100) }}
+                            transition={{ duration: 0.9, ease: EASE_OUT }}
+                          >
+                            <span className="gift-bar-shimmer" />
+                          </motion.div>
                         </div>
                         <div className="grid grid-cols-2 gap-2 pt-0.5">
                           <div className="bg-[#F8F5EE] border border-[#E8E2D9] rounded-[11px] px-2.5 py-1.5 text-center">
@@ -1405,7 +1498,7 @@ export function PublicResidentSite({
                               Прибыли в ПВЗ
                             </div>
                             <div className="text-xs sm:text-sm font-bold text-[#B45309] tabular-nums mt-0.5">
-                              {stageProgress.arrived}
+                              <AnimatedCounter value={stageProgress.arrived} />
                             </div>
                           </div>
                           <div className="bg-[#F8F5EE] border border-[#E8E2D9] rounded-[11px] px-2.5 py-1.5 text-center">
@@ -1413,7 +1506,7 @@ export function PublicResidentSite({
                               Забрали
                             </div>
                             <div className="text-xs sm:text-sm font-bold text-[#15803D] tabular-nums mt-0.5">
-                              {stageProgress.pickedUp}
+                              <AnimatedCounter value={stageProgress.pickedUp} />
                             </div>
                           </div>
                         </div>
@@ -1424,41 +1517,120 @@ export function PublicResidentSite({
                     )}
                   </div>
                 ) : stageProgress ? (
-                  <div className="max-w-[436px] bg-[#FCFAF6] text-[#1C1917] rounded-[18px] p-3 sm:p-3.5 border border-white/90 shadow-[0_14px_30px_rgba(28,25,23,0.22)] space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#1C1917]">
-                      <span>{stageProgress.label}</span>
-                      <span className="tabular-nums font-bold text-[#BE123C]">
-                        {stageProgress.current} из {stageProgress.total}
+                  <motion.div
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.45, ease: EASE_OUT }}
+                    className="max-w-[446px] bg-[#FCFAF6] text-[#1C1917] rounded-[18px] p-3.5 sm:p-4 border border-white/90 shadow-[0_14px_30px_rgba(28,25,23,0.22)] space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
+                      <span className="text-[#1C1917] font-bold">
+                        {nextEvent && countdown.diff > 0
+                          ? 'Волны выдачи подарков'
+                          : 'Итоги новогоднего обмена'}
                       </span>
+                      {nextEvent && countdown.diff > 0 ? (
+                        <span className="text-[#BE123C] tabular-nums whitespace-nowrap shrink-0">
+                          До 27 дек · {countdown.days}д {String(countdown.hours).padStart(2, '0')}:
+                          {String(countdown.minutes).padStart(2, '0')}:
+                          {String(countdown.seconds).padStart(2, '0')}
+                        </span>
+                      ) : (
+                        <span className="text-[#15803D] font-bold whitespace-nowrap shrink-0">
+                          Сезон 2026 завершён
+                        </span>
+                      )}
                     </div>
-                    <div className="h-2 w-full rounded-full bg-[#ECE6DC] overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-[#D92638] to-[#F59E0B] transition-all duration-500"
-                        style={{ width: `${stageProgress.percent}%` }}
-                      />
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <motion.div
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.4, delay: 0.05, ease: EASE_OUT }}
+                        className="bg-[#FFFBEB] border border-[#FDE68A] rounded-[14px] p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-1.5 text-[11px] font-semibold text-[#92400E]">
+                          <span>Прибыли в ПВЗ</span>
+                          <Package className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                        </div>
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-[26px] sm:text-[30px] font-extrabold text-[#B45309] tabular-nums leading-none">
+                            <AnimatedCounter value={stageProgress.arrived} />
+                          </span>
+                          <span className="text-[11px] font-medium text-[#92400E]/80 tabular-nums">
+                            из {stageProgress.total}
+                          </span>
+                        </div>
+                        <div className="relative h-2 w-full rounded-full bg-[#FDE68A]/70 overflow-hidden">
+                          <motion.div
+                            className="relative h-full w-full origin-left rounded-full bg-gradient-to-r from-[#D97706] via-[#F59E0B] to-[#FBBF24] overflow-hidden"
+                            initial={{ scaleX: 0 }}
+                            animate={{
+                              scaleX:
+                                stageProgress.total > 0
+                                  ? Math.max(0.03, stageProgress.arrived / stageProgress.total)
+                                  : 0.03,
+                            }}
+                            transition={{ duration: 0.95, ease: EASE_OUT }}
+                          >
+                            <span className="gift-bar-shimmer" />
+                          </motion.div>
+                        </div>
+                        <div className="text-[10px] font-medium text-[#92400E]/90 tabular-nums">
+                          {stageProgress.total > 0
+                            ? `${Math.min(100, Math.round((stageProgress.arrived / stageProgress.total) * 100))}% доставлено на пункты`
+                            : '0% доставлено'}
+                        </div>
+                      </motion.div>
+
+                      <motion.div
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.4, delay: 0.14, ease: EASE_OUT }}
+                        className="bg-[#ECFDF5] border border-[#A7F3D0] rounded-[14px] p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-1.5 text-[11px] font-semibold text-[#166534]">
+                          <span>Уже забрали</span>
+                          <Gift className="w-3.5 h-3.5 text-[#15803D] shrink-0" />
+                        </div>
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-[26px] sm:text-[30px] font-extrabold text-[#15803D] tabular-nums leading-none">
+                            <AnimatedCounter value={stageProgress.pickedUp} />
+                          </span>
+                          <span className="text-[11px] font-medium text-[#166534]/80 tabular-nums">
+                            из {stageProgress.total}
+                          </span>
+                        </div>
+                        <div className="relative h-2 w-full rounded-full bg-[#A7F3D0]/70 overflow-hidden">
+                          <motion.div
+                            className="relative h-full w-full origin-left rounded-full bg-gradient-to-r from-[#15803D] via-[#10B981] to-[#34D399] overflow-hidden"
+                            initial={{ scaleX: 0 }}
+                            animate={{
+                              scaleX:
+                                stageProgress.total > 0
+                                  ? Math.max(0.03, stageProgress.pickedUp / stageProgress.total)
+                                  : 0.03,
+                            }}
+                            transition={{ duration: 0.95, delay: 0.1, ease: EASE_OUT }}
+                          >
+                            <span className="gift-bar-shimmer" />
+                          </motion.div>
+                        </div>
+                        <div className="text-[10px] font-medium text-[#166534]/90 tabular-nums">
+                          {stageProgress.total > 0
+                            ? `${Math.min(100, Math.round((stageProgress.pickedUp / stageProgress.total) * 100))}% уже с подарком`
+                            : '0% уже с подарком'}
+                        </div>
+                      </motion.div>
                     </div>
-                    <div className="grid grid-cols-2 gap-2 pt-0.5">
-                      <div className="bg-[#F8F5EE] border border-[#E8E2D9] rounded-[11px] px-2.5 py-1.5 text-center">
-                        <div className="text-[10px] font-medium text-[#57534E] leading-tight">
-                          Прибыли в ПВЗ
-                        </div>
-                        <div className="text-xs sm:text-sm font-bold text-[#B45309] tabular-nums mt-0.5">
-                          {stageProgress.arrived}
-                        </div>
-                      </div>
-                      <div className="bg-[#F8F5EE] border border-[#E8E2D9] rounded-[11px] px-2.5 py-1.5 text-center">
-                        <div className="text-[10px] font-medium text-[#57534E] leading-tight">
-                          Забрали
-                        </div>
-                        <div className="text-xs sm:text-sm font-bold text-[#15803D] tabular-nums mt-0.5">
-                          {stageProgress.pickedUp}
-                        </div>
-                      </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-2 border-t border-[#E8E2D9] text-[11px] font-medium text-[#57534E]">
+                      <span className="tabular-nums">
+                        Ещё в пути: {Math.max(0, stageProgress.ordered - stageProgress.arrived)}
+                      </span>
+                      <span>Выдача кодов в 22:00 · ПВЗ 09:00–21:00</span>
                     </div>
-                    <div className="text-[11px] text-[#57534E] font-medium">
-                      {stageProgress.sublabel}
-                    </div>
-                  </div>
+                  </motion.div>
                 ) : !heroPaired ? (
                   <div className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#ECFDF5] border border-[#A7F3D0] rounded-[16px] text-xs font-bold text-[#15803D] w-fit">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -2513,10 +2685,14 @@ export function PublicResidentSite({
                               : rec.giftStatus === 'ordered'
                                 ? 'Отметьте прибытие заказа в ПВЗ'
                                 : rec.giftStatus === 'arrived_pvz'
-                                  ? 'Ждём выбор дня от соседа'
+                                  ? isRescueOutgoingAllowed
+                                    ? 'Досрочная выдача — отправьте код'
+                                    : 'Ждём выбор дня от соседа'
                                   : rec.giftStatus === 'pickup_day_chosen'
                                     ? isSendCodeDayReached
-                                      ? 'Отправьте код выдачи сегодня'
+                                      ? isRescueOutgoingAllowed
+                                        ? 'Досрочная выдача — отправьте код'
+                                        : 'Отправьте код выдачи сегодня'
                                       : `Откроется ${rec.pickupDayLabel}`
                                     : rec.giftStatus === 'code_sent'
                                       ? 'Код отправлен получателю'
@@ -2831,10 +3007,10 @@ export function PublicResidentSite({
                                           {selectedMp && selectedPvz && (
                                             <div className="p-3 rounded-xl bg-[#F8F6F1] border border-stone-200/80 space-y-2">
                                               <div className="text-[11px] font-semibold text-[#181412]">
-                                                Когда примерно приедет в ПВЗ? (необязательно)
+                                                Когда примерно приедет в ПВЗ? (чтобы подарки в группе не залежались до возврата)
                                               </div>
                                               <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                                                {ORDER_ETA_OPTIONS.map((opt) => (
+                                                {dynamicEtaOptions.map((opt) => (
                                                   <button
                                                     key={opt.key}
                                                     type="button"
@@ -3014,10 +3190,10 @@ export function PublicResidentSite({
 
                                           <div className="p-3 rounded-2xl bg-[#F8F6F1] border border-stone-200/80 space-y-2">
                                             <div className="text-[11px] font-semibold text-[#181412]">
-                                              Когда примерно приедет посылка? (для ориентира, без лишних уведомлений)
+                                              Когда примерно приедет посылка? (поможет группе согласовать выдачу без возвратов)
                                             </div>
                                             <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                                              {ORDER_ETA_OPTIONS.map((opt) => (
+                                              {dynamicEtaOptions.map((opt) => (
                                                 <button
                                                   key={opt.key}
                                                   type="button"
@@ -3041,153 +3217,296 @@ export function PublicResidentSite({
                                             </div>
                                           </div>
                                         </div>
-                                        ) : rec.giftStatus === 'arrived_pvz' ? (
-                                          <div className="space-y-3">
+                                      ) : rec.giftStatus === 'arrived_pvz' ||
+                                        rec.giftStatus === 'pickup_day_chosen' ? (
+                                        <div className="space-y-3">
+                                          {(() => {
+                                            const effDeadline =
+                                              rec.pvzStorageDeadlineDate ||
+                                              computeEstimatedStorageDeadlineDate(
+                                                rec.orderMarketplace,
+                                                rec.pvzArrivedAt,
+                                              );
+                                            const daysLeft =
+                                              getDaysLeftUntilKrasnoyarskDate(effDeadline);
+                                            const isExact = rec.pvzStorageDeadlineSource === 'exact';
+                                            const storageOptions = buildPvzStorageDeadlineOptions(
+                                              rec.orderMarketplace,
+                                              nowMs,
+                                            );
+                                            return (
+                                              <div className="p-3 rounded-xl bg-[#F8F6F1] border border-stone-200/80 space-y-2 text-xs">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                  <div className="font-semibold text-[#181412] tabular-nums">
+                                                    Хранение в ПВЗ: до {formatShortRuDate(effDeadline)}
+                                                    {daysLeft !== null
+                                                      ? ` (осталось ${daysLeft} дн.)`
+                                                      : ''}
+                                                  </div>
+                                                  <span className="text-[11px] text-[#5E554F]">
+                                                    {isExact
+                                                      ? 'точная дата из приложения'
+                                                      : `ориентир +${getDefaultStorageDays(rec.orderMarketplace)} дн.`}
+                                                  </span>
+                                                </div>
+
+                                                {(!isExact || showStoragePicker) && (
+                                                  <div className="space-y-2 pt-1 border-t border-stone-200/70">
+                                                    <div className="text-[11px] font-semibold text-[#181412]">
+                                                      До какого числа в приложении{' '}
+                                                      {formatMarketplace(rec.orderMarketplace)} написано «Забрать до ...»?
+                                                    </div>
+                                                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
+                                                      {storageOptions.map((opt) => (
+                                                        <button
+                                                          key={opt.dateIso}
+                                                          type="button"
+                                                          disabled={actionBusy}
+                                                          onClick={async () => {
+                                                            await callGiftApi(
+                                                              '/api/public/gift/storage-deadline',
+                                                              { storageDeadlineDate: opt.dateIso },
+                                                              `Дату «Забрать до ${opt.label}» сохранили!`,
+                                                            );
+                                                            setShowStoragePicker(false);
+                                                          }}
+                                                          className={`py-1.5 px-2 text-[11px] font-semibold rounded-lg border transition-colors tabular-nums ${
+                                                            rec.pvzStorageDeadlineDate ===
+                                                            opt.dateIso
+                                                              ? 'border-[#181412] bg-[#181412] text-white'
+                                                              : 'border-stone-200 bg-white text-[#181412] hover:bg-stone-50'
+                                                          }`}
+                                                        >
+                                                          до {opt.label}
+                                                        </button>
+                                                      ))}
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                      <input
+                                                        type="text"
+                                                        value={storageDateDraft}
+                                                        onChange={(e) =>
+                                                          setStorageDateDraft(e.target.value)
+                                                        }
+                                                        placeholder="Или введите дату: 26.12 или 26 декабря"
+                                                        className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-stone-200 rounded-lg"
+                                                      />
+                                                      <button
+                                                        type="button"
+                                                        disabled={
+                                                          actionBusy || !storageDateDraft.trim()
+                                                        }
+                                                        onClick={async () => {
+                                                          await callGiftApi(
+                                                            '/api/public/gift/storage-deadline',
+                                                            {
+                                                              storageDeadlineDate:
+                                                                storageDateDraft.trim(),
+                                                            },
+                                                            'Точную дату хранения сохранили!',
+                                                          );
+                                                          setStorageDateDraft('');
+                                                          setShowStoragePicker(false);
+                                                        }}
+                                                        className="px-3 py-1.5 text-xs font-semibold text-white bg-[#181412] disabled:opacity-40 rounded-lg"
+                                                      >
+                                                        Сохранить
+                                                      </button>
+                                                    </div>
+                                                  </div>
+                                                )}
+
+                                                {isExact && !showStoragePicker && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setShowStoragePicker(true)}
+                                                    className="text-[11px] font-semibold text-[#5E554F] hover:text-[#181412] underline underline-offset-2"
+                                                  >
+                                                    Изменить дату «Забрать до»
+                                                  </button>
+                                                )}
+                                              </div>
+                                            );
+                                          })()}
+
+                                          {rec.giftStatus === 'arrived_pvz' &&
+                                          !isRescueOutgoingAllowed ? (
+                                            <div className="space-y-3">
+                                              <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
+                                                <Clock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
+                                                <div className="space-y-1.5">
+                                                  <div className="font-semibold text-[#181412]">
+                                                    Подарок в ПВЗ ({formatMarketplace(rec.orderMarketplace)} · {rec.orderPvzAddress})
+                                                  </div>
+                                                  <p className="leading-relaxed">
+                                                    <strong>Что дальше:</strong> ждём прибытия всех подарков вашего круга (или выбора дня) — сразу после этого откроется голосование на 2 дня и бот пришлёт уведомление.
+                                                  </p>
+                                                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-950 leading-relaxed">
+                                                    <strong>Важно: не делайте скриншот QR-кода и не переписывайте цифры заранее!</strong> На WB и Ozon коды меняются каждые сутки — старый скриншот протухнет. Откроете приложение в сам день выдачи после утреннего напоминания!
+                                                  </div>
+                                                </div>
+                                              </div>
+                                              <button
+                                                type="button"
+                                                disabled={actionBusy}
+                                                onClick={() =>
+                                                  callGiftApi(
+                                                    '/api/public/gift/nudge-day',
+                                                    {},
+                                                    'Отправили вашему получателю напоминание проголосовать за день волны!',
+                                                  )
+                                                }
+                                                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#181412] bg-[#F8F6F1] hover:bg-stone-100 border border-stone-200 rounded-xl disabled:opacity-50"
+                                              >
+                                                <Bell className="w-3.5 h-3.5 text-[#D63348]" />
+                                                Напомнить соседу выбрать день
+                                              </button>
+                                            </div>
+                                          ) : rec.giftStatus === 'pickup_day_chosen' &&
+                                            !isSendCodeDayReached ? (
                                             <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
-                                              <Clock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
+                                              <CalendarClock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
                                               <div className="space-y-1.5">
-                                                <div className="font-semibold text-[#181412]">
-                                                  Подарок в ПВЗ ({formatMarketplace(rec.orderMarketplace)} · {rec.orderPvzAddress})
+                                                <div className="font-bold text-[#181412]">
+                                                  Общий день выдачи: {rec.pickupDayLabel}
                                                 </div>
                                                 <p className="leading-relaxed">
-                                                  <strong>Что дальше:</strong> ждём прибытия всех подарков вашего круга (или выбора дня) — сразу после этого откроется голосование на 2 дня и бот пришлёт уведомление.
+                                                  Утром выбранного дня в 09:00 придёт напоминание — нужно будет как можно раньше отправить код (ПВЗ работают до 21:00), и как только сдадут все, подарки откроются одновременно.
                                                 </p>
                                                 <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-950 leading-relaxed">
-                                                  <strong>Важно: не делайте скриншот QR-кода и не переписывайте цифры заранее!</strong> На WB и Ozon коды меняются каждые сутки — старый скриншот протухнет. Откроете приложение в сам день выдачи после утреннего напоминания!
+                                                  <strong>Не сохраняйте скриншот QR заранее:</strong> на WB и Ozon код действует 1 день. В нужное утро откроете приложение и возьмёте свежий код дня!
                                                 </div>
                                               </div>
                                             </div>
-                                            <button
-                                              type="button"
-                                              disabled={actionBusy}
-                                              onClick={() =>
-                                                callGiftApi(
-                                                  '/api/public/gift/nudge-day',
-                                                  {},
-                                                  'Отправили вашему получателю напоминание проголосовать за день волны!',
-                                                )
-                                              }
-                                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#181412] bg-[#F8F6F1] hover:bg-stone-100 border border-stone-200 rounded-xl disabled:opacity-50"
-                                          >
-                                            <Bell className="w-3.5 h-3.5 text-[#D63348]" />
-                                            Напомнить соседу выбрать день
-                                          </button>
-                                        </div>
-                                      ) : rec.giftStatus === 'pickup_day_chosen' ? (
-                                        !isSendCodeDayReached ? (
-                                          <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
-                                            <CalendarClock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
-                                            <div className="space-y-1.5">
-                                              <div className="font-bold text-[#181412]">
-                                                Общий день выдачи: {rec.pickupDayLabel}
-                                              </div>
-                                              <p className="leading-relaxed">
-                                                Утром выбранного дня в 09:00 придёт напоминание — нужно будет как можно раньше отправить код (ПВЗ работают до 21:00), и как только сдадут все, подарки откроются одновременно.
-                                              </p>
-                                              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-950 leading-relaxed">
-                                                <strong>Не сохраняйте скриншот QR заранее:</strong> на WB и Ozon код действует 1 день. В нужное утро откроете приложение и возьмёте свежий код дня!
-                                              </div>
-                                            </div>
-                                          </div>
-                                        ) : (
-                                          <div className="space-y-3">
-                                            <div className="text-xs font-bold text-[#181412]">
-                                              День выдачи ({rec.pickupDayLabel}) наступил! Откройте {formatMarketplace(rec.orderMarketplace)} прямо сейчас и отправьте свежий сегодняшний код:
-                                            </div>
-                                            <div className="text-[11px] text-amber-950 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-2">
-                                              Не загружайте вчерашний скриншот QR — на WB/Ozon коды обновляются каждый день, и старый код на ПВЗ не примут.
-                                            </div>
-
-                                            {rec.freshCodeRequestedAt && (
-                                              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 font-medium">
-                                                Ваш получатель запросил свежий код из дома —
-                                                пожалуйста, отправьте актуальные цифры или новый
-                                                скриншот QR!
-                                              </div>
-                                            )}
-
-                                            {rec.waveCodeSubmittedAt && cabinet.wave && !cabinet.wave.unlocked && (
-                                              <div className="p-3 rounded-xl bg-[#F2FBF6] border border-[#CBEBD9] text-xs text-[#145339] space-y-1">
-                                                <div className="font-bold">
-                                                  Код уже сохранён в сейф волны (сдано{' '}
-                                                  {cabinet.wave.submittedCount} из{' '}
-                                                  {cabinet.wave.totalMembers})
+                                          ) : (
+                                            <div className="space-y-3">
+                                              {isRescueOutgoingAllowed ? (
+                                                <div className="p-3 rounded-xl bg-[#FFF1F2] border border-[#FECDD3] text-xs text-[#9F1239] space-y-1 leading-relaxed">
+                                                  <div className="font-bold">
+                                                    {rec.earlyRescueState === 'mutual_escrow' ||
+                                                    cabinet.participant.earlyRescueState === 'mutual_escrow'
+                                                      ? 'Взаимный обмен 1-на-1: отправьте свежий код сейчас'
+                                                      : 'Досрочная выдача по сроку хранения в ПВЗ'}
+                                                  </div>
+                                                  <p>
+                                                    {rec.earlyRescueState === 'mutual_escrow' ||
+                                                    cabinet.participant.earlyRescueState === 'mutual_escrow'
+                                                      ? 'Чтобы посылка не уехала обратно, включён взаимный сейф: как только вы и ваш Санта отправите коды, оба подарка откроются одновременно.'
+                                                      : 'Срок хранения посылки в ПВЗ подходит к концу. Откройте приложение маркетплейса и отправьте свежий сегодняшний код, чтобы подарок успели забрать.'}
+                                                  </p>
                                                 </div>
-                                                <p>
-                                                  Как только остальные участники группы тоже отправят
-                                                  коды, все подарки откроются одновременно!
-                                                  При необходимости код можно заменить ниже.
-                                                </p>
-                                              </div>
-                                            )}
-
-                                            <input
-                                              type="text"
-                                              value={codeInput}
-                                              onChange={(e) => setCodeInput(e.target.value)}
-                                              placeholder="Цифры кода выдачи (например, 48192)"
-                                              className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#F8F6F1] border border-stone-200 rounded-xl"
-                                            />
-
-                                            <div className="flex flex-wrap items-center gap-3">
-                                              <label className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-[#181412] bg-[#F8F6F1] border border-stone-200 rounded-xl cursor-pointer hover:bg-stone-100">
-                                                <ImagePlus className="w-4 h-4 text-[#D63348]" />
-                                                <span>
-                                                  {qrPreview
-                                                    ? 'Скриншот QR прикреплён'
-                                                    : 'Прикрепить фото QR'}
-                                                </span>
-                                                <input
-                                                  type="file"
-                                                  accept="image/*"
-                                                  onChange={handleQrFileSelect}
-                                                  className="hidden"
-                                                />
-                                              </label>
-                                              {qrPreview && (
-                                                <button
-                                                  type="button"
-                                                  onClick={() => setQrPreview(null)}
-                                                  className="text-xs text-red-700 hover:underline"
-                                                >
-                                                  Убрать фото
-                                                </button>
+                                              ) : (
+                                                <div className="text-xs font-bold text-[#181412]">
+                                                  День выдачи ({rec.pickupDayLabel}) наступил! Откройте {formatMarketplace(rec.orderMarketplace)} прямо сейчас и отправьте свежий сегодняшний код:
+                                                </div>
                                               )}
-                                            </div>
+                                              <div className="text-[11px] text-amber-950 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-2">
+                                                Не загружайте вчерашний скриншот QR — на WB/Ozon коды обновляются каждый день, и старый код на ПВЗ не примут.
+                                              </div>
 
-                                            {qrPreview && (
-                                              <img
-                                                src={qrPreview}
-                                                alt="Предпросмотр QR-кода"
-                                                className="max-h-40 rounded-xl border border-stone-200"
+                                              {rec.freshCodeRequestedAt && (
+                                                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 font-medium">
+                                                  Ваш получатель запросил свежий код из дома —
+                                                  пожалуйста, отправьте актуальные цифры или новый
+                                                  скриншот QR!
+                                                </div>
+                                              )}
+
+                                              {rec.waveCodeSubmittedAt &&
+                                                cabinet.wave &&
+                                                !cabinet.wave.unlocked &&
+                                                !isRescueOutgoingAllowed && (
+                                                  <div className="p-3 rounded-xl bg-[#F2FBF6] border border-[#CBEBD9] text-xs text-[#145339] space-y-1">
+                                                    <div className="font-bold">
+                                                      Код уже сохранён в сейф волны (сдано{' '}
+                                                      {cabinet.wave.submittedCount} из{' '}
+                                                      {cabinet.wave.totalMembers})
+                                                    </div>
+                                                    <p>
+                                                      Как только остальные участники группы тоже
+                                                      отправят коды, все подарки откроются
+                                                      одновременно! При необходимости код можно
+                                                      заменить ниже.
+                                                    </p>
+                                                  </div>
+                                                )}
+
+                                              {rec.waveCodeSubmittedAt &&
+                                                isRescueOutgoingAllowed && (
+                                                  <div className="p-3 rounded-xl bg-[#F2FBF6] border border-[#CBEBD9] text-xs text-[#145339] font-medium">
+                                                    Ваш код уже сохранён! При необходимости его
+                                                    можно обновить ниже.
+                                                  </div>
+                                                )}
+
+                                              <input
+                                                type="text"
+                                                value={codeInput}
+                                                onChange={(e) => setCodeInput(e.target.value)}
+                                                placeholder="Цифры кода выдачи (например, 48192)"
+                                                className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#F8F6F1] border border-stone-200 rounded-xl"
                                               />
-                                            )}
 
-                                            <motion.button
-                                              type="button"
-                                              whileTap={{ scale: 0.985 }}
-                                              disabled={
-                                                actionBusy || (!codeInput.trim() && !qrPreview)
-                                              }
-                                              onClick={async () => {
-                                                await callGiftApi(
-                                                  '/api/public/gift/send-code',
-                                                  { codeText: codeInput, qrImage: qrPreview },
-                                                  'Код отправлен в сейф волны!',
-                                                );
-                                                setCodeInput('');
-                                                setQrPreview(null);
-                                              }}
-                                              className="w-full py-3.5 px-4 text-xs sm:text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] disabled:opacity-40 rounded-full transition-colors"
-                                            >
-                                              {actionBusy
-                                                ? 'Отправляем...'
-                                                : rec.waveCodeSubmittedAt
-                                                  ? 'Обновить код в сейфе'
-                                                  : 'Отправить код в сейф'}
-                                            </motion.button>
-                                          </div>
-                                        )
+                                              <div className="flex flex-wrap items-center gap-3">
+                                                <label className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-[#181412] bg-[#F8F6F1] border border-stone-200 rounded-xl cursor-pointer hover:bg-stone-100">
+                                                  <ImagePlus className="w-4 h-4 text-[#D63348]" />
+                                                  <span>
+                                                    {qrPreview
+                                                      ? 'Скриншот QR прикреплён'
+                                                      : 'Прикрепить фото QR'}
+                                                  </span>
+                                                  <input
+                                                    type="file"
+                                                    accept="image/*"
+                                                    onChange={handleQrFileSelect}
+                                                    className="hidden"
+                                                  />
+                                                </label>
+                                                {qrPreview && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setQrPreview(null)}
+                                                    className="text-xs text-red-700 hover:underline"
+                                                  >
+                                                    Убрать фото
+                                                  </button>
+                                                )}
+                                              </div>
+
+                                              {qrPreview && (
+                                                <img
+                                                  src={qrPreview}
+                                                  alt="Предпросмотр QR-кода"
+                                                  className="max-h-40 rounded-xl border border-stone-200"
+                                                />
+                                              )}
+
+                                              <motion.button
+                                                type="button"
+                                                whileTap={{ scale: 0.985 }}
+                                                disabled={
+                                                  actionBusy || (!codeInput.trim() && !qrPreview)
+                                                }
+                                                onClick={async () => {
+                                                  await callGiftApi(
+                                                    '/api/public/gift/send-code',
+                                                    { codeText: codeInput, qrImage: qrPreview },
+                                                    'Код отправлен!',
+                                                  );
+                                                  setCodeInput('');
+                                                  setQrPreview(null);
+                                                }}
+                                                className="w-full py-3.5 px-4 text-xs sm:text-sm font-semibold text-white bg-[#D92638] hover:bg-[#B81D2D] disabled:opacity-40 rounded-full transition-colors"
+                                              >
+                                                {actionBusy
+                                                  ? 'Отправляем...'
+                                                  : rec.waveCodeSubmittedAt
+                                                    ? 'Обновить код'
+                                                    : 'Отправить код выдачи'}
+                                              </motion.button>
+                                            </div>
+                                          )}
+                                        </div>
                                       ) : rec.giftStatus === 'code_sent' ? (
                                         <div className="space-y-3">
                                           <div className="p-3 bg-[#F2FBF6] border border-[#CBEBD9] rounded-xl text-xs text-[#145339]">
@@ -3453,16 +3772,90 @@ export function PublicResidentSite({
                                         </p>
                                       </div>
                                     </div>
+                                  ) : (myStatus === 'arrived_pvz' || myStatus === 'pickup_day_chosen') &&
+                                    cabinet.participant.earlyRescueState === 'pledge_required' ? (
+                                    <div className="p-4 rounded-2xl bg-[#FFF1F2] border border-[#FECDD3] space-y-3 text-xs text-[#181412]">
+                                      <div className="font-bold text-sm text-[#9F1239]">
+                                        Срок хранения вашего подарка в ПВЗ подходит к концу!
+                                      </div>
+                                      <p className="leading-relaxed text-[#5E554F]">
+                                        Ваш подарок в ПВЗ ({formatMarketplace(cabinet.participant.orderMarketplace)} ·{' '}
+                                        {cabinet.participant.orderPvzAddress}) скоро может уехать обратно. Чтобы
+                                        выдать его вам досрочно без общей волны, подтвердите обязательство: как
+                                        только ваш отправленный подарок для соседа доедет в ПВЗ, вы обязательно
+                                        передадите свежий код выдачи.
+                                      </p>
+                                      <motion.button
+                                        type="button"
+                                        whileTap={{ scale: 0.985 }}
+                                        disabled={actionBusy}
+                                        onClick={() =>
+                                          callGiftApi(
+                                            '/api/public/gift/rescue-pledge',
+                                            {},
+                                            'Обязательство принято!',
+                                          )
+                                        }
+                                        className="w-full py-3 px-4 text-xs font-bold text-white bg-[#D92638] hover:bg-[#B81D2D] disabled:opacity-50 rounded-full transition-colors"
+                                      >
+                                        {actionBusy
+                                          ? 'Сохраняем...'
+                                          : 'Обязуюсь отправить код — открыть мой подарок'}
+                                      </motion.button>
+                                    </div>
+                                  ) : (myStatus === 'arrived_pvz' || myStatus === 'pickup_day_chosen') &&
+                                    cabinet.participant.earlyRescueState === 'mutual_escrow' ? (
+                                    <div className="p-4 rounded-2xl bg-[#FFF1F2] border border-[#FECDD3] space-y-3 text-xs text-[#181412]">
+                                      <div className="font-bold text-sm text-[#9F1239]">
+                                        Взаимный обмен 1-на-1 по сроку хранения в ПВЗ
+                                      </div>
+                                      <p className="leading-relaxed text-[#5E554F]">
+                                        Чтобы подарок не вернулся на склад и обмен был честным с обеих сторон,
+                                        ваш код и код от вашего отправленного подарка откроются одновременно,
+                                        как только оба Санты отправят их в сейф.
+                                      </p>
+                                      <button
+                                        type="button"
+                                        onClick={() => setActiveCabinetStepOverride('step4')}
+                                        className="w-full py-3 px-4 text-xs font-bold text-white bg-[#D92638] hover:bg-[#B81D2D] rounded-full transition-colors"
+                                      >
+                                        Перейти к Шагу 4 и отправить код соседу
+                                      </button>
+                                    </div>
                                   ) : myStatus === 'arrived_pvz' ? (
                                     cabinet.wave ? (
                                       !cabinet.wave.day1Date || !cabinet.wave.day2Date ? (
                                         <div className="space-y-2.5 text-xs text-[#5E554F]">
+                                          {cabinet.participant.earlyRescueState === 'active_owed' && (
+                                            <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#145339] leading-relaxed">
+                                              <strong>Досрочная выдача активна:</strong> как только ваш Санта
+                                              отправит свежий код, он сразу откроется здесь и в боте.
+                                            </div>
+                                          )}
                                           <div className="p-3.5 rounded-xl bg-[#F8F6F1] border border-stone-200/80 space-y-1.5">
                                             <div className="font-bold text-[#181412]">
                                               Ваш подарок уже в ПВЗ{' '}
                                               {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
                                               · {cabinet.participant.orderPvzAddress}!
                                             </div>
+                                            {(() => {
+                                              const myEffIso =
+                                                cabinet.participant.pvzStorageDeadlineDate ||
+                                                computeEstimatedStorageDeadlineDate(
+                                                  cabinet.participant.orderMarketplace,
+                                                  cabinet.participant.pvzArrivedAt,
+                                                );
+                                              const myDaysLeft =
+                                                getDaysLeftUntilKrasnoyarskDate(myEffIso);
+                                              return (
+                                                <div className="text-[11px] font-semibold text-[#5E554F] tabular-nums">
+                                                  Хранение в ПВЗ: до {formatShortRuDate(myEffIso)}
+                                                  {myDaysLeft !== null
+                                                    ? ` (осталось ${myDaysLeft} дн.)`
+                                                    : ''}
+                                                </div>
+                                              );
+                                            })()}
                                             <p className="leading-relaxed">
                                               <strong>Что дальше:</strong> ждём прибытия оставшихся подарков вашей волны выдачи (сейчас в ПВЗ{' '}
                                               <strong className="tabular-nums text-[#181412]">

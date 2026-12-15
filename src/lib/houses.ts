@@ -231,25 +231,20 @@ export const ORDER_ETA_OPTIONS = [
   { key: 'unknown', label: 'Пока не точно' },
 ] as const;
 
-export function resolveOrderEtaLabel(keyOrText: string | null | undefined): string | null {
-  const clean = (keyOrText ?? '').trim();
-  if (!clean) return null;
-  const preset = ORDER_ETA_OPTIONS.find((opt) => opt.key === clean);
-  if (preset) return preset.label;
-  return clean.slice(0, 60);
+export const DEFAULT_WB_STORAGE_DAYS = 12;
+export const DEFAULT_OZON_STORAGE_DAYS = 14;
+
+export function getDefaultStorageDays(marketplace: 'wb' | 'ozon' | string | null | undefined): number {
+  return marketplace === 'ozon' ? DEFAULT_OZON_STORAGE_DAYS : DEFAULT_WB_STORAGE_DAYS;
 }
 
-export function getMaxEntrances(buildingId: number): number {
-  return getHouseById(buildingId).entrances;
-}
-
-export function getKrasnoyarskTodayIso(): string {
+export function getKrasnoyarskTodayIso(nowMs = Date.now()): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Krasnoyarsk',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(new Date());
+  }).format(new Date(nowMs));
 }
 
 export function getKrasnoyarskHour(): number {
@@ -290,6 +285,188 @@ export function formatShortRuDate(dateIso: string): string {
   })
     .format(target)
     .replace('.', '');
+}
+
+function formatDateRangeLabel(startIso: string, endIso: string): string {
+  const s = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startIso);
+  const e = /^(\d{4})-(\d{2})-(\d{2})$/.exec(endIso);
+  if (!s || !e) return formatShortRuDate(endIso);
+  const sDay = Number(s[3]);
+  const eDay = Number(e[3]);
+  if (s[2] === e[2]) {
+    const endFormatted = formatShortRuDate(endIso);
+    const monthPart = endFormatted.replace(/^\d+\s*/, '');
+    return `${sDay}–${eDay} ${monthPart}`.trim();
+  }
+  return `${formatShortRuDate(startIso)} – ${formatShortRuDate(endIso)}`;
+}
+
+export function getDynamicOrderEtaOptions(nowMs = Date.now()): Array<{ key: string; label: string }> {
+  const todayIso = getKrasnoyarskTodayIso(nowMs);
+  return [
+    { key: 'd0_1', label: formatDateRangeLabel(todayIso, addDaysToIso(todayIso, 1)) },
+    { key: 'd2_3', label: formatDateRangeLabel(addDaysToIso(todayIso, 2), addDaysToIso(todayIso, 3)) },
+    { key: 'd4_5', label: formatDateRangeLabel(addDaysToIso(todayIso, 4), addDaysToIso(todayIso, 5)) },
+    { key: 'd6_8', label: formatDateRangeLabel(addDaysToIso(todayIso, 6), addDaysToIso(todayIso, 8)) },
+    { key: 'd9_12', label: formatDateRangeLabel(addDaysToIso(todayIso, 9), addDaysToIso(todayIso, 12)) },
+    { key: 'unknown', label: 'Пока не точно' },
+  ];
+}
+
+export function resolveOrderEtaLabel(
+  keyOrText: string | null | undefined,
+  nowMs = Date.now(),
+): string | null {
+  const clean = (keyOrText ?? '').trim();
+  if (!clean) return null;
+  const dynamicPreset = getDynamicOrderEtaOptions(nowMs).find((opt) => opt.key === clean);
+  if (dynamicPreset) return dynamicPreset.label;
+  const legacyPreset = ORDER_ETA_OPTIONS.find((opt) => opt.key === clean);
+  if (legacyPreset) return legacyPreset.label;
+  return clean.slice(0, 60);
+}
+
+export function computeEstimatedStorageDeadlineDate(
+  marketplace: 'wb' | 'ozon' | string | null | undefined,
+  arrivedAtIso?: string | null,
+): string {
+  const baseMs = arrivedAtIso && Number.isFinite(Date.parse(arrivedAtIso))
+    ? Date.parse(arrivedAtIso)
+    : Date.now();
+  const arrivedDateIso = getKrasnoyarskTodayIso(baseMs);
+  return addDaysToIso(arrivedDateIso, getDefaultStorageDays(marketplace));
+}
+
+export function getDaysLeftUntilKrasnoyarskDate(dateIso: string | null | undefined, nowMs = Date.now()): number | null {
+  if (!dateIso || !/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return null;
+  const todayIso = getKrasnoyarskTodayIso(nowMs);
+  const [ty, tm, td] = todayIso.split('-').map(Number);
+  const [y, m, d] = dateIso.split('-').map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td, 12, 0, 0);
+  const targetUtc = Date.UTC(y, m - 1, d, 12, 0, 0);
+  return Math.round((targetUtc - todayUtc) / 86400_000);
+}
+
+export function buildPvzStorageDeadlineOptions(
+  marketplace: 'wb' | 'ozon' | string | null | undefined,
+  nowMs = Date.now(),
+): Array<{ dateIso: string; label: string }> {
+  const todayIso = getKrasnoyarskTodayIso(nowMs);
+  const defaultDays = getDefaultStorageDays(marketplace);
+  const offsets = Array.from(
+    new Set([4, 6, 7, 8, 10, 11, 12, 14, defaultDays]),
+  ).sort((a, b) => a - b);
+  return offsets.slice(0, 8).map((days) => {
+    const dateIso = addDaysToIso(todayIso, days);
+    return {
+      dateIso,
+      label: formatShortRuDate(dateIso),
+    };
+  });
+}
+
+const RU_MONTH_STEMS: Array<{ pattern: RegExp; month: number }> = [
+  { pattern: /^янв/i, month: 1 },
+  { pattern: /^фев/i, month: 2 },
+  { pattern: /^мар/i, month: 3 },
+  { pattern: /^апр/i, month: 4 },
+  { pattern: /^ма[йя]/i, month: 5 },
+  { pattern: /^июн/i, month: 6 },
+  { pattern: /^июл/i, month: 7 },
+  { pattern: /^авг/i, month: 8 },
+  { pattern: /^сен/i, month: 9 },
+  { pattern: /^окт/i, month: 10 },
+  { pattern: /^ноя/i, month: 11 },
+  { pattern: /^дек/i, month: 12 },
+];
+
+export function parseUserStorageDateInput(rawText: string, nowMs = Date.now()): string | null {
+  const clean = rawText.toLowerCase().replace(/ё/g, 'е').trim();
+  if (!clean) return null;
+
+  const todayIso = getKrasnoyarskTodayIso(nowMs);
+  const currentYear = Number(todayIso.slice(0, 4));
+  const currentMonth = Number(todayIso.slice(5, 7));
+
+  let year: number | null = null;
+  let month: number | null = null;
+  let day: number | null = null;
+
+  const isoMatch = /(\d{4})-(\d{1,2})-(\d{1,2})/.exec(clean);
+  if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]);
+    day = Number(isoMatch[3]);
+  } else {
+    const numMatch = /(\d{1,2})[./\-\s]+(\d{1,2})(?:[./\-\s]+(\d{2,4}))?/.exec(clean);
+    if (numMatch) {
+      day = Number(numMatch[1]);
+      month = Number(numMatch[2]);
+      if (numMatch[3]) {
+        const yNum = Number(numMatch[3]);
+        year = yNum < 100 ? 2000 + yNum : yNum;
+      }
+    } else {
+      const textMatch = /(\d{1,2})\s+([а-яa-z]+)/i.exec(clean);
+      if (textMatch) {
+        day = Number(textMatch[1]);
+        const word = textMatch[2];
+        const found = RU_MONTH_STEMS.find((m) => m.pattern.test(word));
+        if (found) month = found.month;
+      }
+    }
+  }
+
+  if (!day || !month || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+
+  if (!year) {
+    if (currentMonth === 12 && month === 1) {
+      year = currentYear + 1;
+    } else if (currentMonth === 1 && month === 12) {
+      year = currentYear - 1;
+    } else {
+      year = currentYear;
+    }
+  }
+
+  const probe = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() + 1 !== month ||
+    probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  const candidateIso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const diffDays = getDaysLeftUntilKrasnoyarskDate(candidateIso, nowMs);
+  if (diffDays === null || diffDays < -5 || diffDays > 60) {
+    return null;
+  }
+  return candidateIso;
+}
+
+export function inferOrderEtaEndDate(
+  etaLabel: string | null | undefined,
+  nowMs = Date.now(),
+): string | null {
+  const clean = (etaLabel ?? '').toLowerCase().replace(/ё/g, 'е').trim();
+  if (!clean || /не точно|уточн/i.test(clean)) return null;
+
+  const directIso = parseUserStorageDateInput(clean, nowMs);
+  if (directIso) return directIso;
+
+  const rangeWithWordMatch = /(\d{1,2})\s*[–—-]\s*(\d{1,2})\s+([а-яa-z]+)/i.exec(clean);
+  if (rangeWithWordMatch) {
+    return parseUserStorageDateInput(`${rangeWithWordMatch[2]} ${rangeWithWordMatch[3]}`, nowMs);
+  }
+  return null;
+}
+
+export function getMaxEntrances(buildingId: number): number {
+  return getHouseById(buildingId).entrances;
 }
 
 export function formatWaveDayLabel(dateIso: string): string {

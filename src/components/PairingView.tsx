@@ -2,12 +2,16 @@ import { useMemo, useState } from 'react';
 import { Check, Copy, Eye, RefreshCw, Shuffle, Unlock, UserX, X } from 'lucide-react';
 import type { AdminStateResponse, EventSettings, GiftStatus, Participant } from '../types';
 import {
+  computeEstimatedStorageDeadlineDate,
   DISTRICT_IDS,
   type DistrictId,
+  formatShortRuDate,
   formatWaveDayLabel,
+  getDaysLeftUntilKrasnoyarskDate,
   getDistrictMeta,
   getDistrictPvzSummary,
   getHouseName,
+  inferOrderEtaEndDate,
 } from '../lib/houses';
 import {
   ParticipantContactButtons,
@@ -153,6 +157,54 @@ export function PairingView({
         stageLabel = `Заказано: ${orderedWaveCount}/${ordered.length}`;
       }
 
+      type MinPvzDeadlineInfo = { nick: string; dateIso: string; daysLeft: number };
+      type MaxOrderedEtaInfo = { nick: string; dateIso: string; etaLabel: string };
+
+      const arrivedCandidates: MinPvzDeadlineInfo[] = [];
+      const etaCandidates: MaxOrderedEtaInfo[] = [];
+
+      for (const m of ordered) {
+        if (
+          ['arrived_pvz', 'pickup_day_chosen'].includes(m.giftStatus) &&
+          !m.earlyRescueState
+        ) {
+          const effIso =
+            m.pvzStorageDeadlineDate ||
+            computeEstimatedStorageDeadlineDate(m.orderMarketplace, m.pvzArrivedAt);
+          const daysLeft = getDaysLeftUntilKrasnoyarskDate(effIso);
+          if (daysLeft !== null) {
+            arrivedCandidates.push({ nick: m.nick, dateIso: effIso, daysLeft });
+          }
+        }
+        if (m.giftStatus === 'ordered' && m.orderEtaLabel) {
+          const etaEndIso = inferOrderEtaEndDate(m.orderEtaLabel);
+          if (etaEndIso) {
+            etaCandidates.push({ nick: m.nick, dateIso: etaEndIso, etaLabel: m.orderEtaLabel });
+          }
+        }
+      }
+
+      const urgentPvzCount = arrivedCandidates.filter((c) => c.daysLeft <= 2).length;
+      const minPvzDeadline: MinPvzDeadlineInfo | null =
+        arrivedCandidates.length > 0
+          ? arrivedCandidates.reduce((best, cur) => (cur.dateIso < best.dateIso ? cur : best))
+          : null;
+      const maxOrderedEta: MaxOrderedEtaInfo | null =
+        etaCandidates.length > 0
+          ? etaCandidates.reduce((best, cur) => (cur.dateIso > best.dateIso ? cur : best))
+          : null;
+
+      const hasStorageConflict = Boolean(
+        minPvzDeadline &&
+          maxOrderedEta &&
+          (maxOrderedEta.dateIso >= minPvzDeadline.dateIso ||
+            (() => {
+              const dMin = Date.parse(`${minPvzDeadline.dateIso}T12:00:00Z`);
+              const dMax = Date.parse(`${maxOrderedEta.dateIso}T12:00:00Z`);
+              return Number.isFinite(dMin) && Number.isFinite(dMax) && (dMin - dMax) / 86400_000 <= 2;
+            })()),
+      );
+
       return {
         index: index + 1,
         waveId,
@@ -169,6 +221,10 @@ export function PairingView({
         agreedDate,
         voteStartedAt,
         stageLabel,
+        minPvzDeadline,
+        maxOrderedEta,
+        urgentPvzCount,
+        hasStorageConflict,
       };
     });
   }, [mainParticipants, byId]);
@@ -432,6 +488,13 @@ export function PairingView({
                         )}
                       </div>
                     )}
+                    {(wave.hasStorageConflict || wave.urgentPvzCount > 0) && wave.minPvzDeadline && (
+                      <div className="text-[11px] font-semibold text-red-700 tabular-nums">
+                        {wave.hasStorageConflict && wave.maxOrderedEta
+                          ? `Конфликт сроков: посылка ${wave.minPvzDeadline.nick} хранится до ${formatShortRuDate(wave.minPvzDeadline.dateIso)} (ост. ${wave.minPvzDeadline.daysLeft} дн.), а заказ ${wave.maxOrderedEta.nick} приедет ${wave.maxOrderedEta.etaLabel}`
+                          : `Критичный срок ПВЗ (${wave.urgentPvzCount} шт.): у ${wave.minPvzDeadline.nick} хранится до ${formatShortRuDate(wave.minPvzDeadline.dateIso)} (ост. ${wave.minPvzDeadline.daysLeft} дн.)`}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -548,6 +611,43 @@ export function PairingView({
                               {member.orderEtaLabel && member.giftStatus === 'ordered' && (
                                 <div className="text-[11px] font-medium text-amber-700 mt-0.5">
                                   Приедет: {member.orderEtaLabel}
+                                </div>
+                              )}
+                              {['arrived_pvz', 'pickup_day_chosen', 'code_sent'].includes(
+                                member.giftStatus,
+                              ) &&
+                                (() => {
+                                  const effIso =
+                                    member.pvzStorageDeadlineDate ||
+                                    computeEstimatedStorageDeadlineDate(
+                                      member.orderMarketplace,
+                                      member.pvzArrivedAt,
+                                    );
+                                  const daysLeft = getDaysLeftUntilKrasnoyarskDate(effIso);
+                                  const isExact = member.pvzStorageDeadlineSource === 'exact';
+                                  const tone =
+                                    daysLeft !== null && daysLeft <= 2
+                                      ? 'text-red-700 font-bold'
+                                      : daysLeft !== null && daysLeft <= 5
+                                        ? 'text-amber-700 font-semibold'
+                                        : 'text-slate-500';
+                                  return (
+                                    <div className={`text-[11px] mt-0.5 tabular-nums ${tone}`}>
+                                      До {formatShortRuDate(effIso)}
+                                      {daysLeft !== null ? ` (${daysLeft} дн.)` : ''} ·{' '}
+                                      {isExact ? 'точно' : 'расчёт'}
+                                    </div>
+                                  );
+                                })()}
+                              {member.earlyRescueState && (
+                                <div className="text-[11px] font-semibold text-orange-700 mt-0.5">
+                                  {member.earlyRescueState === 'mutual_escrow'
+                                    ? 'Взаимный сейф 1-на-1'
+                                    : member.earlyRescueState === 'pledge_required'
+                                      ? 'Ждёт обязательство'
+                                      : member.earlyRescueState === 'active_owed'
+                                        ? 'Выдан досрочно (должен код)'
+                                        : 'Досрочный закрыт'}
                                 </div>
                               )}
                             </td>

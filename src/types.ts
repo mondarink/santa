@@ -56,6 +56,10 @@ export interface Participant {
   waveUnlockedAt: string | null;
   orderedAt: string | null;
   freshCodeRequestedAt: string | null;
+  pvzArrivedAt?: string | null;
+  pvzStorageDeadlineDate?: string | null;
+  pvzStorageDeadlineSource?: 'exact' | 'estimated' | null;
+  earlyRescueState?: string | null;
   isTest?: boolean;
   isDemo?: boolean;
 }
@@ -179,7 +183,9 @@ export type BroadcastAudience =
   | 'issues'
   | 'unlinked'
   | 'not_ordered'
-  | 'waiting_for_order';
+  | 'waiting_for_order'
+  | 'ordered_no_eta'
+  | 'arrived_no_storage_date';
 
 export interface BroadcastLog {
   id: string;
@@ -269,6 +275,10 @@ export interface NeighborLookupResponse {
     waveCodeSubmittedAt: string | null;
     waveUnlockedAt: string | null;
     freshCodeRequestedAt: string | null;
+    pvzArrivedAt?: string | null;
+    pvzStorageDeadlineDate?: string | null;
+    pvzStorageDeadlineSource?: 'exact' | 'estimated' | null;
+    earlyRescueState?: string | null;
     santaThanksSent?: boolean;
     isTest?: boolean;
   };
@@ -292,6 +302,10 @@ export interface NeighborLookupResponse {
     waveCodeSubmittedAt: string | null;
     waveUnlockedAt: string | null;
     freshCodeRequestedAt: string | null;
+    pvzArrivedAt?: string | null;
+    pvzStorageDeadlineDate?: string | null;
+    pvzStorageDeadlineSource?: 'exact' | 'estimated' | null;
+    earlyRescueState?: string | null;
   } | null;
   wave: WaveStatusSummary | null;
   isDayReached: boolean;

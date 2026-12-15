@@ -68,6 +68,18 @@ const TEMPLATES: Array<{
     text: 'Если сегодня день выдачи вашей группы — пожалуйста, откройте бота («Кому я дарю» → «Отправить код») или кабинет на santa.cuddle.su и отправьте цифры кода или скриншот QR как можно раньше (ПВЗ работают до 21:00). Как только все в группе сдадут коды, они откроются одновременно!',
   },
   {
+    id: 'ordered-no-eta',
+    title: 'Сроки доставки: кто заказал, но не указал дату',
+    audience: 'ordered_no_eta',
+    text: 'Привет! Чтобы подарки в вашем кругу не пролежали в ПВЗ до возврата, пока другие посылки ещё в пути, укажите, пожалуйста, примерную дату доставки вашего заказа. Выберите подходящий интервал кнопкой под этим сообщением — это поможет волне вовремя договориться о дне выдачи или безопасно спасти подарки, если чей-то заказ задержится.',
+  },
+  {
+    id: 'arrived-no-storage',
+    title: 'ПВЗ: уточнить «Забрать до ...» у приехавших заказов',
+    audience: 'arrived_no_storage_date',
+    text: 'Ваш отправленный подарок уже ждёт в ПВЗ! Подскажите, пожалуйста, до какого числа в приложении WB или Ozon написано «Забрать до ...» (вспоминать дату приезда не нужно — просто посмотрите конечный срок хранения в заказе). Нажмите кнопку с датой ниже или напишите её сюда в чат (например, 26.12), чтобы мы не допустили возврата посылки!',
+  },
+  {
     id: 'remind-link-bot',
     title: 'Срочно: привяжите бота, иначе не сможете играть (на сайт)',
     audience: 'unlinked',
@@ -168,6 +180,26 @@ export function BotAndBroadcastView({
             !target.coveredByReserveId &&
             (target.giftStatus === 'pending' ||
               (target.giftStatus === 'issue' && !target.orderMarketplace)),
+        );
+      }
+      if (audience === 'ordered_no_eta') {
+        if (p.isReserveSanta || p.isExcluded || !p.assignedRecipientId) return false;
+        const target = byId.get(p.assignedRecipientId);
+        return Boolean(
+          target &&
+            !target.coveredByReserveId &&
+            target.giftStatus === 'ordered' &&
+            (!target.orderEtaLabel || target.orderEtaLabel === 'Пока не точно'),
+        );
+      }
+      if (audience === 'arrived_no_storage_date') {
+        if (p.isReserveSanta || p.isExcluded || !p.assignedRecipientId) return false;
+        const target = byId.get(p.assignedRecipientId);
+        return Boolean(
+          target &&
+            !target.coveredByReserveId &&
+            (target.giftStatus === 'arrived_pvz' || target.giftStatus === 'pickup_day_chosen') &&
+            target.pvzStorageDeadlineSource !== 'exact',
         );
       }
       if (audience === 'waiting_for_order') return waitingForOrderIds.has(p.id);
@@ -412,6 +444,8 @@ export function BotAndBroadcastView({
                   >
                     <option value="main">Все активные участники</option>
                     <option value="not_ordered">Только кто ещё не отметил заказ (Санта)</option>
+                    <option value="ordered_no_eta">Заказали без даты доставки (Санта · с кнопками)</option>
+                    <option value="arrived_no_storage_date">В ПВЗ без точной даты «Забрать до» (Санта · с кнопками)</option>
                     <option value="waiting_for_order">Только кто ждёт заказ своего Санты (ещё не заказан)</option>
                     <option value="all">Все участники в базе</option>
                     <option value="issues">Только обращения с проблемами</option>

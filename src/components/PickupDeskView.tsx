@@ -2,16 +2,22 @@ import { useMemo, useState } from 'react';
 import {
   AlertCircle,
   Bot,
+  CalendarClock,
   CheckCircle2,
   Megaphone,
   PackageCheck,
   QrCode,
   Search,
+  ShieldAlert,
 } from 'lucide-react';
-import type { EventSettings, GiftStatus, Participant } from '../types';
+import type { AdminStateResponse, EventSettings, GiftStatus, Participant } from '../types';
 import {
+  computeEstimatedStorageDeadlineDate,
   DISTRICT_IDS,
   type DistrictId,
+  formatShortRuDate,
+  getDaysLeftUntilKrasnoyarskDate,
+  getDefaultStorageDays,
   getDistrictMeta,
   getDistrictPvzSummary,
   getHouseName,
@@ -41,13 +47,41 @@ interface PickupDeskViewProps {
     transferredCount: number;
     reassignedCount: number;
   }>;
+  onStateUpdated: (next: AdminStateResponse) => void;
   onNavigateToPairing: () => void;
 }
 
-type DeskFilter = 'all' | 'pending' | 'in_progress' | 'picked_up' | 'issue';
+type DeskFilter = 'all' | 'pending' | 'in_progress' | 'expiring_pvz' | 'picked_up' | 'issue';
+
+const EARLY_RESCUE_LABELS: Record<NonNullable<Participant['earlyRescueState']>, string> = {
+  mutual_escrow: 'Взаимный сейф 1-на-1',
+  pledge_required: 'Ждём обязательство',
+  active_owed: 'Выдан досрочно (должен код)',
+  completed: 'Досрочный закрыт',
+};
+
+function getEffectivePvzDeadline(p: Participant): {
+  dateIso: string;
+  source: 'exact' | 'estimated';
+  daysLeft: number | null;
+} | null {
+  if (!['arrived_pvz', 'pickup_day_chosen', 'code_sent'].includes(p.giftStatus)) {
+    return null;
+  }
+  const dateIso =
+    p.pvzStorageDeadlineDate ||
+    computeEstimatedStorageDeadlineDate(p.orderMarketplace, p.pvzArrivedAt);
+  const source: 'exact' | 'estimated' =
+    p.pvzStorageDeadlineSource === 'exact' ? 'exact' : 'estimated';
+  return {
+    dateIso,
+    source,
+    daysLeft: getDaysLeftUntilKrasnoyarskDate(dateIso),
+  };
+}
 
 const STATUS_BADGE_MAP: Record<GiftStatus, { label: string; className: string }> = {
-  pending: { label: 'Ещё не заказан', className: 'text-slate-600' },
+  pending: { label: 'Подарок ещё не заказан', className: 'text-slate-600' },
   ordered: { label: 'Заказан на ВБ / Ozon', className: 'text-sky-700 font-medium' },
   arrived_pvz: { label: 'Приехал в ПВЗ', className: 'text-amber-700 font-semibold' },
   pickup_day_chosen: { label: 'День выбран (ждёт код)', className: 'text-orange-700 font-semibold' },
@@ -66,6 +100,7 @@ export function PickupDeskView({
   onToggleExcluded,
   onUpdateSettings,
   onRunAutoExclude,
+  onStateUpdated,
   onNavigateToPairing,
 }: PickupDeskViewProps) {
   const [activeDistrict, setActiveDistrict] = useState<DistrictId>('svetly');
@@ -76,6 +111,12 @@ export function PickupDeskView({
   const [pvzNote, setPvzNote] = useState('');
   const [announcing, setAnnouncing] = useState(false);
   const [contactTarget, setContactTarget] = useState<Participant | null>(null);
+  const [editingDeadlineId, setEditingDeadlineId] = useState<string | null>(null);
+  const [deadlineDraft, setDeadlineDraft] = useState('');
+  const [savingDeadlineId, setSavingDeadlineId] = useState<string | null>(null);
+  const [rescuingId, setRescuingId] = useState<string | null>(null);
+  const [deskError, setDeskError] = useState<string | null>(null);
+  const [deskNotice, setDeskNotice] = useState<string | null>(null);
 
   const districtMeta = getDistrictMeta(activeDistrict);
   const districtState = settings.districts?.[activeDistrict];
@@ -128,6 +169,13 @@ export function PickupDeskView({
     ).length;
     const pickedUp = activeMain.filter((p) => p.giftStatus === 'picked_up').length;
     const issue = mainParticipants.filter((p) => p.giftStatus === 'issue').length;
+    const expiringPvz = activeMain.filter((p) => {
+      const dl = getEffectivePvzDeadline(p);
+      return Boolean(
+        (dl && dl.daysLeft !== null && dl.daysLeft <= 5) ||
+          (p.earlyRescueState && p.earlyRescueState !== 'completed'),
+      );
+    }).length;
     const unorderedSantas = activeMain.filter((santa) => {
       if (!santa.assignedRecipientId) return false;
       const target = byId.get(santa.assignedRecipientId);
@@ -142,6 +190,7 @@ export function PickupDeskView({
       all: mainParticipants.length,
       pending,
       inProgress,
+      expiringPvz,
       pickedUp,
       issue,
       unorderedSantas,
@@ -162,7 +211,7 @@ export function PickupDeskView({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return mainParticipants.filter((p) => {
+    const list = mainParticipants.filter((p) => {
       if (statusFilter === 'pending' && p.giftStatus !== 'pending') return false;
       if (
         statusFilter === 'in_progress' &&
@@ -171,6 +220,13 @@ export function PickupDeskView({
         )
       ) {
         return false;
+      }
+      if (statusFilter === 'expiring_pvz') {
+        const dl = getEffectivePvzDeadline(p);
+        const hasExpiring =
+          (dl && dl.daysLeft !== null && dl.daysLeft <= 5) ||
+          Boolean(p.earlyRescueState && p.earlyRescueState !== 'completed');
+        if (!hasExpiring) return false;
       }
       if (statusFilter === 'picked_up' && p.giftStatus !== 'picked_up') return false;
       if (statusFilter === 'issue' && p.giftStatus !== 'issue') return false;
@@ -185,6 +241,14 @@ export function PickupDeskView({
         (santa?.nick ?? '').toLowerCase().includes(q)
       );
     });
+    if (statusFilter === 'expiring_pvz') {
+      return [...list].sort((a, b) => {
+        const da = getEffectivePvzDeadline(a)?.daysLeft ?? 999;
+        const db = getEffectivePvzDeadline(b)?.daysLeft ?? 999;
+        return da - db;
+      });
+    }
+    return list;
   }, [mainParticipants, statusFilter, query, santaForRecipient]);
 
   const handleMassAnnounce = async () => {
@@ -204,6 +268,73 @@ export function PickupDeskView({
     });
     setIssueDraftId(null);
     setIssueText('');
+  };
+
+  const handleSaveStorageDeadline = async (recipientId: string) => {
+    if (!deadlineDraft.trim()) return;
+    setSavingDeadlineId(recipientId);
+    setDeskError(null);
+    setDeskNotice(null);
+    try {
+      const res = await fetch(
+        `/api/admin/participants/${encodeURIComponent(recipientId)}/storage-deadline`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ storageDeadlineDate: deadlineDraft.trim(), source: 'exact' }),
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setDeskError(data.error || 'Не удалось сохранить дату хранения в ПВЗ.');
+        return;
+      }
+      onStateUpdated(data as AdminStateResponse);
+      setEditingDeadlineId(null);
+      setDeadlineDraft('');
+      setDeskNotice('Срок хранения в ПВЗ обновлён.');
+    } catch {
+      setDeskError('Ошибка соединения при сохранении срока хранения.');
+    } finally {
+      setSavingDeadlineId(null);
+    }
+  };
+
+  const handleTriggerEarlyRescue = async (recipient: Participant) => {
+    setRescuingId(recipient.id);
+    setDeskError(null);
+    setDeskNotice(null);
+    try {
+      const res = await fetch(
+        `/api/admin/participants/${encodeURIComponent(recipient.id)}/rescue-early`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setDeskError(data.error || 'Не удалось запустить досрочную выдачу.');
+        return;
+      }
+      onStateUpdated(data.state as AdminStateResponse);
+      const modeText =
+        data.mode === 'mutual_escrow'
+          ? 'включён взаимный сейф 1-на-1 (оба сдают коды до открытия)'
+          : data.mode === 'pledge_required'
+            ? 'получателю отправлен запрос обязательства, Санте — запрос кода'
+            : data.mode === 'unlocked'
+              ? 'код открыт получателю'
+              : 'досрочная выдача запущена';
+      setDeskNotice(`Для ${recipient.nick}: ${modeText}.`);
+    } catch {
+      setDeskError('Ошибка соединения при запуске досрочной выдачи.');
+    } finally {
+      setRescuingId(null);
+    }
   };
 
   const districtSelector = (
@@ -497,8 +628,9 @@ export function PickupDeskView({
           {(
             [
               ['all', `Все (${counts.all})`],
-              ['pending', `Не заказали (${counts.pending})`],
+              ['pending', `Ждут заказа (${counts.pending})`],
               ['in_progress', `В процессе (${counts.inProgress})`],
+              ['expiring_pvz', `Срок ПВЗ (${counts.expiringPvz})`],
               ['picked_up', `Получены (${counts.pickedUp})`],
               ['issue', `Проблемы (${counts.issue})`],
             ] as const
@@ -509,13 +641,26 @@ export function PickupDeskView({
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 statusFilter === key
                   ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  : key === 'expiring_pvz' && counts.expiringPvz > 0
+                    ? 'text-red-700 hover:text-red-900 font-semibold'
+                    : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               {label}
             </button>
           ))}
         </div>
+
+        {deskError && (
+          <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+            {deskError}
+          </div>
+        )}
+        {deskNotice && (
+          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">
+            {deskNotice}
+          </div>
+        )}
       </section>
 
       {/* Orders & Codes List */}
@@ -528,11 +673,16 @@ export function PickupDeskView({
               ? byId.get(recipient.coveredByReserveId)
               : undefined;
             const badge = STATUS_BADGE_MAP[recipient.giftStatus];
+            const pvzDeadline = getEffectivePvzDeadline(recipient);
+            const canRescueEarly =
+              ['arrived_pvz', 'pickup_day_chosen'].includes(recipient.giftStatus) &&
+              !recipient.earlyRescueState;
 
             return (
               <div key={recipient.id} className="p-4 space-y-2.5 text-xs">
                 <div className="flex items-start justify-between gap-2">
                   <div className="space-y-1">
+                    <div className="text-[11px] font-medium text-slate-500">Получатель подарка</div>
                     <div className="font-bold text-sm text-slate-900">{recipient.nick}</div>
                     <div className="text-slate-500 tabular-nums">
                       {getHouseName(recipient.building)} · Подъезд {recipient.entrance}
@@ -548,7 +698,7 @@ export function PickupDeskView({
 
                 <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-slate-500">Дарит: </span>
+                    <span className="text-slate-500">Санта (кто дарит): </span>
                     {reserveCover ? (
                       <span className="font-semibold text-orange-700">
                         Резерв: {reserveCover.nick} (вместо {santa?.nick ?? '—'})
@@ -572,16 +722,45 @@ export function PickupDeskView({
                     )}
                   </div>
                   <div>
-                    <span className="text-slate-500">Заказ: </span>
+                    <span className="text-slate-500">Заказ от Санты: </span>
                     {recipient.orderMarketplace ? (
                       <span className="font-medium text-slate-900">
                         {recipient.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'} ·{' '}
                         {recipient.orderPvzAddress}
                       </span>
                     ) : (
-                      <span className="text-slate-400">Ещё не оформлен</span>
+                      <span className="text-slate-500 font-medium">
+                        {santa ? `${santa.nick} ещё не заказал(а)` : 'Ещё не оформлен'}
+                      </span>
                     )}
                   </div>
+                  {recipient.giftStatus === 'ordered' && recipient.orderEtaLabel && (
+                    <div className="text-sky-700 font-medium">
+                      Ожидается в ПВЗ: {recipient.orderEtaLabel}
+                    </div>
+                  )}
+                  {pvzDeadline && (
+                    <div
+                      className={`tabular-nums ${
+                        pvzDeadline.daysLeft !== null && pvzDeadline.daysLeft <= 2
+                          ? 'text-red-700 font-bold'
+                          : pvzDeadline.daysLeft !== null && pvzDeadline.daysLeft <= 5
+                            ? 'text-amber-700 font-semibold'
+                            : 'text-slate-700'
+                      }`}
+                    >
+                      Хранение в ПВЗ: до {formatShortRuDate(pvzDeadline.dateIso)}
+                      {pvzDeadline.daysLeft !== null ? ` (ост. ${pvzDeadline.daysLeft} дн.)` : ''} ·{' '}
+                      {pvzDeadline.source === 'exact'
+                        ? 'точная дата'
+                        : `расчёт +${getDefaultStorageDays(recipient.orderMarketplace)}д`}
+                    </div>
+                  )}
+                  {recipient.earlyRescueState && (
+                    <div className="text-orange-700 font-semibold">
+                      Досрочная выдача: {EARLY_RESCUE_LABELS[recipient.earlyRescueState]}
+                    </div>
+                  )}
                   {recipient.pickupDayLabel && (
                     <div>
                       <span className="text-slate-500">Выдача: </span>
@@ -599,6 +778,32 @@ export function PickupDeskView({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2">
+                  {pvzDeadline && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingDeadlineId(
+                          editingDeadlineId === recipient.id ? null : recipient.id,
+                        );
+                        setDeadlineDraft(pvzDeadline.dateIso);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-slate-700 bg-slate-100 rounded-lg"
+                    >
+                      <CalendarClock className="w-3.5 h-3.5" />
+                      Срок ПВЗ
+                    </button>
+                  )}
+                  {canRescueEarly && (
+                    <button
+                      type="button"
+                      disabled={rescuingId === recipient.id}
+                      onClick={() => void handleTriggerEarlyRescue(recipient)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-orange-800 bg-orange-50 border border-orange-200 rounded-lg disabled:opacity-50"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      {rescuingId === recipient.id ? 'Запуск...' : 'Выдать досрочно'}
+                    </button>
+                  )}
                   {santa && !santa.isExcluded && recipient.giftStatus !== 'picked_up' && (
                     <button
                       type="button"
@@ -607,8 +812,8 @@ export function PickupDeskView({
                     >
                       {recipient.giftStatus === 'pending' ||
                       (recipient.giftStatus === 'issue' && !recipient.orderMarketplace)
-                        ? 'Исключить Санту'
-                        : 'Исключить (сорвал код)'}
+                        ? `Исключить Санту (${santa.nick})`
+                        : `Исключить ${santa.nick} (сорвал код)`}
                     </button>
                   )}
 
@@ -654,6 +859,32 @@ export function PickupDeskView({
                     </>
                   )}
                 </div>
+
+                {editingDeadlineId === recipient.id && (
+                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex flex-wrap items-center gap-2">
+                    <input
+                      type="date"
+                      value={deadlineDraft}
+                      onChange={(e) => setDeadlineDraft(e.target.value)}
+                      className="px-2.5 py-1 text-xs border border-slate-300 rounded bg-white font-mono"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingDeadlineId === recipient.id}
+                      onClick={() => void handleSaveStorageDeadline(recipient.id)}
+                      className="px-2.5 py-1 text-xs font-semibold text-white bg-slate-900 rounded"
+                    >
+                      {savingDeadlineId === recipient.id ? 'Сохранение...' : 'Сохранить'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingDeadlineId(null)}
+                      className="px-2 py-1 text-xs text-slate-600"
+                    >
+                      Отмена
+                    </button>
+                  </div>
+                )}
 
                 {issueDraftId === recipient.id && (
                   <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
@@ -707,6 +938,10 @@ export function PickupDeskView({
                   ? byId.get(recipient.coveredByReserveId)
                   : undefined;
                 const badge = STATUS_BADGE_MAP[recipient.giftStatus];
+                const pvzDeadline = getEffectivePvzDeadline(recipient);
+                const canRescueEarly =
+                  ['arrived_pvz', 'pickup_day_chosen'].includes(recipient.giftStatus) &&
+                  !recipient.earlyRescueState;
 
                 return (
                   <tr key={recipient.id} className="hover:bg-slate-50/70 transition-colors">
@@ -754,8 +989,8 @@ export function PickupDeskView({
                               >
                                 {recipient.giftStatus === 'pending' ||
                                 (recipient.giftStatus === 'issue' && !recipient.orderMarketplace)
-                                  ? 'Исключить Санту (не заказал)'
-                                  : 'Исключить Санту (нет кода / срыв)'}
+                                  ? `Исключить ${santa.nick} (не заказал)`
+                                  : `Исключить ${santa.nick} (нет кода / срыв)`}
                               </button>
                             </div>
                           )}
@@ -766,11 +1001,68 @@ export function PickupDeskView({
                     </td>
                     <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">
                       {recipient.orderMarketplace ? (
-                        <div>
+                        <div className="space-y-0.5">
                           <span className="font-semibold text-slate-900">
                             {recipient.orderMarketplace === 'ozon' ? 'Ozon' : 'Wildberries'}
                           </span>
                           <div className="text-slate-500">{recipient.orderPvzAddress}</div>
+                          {recipient.giftStatus === 'ordered' && recipient.orderEtaLabel && (
+                            <div className="text-sky-700 font-medium">
+                              Приедет: {recipient.orderEtaLabel}
+                            </div>
+                          )}
+                          {pvzDeadline && (
+                            <div
+                              className={`tabular-nums ${
+                                pvzDeadline.daysLeft !== null && pvzDeadline.daysLeft <= 2
+                                  ? 'text-red-700 font-bold'
+                                  : pvzDeadline.daysLeft !== null && pvzDeadline.daysLeft <= 5
+                                    ? 'text-amber-700 font-semibold'
+                                    : 'text-slate-600'
+                              }`}
+                            >
+                              Хранение до {formatShortRuDate(pvzDeadline.dateIso)}
+                              {pvzDeadline.daysLeft !== null
+                                ? ` (${pvzDeadline.daysLeft} дн.)`
+                                : ''}{' '}
+                              ·{' '}
+                              {pvzDeadline.source === 'exact'
+                                ? 'точно'
+                                : `~${getDefaultStorageDays(recipient.orderMarketplace)}д`}
+                            </div>
+                          )}
+                          {pvzDeadline && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingDeadlineId(
+                                  editingDeadlineId === recipient.id ? null : recipient.id,
+                                );
+                                setDeadlineDraft(pvzDeadline.dateIso);
+                              }}
+                              className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 underline underline-offset-2"
+                            >
+                              {editingDeadlineId === recipient.id ? 'Скрыть' : 'Изменить срок ПВЗ'}
+                            </button>
+                          )}
+                          {editingDeadlineId === recipient.id && (
+                            <div className="mt-1.5 flex items-center gap-1.5">
+                              <input
+                                type="date"
+                                value={deadlineDraft}
+                                onChange={(e) => setDeadlineDraft(e.target.value)}
+                                className="px-2 py-1 text-xs border border-slate-300 rounded bg-white font-mono"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingDeadlineId === recipient.id}
+                                onClick={() => void handleSaveStorageDeadline(recipient.id)}
+                                className="px-2 py-1 text-[11px] font-semibold text-white bg-slate-900 rounded"
+                              >
+                                {savingDeadlineId === recipient.id ? '...' : 'Ок'}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <span className="text-slate-400">Ещё не оформлен</span>
@@ -809,11 +1101,29 @@ export function PickupDeskView({
                           )}
                         </div>
                       ) : (
-                        <span className={badge.className}>{badge.label}</span>
+                        <div className="space-y-1">
+                          <span className={badge.className}>{badge.label}</span>
+                          {recipient.earlyRescueState && (
+                            <div className="text-[11px] font-semibold text-orange-700">
+                              {EARLY_RESCUE_LABELS[recipient.earlyRescueState]}
+                            </div>
+                          )}
+                        </div>
                       )}
                     </td>
                     <td className="py-3 px-4 align-top text-right whitespace-nowrap">
                       <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {canRescueEarly && (
+                          <button
+                            type="button"
+                            disabled={rescuingId === recipient.id}
+                            onClick={() => void handleTriggerEarlyRescue(recipient)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-orange-800 bg-orange-50 hover:bg-orange-100 rounded-lg transition-colors disabled:opacity-50"
+                          >
+                            <ShieldAlert className="w-3.5 h-3.5" />
+                            {rescuingId === recipient.id ? 'Запуск...' : 'Выдать досрочно'}
+                          </button>
+                        )}
                         {recipient.giftStatus === 'issue' ? (
                           <button
                             onClick={() =>

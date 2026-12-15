@@ -749,6 +749,7 @@ export default function App() {
               onToggleExcluded={handleToggleExcluded}
               onUpdateSettings={handleUpdateSettings}
               onRunAutoExclude={handleRunAutoExclude}
+              onStateUpdated={(next) => setAdminState(next)}
               onNavigateToPairing={() => setAdminTab('pairing')}
             />
           )}

@@ -60,9 +60,37 @@
   animation: hero-snow-fall var(--snow-duration, 12s) linear var(--snow-delay, 0s) infinite;
 }
 
+@keyframes gift-bar-shimmer {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(250%, 0, 0);
+  }
+}
+
+.gift-bar-shimmer {
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.42) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  pointer-events: none;
+  will-change: transform;
+  animation: gift-bar-shimmer 2.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hero-snow-circle {
     animation: none;
     opacity: 0.35;
+  }
+  .gift-bar-shimmer {
+    animation: none;
+    opacity: 0;
   }
 }

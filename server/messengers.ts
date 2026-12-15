@@ -34,12 +34,14 @@ import {
   markGiftOrdered,
   markGiftPickedUp,
   releasePgPollerLock,
+  releaseSingleRescueMember,
   reportIssueById,
   resetWaveEscrowForTomorrow,
   resolveWaveAgreedDay,
   savePendingEscrowCode,
   saveTelegramUsernameChatId,
   setAwaitingBotInput,
+  setParticipantEarlyRescueState,
   setParticipantWaveVote,
   setRecipientPickupDay,
   setSantaRemindedDay,
@@ -48,6 +50,7 @@ import {
   unlockWaveMembers,
   updateGiftOrderEta,
   updateParticipantMessengerProfile,
+  updatePvzStorageDeadline,
   upsertAffiliateOffer,
   type ParticipantRow,
 } from './db.ts';
@@ -66,13 +69,18 @@ import { enrichOfferMetadataFromUrl } from './productMeta.ts';
 import {
   addDaysToIso,
   AUTO_EXCLUDE_DEADLINE_LABEL,
+  buildPvzStorageDeadlineOptions,
   buildWaitingRecipientReassuranceMessage,
+  computeEstimatedStorageDeadlineDate,
   DISTRICT_IDS,
   type DistrictId,
+  formatShortRuDate,
   formatWaveDayLabel,
   getAllowedPvzAddresses,
+  getDaysLeftUntilKrasnoyarskDate,
   getDistrictMeta,
   getDistrictPvzSummary,
+  getDynamicOrderEtaOptions,
   getHouseName,
   getHouseShortName,
   getKrasnoyarskHour,
@@ -84,7 +92,7 @@ import {
   isAllowedPvzForMarketplace,
   normalizeDistrictId,
   ORDER_DEADLINE_LABEL,
-  ORDER_ETA_OPTIONS,
+  parseUserStorageDateInput,
   resolveOrderEtaLabel,
 } from '../src/lib/houses.ts';
 import type {
@@ -597,18 +605,19 @@ function buildPvzKeyboard(mp: MarketplaceType, district: DistrictId): ButtonRows
   return rows;
 }
 
-function buildOrderEtaKeyboard(actionPrefix: string, backAction: string): ButtonRows {
+export function buildOrderEtaKeyboard(actionPrefix: string, backAction?: string): ButtonRows {
+  const options = getDynamicOrderEtaOptions();
   const rows: ButtonRows = [];
-  for (let i = 0; i < ORDER_ETA_OPTIONS.length; i += 2) {
+  for (let i = 0; i < options.length; i += 2) {
     const row: BotActionButton[] = [];
-    const first = ORDER_ETA_OPTIONS[i];
+    const first = options[i];
     if (first) {
       row.push({
         text: first.key === 'unknown' ? `❔ ${first.label}` : `📅 ${first.label}`,
         action: `${actionPrefix}:${first.key}`,
       });
     }
-    const second = ORDER_ETA_OPTIONS[i + 1];
+    const second = options[i + 1];
     if (second) {
       row.push({
         text: second.key === 'unknown' ? `❔ ${second.label}` : `📅 ${second.label}`,
@@ -617,8 +626,59 @@ function buildOrderEtaKeyboard(actionPrefix: string, backAction: string): Button
     }
     rows.push(row);
   }
-  rows.push([{ text: '↩️ Назад', action: backAction }]);
+  if (backAction) {
+    rows.push([{ text: '↩️ Назад', action: backAction }]);
+  }
   return rows;
+}
+
+export function buildPvzStorageDeadlineKeyboard(
+  marketplace?: string | null,
+  backAction?: string,
+): ButtonRows {
+  const mp = marketplace === 'wb' || marketplace === 'ozon' ? marketplace : null;
+  const options = buildPvzStorageDeadlineOptions(mp);
+  const rows: ButtonRows = [];
+  for (let i = 0; i < options.length; i += 2) {
+    const row: BotActionButton[] = [];
+    const first = options[i];
+    if (first) {
+      row.push({
+        text: first.label,
+        action: `santa_set_storage:${first.dateIso}`,
+      });
+    }
+    const second = options[i + 1];
+    if (second) {
+      row.push({
+        text: second.label,
+        action: `santa_set_storage:${second.dateIso}`,
+      });
+    }
+    rows.push(row);
+  }
+  rows.push([{ text: '✍️ Написать свою дату (ДД.ММ)', action: 'santa_type_storage' }]);
+  if (backAction) {
+    rows.push([{ text: '↩️ Назад', action: backAction }]);
+  }
+  return rows;
+}
+
+export function getEffectivePvzDeadlineDate(row: ParticipantRow): string {
+  if (row.pvz_storage_deadline_date && /^\d{4}-\d{2}-\d{2}$/.test(row.pvz_storage_deadline_date)) {
+    return row.pvz_storage_deadline_date;
+  }
+  const mp = row.order_marketplace === 'wb' || row.order_marketplace === 'ozon' ? row.order_marketplace : null;
+  const baseIso = row.pvz_arrived_at || row.ordered_at || row.registered_at || new Date().toISOString();
+  return computeEstimatedStorageDeadlineDate(mp, baseIso);
+}
+
+function formatDaysLeftRu(daysLeft: number | null): string {
+  if (daysLeft === null) return 'скоро';
+  if (daysLeft <= 0) return 'сегодня последний день!';
+  if (daysLeft === 1) return '1 день';
+  if (daysLeft >= 2 && daysLeft <= 4) return `${daysLeft} дня`;
+  return `${daysLeft} дн.`;
 }
 
 export interface SendTelegramTextDetailedResult {
@@ -2062,6 +2122,14 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
   const existingAgreed = members.find((m) => m.wave_agreed_date)?.wave_agreed_date;
   if (existingAgreed) return existingAgreed;
 
+  // Auto-count already rescued / unlocked members as 'any' so they don't stall remaining wave members
+  for (const m of members) {
+    if (!m.wave_vote && (m.wave_unlocked_at || m.gift_status === 'code_sent' || m.gift_status === 'picked_up')) {
+      await setParticipantWaveVote(m.id, 'any');
+      m.wave_vote = 'any';
+    }
+  }
+
   if (members.some((m) => !m.wave_vote)) {
     return null;
   }
@@ -2086,6 +2154,11 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
   const isTodayMorningReady = agreedDate === todayIso && hour >= 9;
 
   for (const m of members) {
+    // Members who already got rescued early don't need instructions for receiving their own gift again
+    if (m.wave_unlocked_at || m.gift_status === 'code_sent' || m.gift_status === 'picked_up') {
+      continue;
+    }
+
     const isMinority =
       (agreedDate === day1 && m.wave_vote === 'day2') ||
       (agreedDate === day2 && m.wave_vote === 'day1');
@@ -2217,6 +2290,10 @@ export async function evaluateWaveReadiness(waveGroupId: string): Promise<void> 
   const day2Label = formatWaveDayLabel(day2Date);
 
   for (const m of members) {
+    if (m.wave_unlocked_at || m.gift_status === 'code_sent' || m.gift_status === 'picked_up') {
+      await setParticipantWaveVote(m.id, 'any');
+      continue;
+    }
     const myDistrict = normalizeDistrictId(m.district, Number(m.building));
     const mpLabel = formatMarketplaceLabel(m.order_marketplace);
     const shortPvz = m.order_pvz_address ? getShortPvzLabel(m.order_pvz_address, myDistrict) : 'ПВЗ';
@@ -2238,6 +2315,7 @@ export async function evaluateWaveReadiness(waveGroupId: string): Promise<void> 
       ],
     });
   }
+  await resolveWaveVoteIfComplete(waveGroupId);
 }
 
 export async function processWaveVote(params: {
@@ -2579,6 +2657,8 @@ export async function processSantaArrivedPvz(params: {
   santaId: string;
   marketplace?: MarketplaceType;
   pvzAddress?: string;
+  storageDeadlineDate?: string | null;
+  storageDeadlineSource?: 'exact' | 'estimated' | null;
 }): Promise<{
   ok: boolean;
   error?: string;
@@ -2587,6 +2667,8 @@ export async function processSantaArrivedPvz(params: {
   waveArrived?: number;
   waveTotal?: number;
   mpLabel?: string;
+  storageDeadlineDate?: string;
+  santaHasOwedEarlyRescue?: boolean;
 }> {
   const santa = await getParticipantRowById(params.santaId);
   if (!santa) return { ok: false, error: 'Участник не найден.' };
@@ -2604,14 +2686,40 @@ export async function processSantaArrivedPvz(params: {
     recipientId: rec.id,
     marketplace: params.marketplace ?? null,
     pvzAddress: params.pvzAddress ?? null,
+    storageDeadlineDate: params.storageDeadlineDate ?? null,
+    storageDeadlineSource: params.storageDeadlineSource ?? null,
   });
 
   const freshRec = (await getParticipantRowById(rec.id)) ?? rec;
+  const effectiveStorageDeadline = getEffectivePvzDeadlineDate(freshRec);
+  const santaHasOwedEarlyRescue = santa.early_rescue_state === 'active_owed';
   const recDistrict = normalizeDistrictId(freshRec.district, Number(freshRec.building));
   const mpLabel = formatMarketplaceLabel(freshRec.order_marketplace);
   const pvz = freshRec.order_pvz_address || 'пункт выдачи по адресу из заказа';
   const shortPvz = getShortPvzLabel(pvz, recDistrict);
   const blocker = await getOutgoingMutualBlocker(freshRec);
+
+  if (santa.early_rescue_state === 'mutual_escrow') {
+    await notifyParticipant({
+      participantId: santa.id,
+      title: `🔑 Оба подарка в ПВЗ — отправьте код для ${freshRec.nick}!`,
+      body:
+        `Вы отметили прибытие подарка для ${freshRec.nick}. Теперь, чтобы открылся ваш срочный подарок, отправьте свежий код выдачи для ${freshRec.nick}:`,
+      buttons: [[{ text: `🔑 Отправить код для ${freshRec.nick}`, action: 'santa_send_code' }]],
+    });
+  } else if (santaHasOwedEarlyRescue) {
+    await notifyParticipant({
+      participantId: santa.id,
+      title: `🔔 Подарок для ${freshRec.nick} в ПВЗ — вы уже забирали свой досрочно`,
+      body:
+        `Напоминаем: вы уже получили свой подарок досрочно вне волны.\n` +
+        `Когда откроется выдача для ${freshRec.nick} (или прямо сейчас, если можно выдать сразу), обязательно отправьте код выдачи!`,
+      buttons: [
+        [{ text: `🔑 Отправить код для ${freshRec.nick}`, action: 'santa_send_code' }],
+        [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+      ],
+    });
+  }
 
   if (freshRec.wave_group_id) {
     const hadVoteBefore = Boolean(freshRec.wave_vote_started_at);
@@ -2637,7 +2745,6 @@ export async function processSantaArrivedPvz(params: {
       }
     }
     if (afterEval.wave_vote_started_at) {
-      // evaluateWaveReadiness already notified all wave members with 2-day vote buttons
       return {
         ok: true,
         inWave: true,
@@ -2645,6 +2752,8 @@ export async function processSantaArrivedPvz(params: {
         waveArrived: waveSummary?.arrivedCount,
         waveTotal: waveSummary?.totalMembers,
         mpLabel,
+        storageDeadlineDate: effectiveStorageDeadline,
+        santaHasOwedEarlyRescue,
       };
     }
 
@@ -2676,6 +2785,8 @@ export async function processSantaArrivedPvz(params: {
         waveArrived: waveSummary.arrivedCount,
         waveTotal: waveSummary.totalMembers,
         mpLabel,
+        storageDeadlineDate: effectiveStorageDeadline,
+        santaHasOwedEarlyRescue,
       };
     }
   }
@@ -2717,7 +2828,13 @@ export async function processSantaArrivedPvz(params: {
         ]),
   });
 
-  return { ok: true, inWave: false, mpLabel };
+  return {
+    ok: true,
+    inWave: false,
+    mpLabel,
+    storageDeadlineDate: effectiveStorageDeadline,
+    santaHasOwedEarlyRescue,
+  };
 }
 
 export async function processRecipientChooseDay(params: {
@@ -2824,7 +2941,24 @@ export async function processSantaSendCode(params: {
   if (!rec) return { ok: false, error: 'Получатель пока не назначен.' };
 
   const canResendOnIssue = rec.gift_status === 'issue' && Boolean(rec.order_marketplace);
-  if (rec.gift_status !== 'pickup_day_chosen' && rec.gift_status !== 'code_sent' && !canResendOnIssue) {
+  const recIsEarlyRescue = Boolean(
+    rec.early_rescue_state &&
+      ['mutual_escrow', 'pledge_required', 'active_owed', 'completed'].includes(rec.early_rescue_state),
+  );
+  const santaIsMutualOrOwedRescue =
+    santa.early_rescue_state === 'mutual_escrow' || santa.early_rescue_state === 'active_owed';
+  const allowRescueCodeSend =
+    (recIsEarlyRescue || santaIsMutualOrOwedRescue) &&
+    (rec.gift_status === 'arrived_pvz' ||
+      rec.gift_status === 'pickup_day_chosen' ||
+      rec.gift_status === 'code_sent');
+
+  if (
+    rec.gift_status !== 'pickup_day_chosen' &&
+    rec.gift_status !== 'code_sent' &&
+    !canResendOnIssue &&
+    !allowRescueCodeSend
+  ) {
     return {
       ok: false,
       error:
@@ -2839,7 +2973,12 @@ export async function processSantaSendCode(params: {
   }
 
   const todayIso = getKrasnoyarskTodayIso();
-  if (!rec.fresh_code_requested_at && rec.pickup_target_date && rec.pickup_target_date > todayIso) {
+  if (
+    !allowRescueCodeSend &&
+    !rec.fresh_code_requested_at &&
+    rec.pickup_target_date &&
+    rec.pickup_target_date > todayIso
+  ) {
     return {
       ok: false,
       error: `Выдача запланирована на ${rec.pickup_day_label || rec.pickup_target_date}. Код WB/Ozon обновляется каждый день, поэтому отправить его нужно будет в этот день (напоминание придёт утром в 09:00).`,
@@ -2859,6 +2998,212 @@ export async function processSantaSendCode(params: {
   }
 
   const nowIso = new Date().toISOString();
+
+  // Case A: Santa (`santa`) is the rescued recipient submitting their OWN outgoing code during mutual 1-on-1 escrow
+  if (santa.early_rescue_state === 'mutual_escrow' && !rec.wave_unlocked_at) {
+    await savePendingEscrowCode({
+      recipientId: rec.id,
+      codeText: cleanCode,
+      qrImage: cleanQr,
+      submittedAt: nowIso,
+    });
+    const freshSanta = (await getParticipantRowById(santa.id)) ?? santa;
+    const freshRec = (await getParticipantRowById(rec.id)) ?? rec;
+
+    if (freshSanta.wave_code_submitted_at || freshSanta.gift_status === 'code_sent') {
+      await releaseSingleRescueMember({ recipientId: freshSanta.id, unlockedAt: nowIso });
+      await releaseSingleRescueMember({ recipientId: freshRec.id, unlockedAt: nowIso });
+      await setParticipantEarlyRescueState(freshSanta.id, 'completed');
+
+      const santaDistrict = normalizeDistrictId(freshSanta.district, Number(freshSanta.building));
+      const santaMp = formatMarketplaceLabel(freshSanta.order_marketplace);
+      const santaPvz = freshSanta.order_pvz_address || 'ПВЗ';
+      await notifyParticipant({
+        participantId: freshSanta.id,
+        title: '🔓 Взаимный обмен кодами выполнен — ваш срочный подарок открыт!',
+        body:
+          `Вы сдали код для ${freshRec.nick}, а ваш Санта уже загрузил код для вас — оба подарка открыты одновременно!\n\n` +
+          `• ПВЗ: ${santaMp} · ${getShortPvzLabel(santaPvz, santaDistrict)}\n` +
+          (freshSanta.pickup_code_text ? `• Ваш код выдачи: ${freshSanta.pickup_code_text}\n` : '') +
+          `\nПосле получения нажмите «✅ Я забрал подарок!»`,
+        qrImageDataUrl: freshSanta.pickup_qr_image,
+        buttons: [
+          [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+          [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
+          [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
+        ],
+      });
+
+      const recDist = normalizeDistrictId(freshRec.district, Number(freshRec.building));
+      const recMp = formatMarketplaceLabel(freshRec.order_marketplace);
+      const recPvz = freshRec.order_pvz_address || 'ПВЗ';
+      await notifyParticipant({
+        participantId: freshRec.id,
+        title: '🔑 Код выдачи вашего подарка (досрочный обмен)!',
+        body:
+          `• ПВЗ: ${recMp} · ${getShortPvzLabel(recPvz, recDist)}\n` +
+          (freshRec.pickup_code_text ? `• Код выдачи: ${freshRec.pickup_code_text}\n` : '') +
+          `\nПосле получения нажмите «✅ Я забрал подарок!»`,
+        qrImageDataUrl: freshRec.pickup_qr_image,
+        buttons: [
+          [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+          [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
+          [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
+        ],
+      });
+
+      if (!freshSanta.is_test && !freshRec.is_test) {
+        void notifyAdminTelegram(
+          `🔓 Взаимное спасение ПВЗ завершено!\n• ${freshSanta.nick} сдал код для ${freshRec.nick} — оба подарка открыты без риска обмана.`,
+          ADMIN_CONTROL_BUTTONS,
+        ).catch(() => {});
+      }
+      return { ok: true, mode: 'direct_sent' };
+    }
+
+    const santaOfRescued = await getActiveSantaForRecipient(freshSanta);
+    if (santaOfRescued) {
+      await notifyParticipant({
+        participantId: santaOfRescued.id,
+        title: `⚡ ${freshSanta.nick} уже сдал код в сейф — отправьте код для него!`,
+        body:
+          `${freshSanta.nick} честно загрузил свой код для ${freshRec.nick}. Чтобы срочный подарок для ${freshSanta.nick} не уехал обратно из ПВЗ, отправьте свежий код кнопкой ниже:`,
+        buttons: [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
+      });
+    }
+    return { ok: true, mode: 'escrow_pending', submittedCount: 1, totalCount: 2 };
+  }
+
+  // Case B: Recipient (`rec`) is under early PVZ rescue and not yet released
+  if (recIsEarlyRescue && !rec.wave_unlocked_at && rec.gift_status !== 'code_sent') {
+    if (rec.early_rescue_state === 'mutual_escrow') {
+      await savePendingEscrowCode({
+        recipientId: rec.id,
+        codeText: cleanCode,
+        qrImage: cleanQr,
+        submittedAt: nowIso,
+      });
+      const recOutgoing = rec.assigned_recipient_id
+        ? await getParticipantRowById(rec.assigned_recipient_id)
+        : null;
+      const recOutgoingSubmitted = Boolean(
+        recOutgoing &&
+          (recOutgoing.wave_code_submitted_at ||
+            recOutgoing.gift_status === 'code_sent' ||
+            recOutgoing.gift_status === 'picked_up'),
+      );
+
+      if (recOutgoing && recOutgoingSubmitted) {
+        await releaseSingleRescueMember({ recipientId: rec.id, unlockedAt: nowIso });
+        if (!recOutgoing.wave_unlocked_at && recOutgoing.gift_status !== 'code_sent' && recOutgoing.gift_status !== 'picked_up') {
+          await releaseSingleRescueMember({ recipientId: recOutgoing.id, unlockedAt: nowIso });
+          const outDist = normalizeDistrictId(recOutgoing.district, Number(recOutgoing.building));
+          await notifyParticipant({
+            participantId: recOutgoing.id,
+            title: '🔑 Код выдачи вашего подарка!',
+            body:
+              `• ПВЗ: ${formatMarketplaceLabel(recOutgoing.order_marketplace)} · ${getShortPvzLabel(recOutgoing.order_pvz_address || 'ПВЗ', outDist)}\n` +
+              (recOutgoing.pickup_code_text ? `• Код выдачи: ${recOutgoing.pickup_code_text}\n` : '') +
+              `\nПосле получения нажмите «✅ Я забрал подарок!»`,
+            qrImageDataUrl: recOutgoing.pickup_qr_image,
+            buttons: [
+              [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+              [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
+              [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
+            ],
+          });
+        }
+        await setParticipantEarlyRescueState(rec.id, 'completed');
+        const recDist = normalizeDistrictId(rec.district, Number(rec.building));
+        await notifyParticipant({
+          participantId: rec.id,
+          title: '🔓 Взаимный обмен — ваш срочный подарок открыт!',
+          body:
+            `Вы уже сдали код для ${recOutgoing.nick}, а ваш Санта загрузил код для вас — забирайте подарок!\n\n` +
+            `• ПВЗ: ${formatMarketplaceLabel(rec.order_marketplace)} · ${getShortPvzLabel(rec.order_pvz_address || 'ПВЗ', recDist)}\n` +
+            (cleanCode ? `• Код выдачи: ${cleanCode}\n` : '') +
+            `\nПосле получения нажмите «✅ Я забрал подарок!»`,
+          qrImageDataUrl: cleanQr,
+          buttons: [
+            [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+            [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
+            [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
+          ],
+        });
+        return { ok: true, mode: 'direct_sent' };
+      }
+
+      await notifyParticipant({
+        participantId: rec.id,
+        title: `🔐 Ваш Санта уже загрузил код от вашего срочного подарка!`,
+        body:
+          `Срок хранения вашего подарка скоро закончится, и ваш Санта уже сдал код в сейф.\n\n` +
+          `🛡️ Правило честного обмена: ваш подарок для ${recOutgoing?.nick || 'соседа'} тоже уже лежит в ПВЗ — отправьте сначала код для ${recOutgoing?.nick || 'него'}, и сразу после этого оба подарка откроются одновременно!`,
+        buttons: [
+          [{ text: `🔑 Отправить код для ${recOutgoing?.nick || 'соседа'}`, action: 'santa_send_code' }],
+        ],
+      });
+      return { ok: true, mode: 'escrow_pending', submittedCount: 1, totalCount: 2 };
+    }
+
+    if (rec.early_rescue_state === 'pledge_required') {
+      const daysLeft = getDaysLeftUntilKrasnoyarskDate(getEffectivePvzDeadlineDate(rec));
+      if (daysLeft !== null && daysLeft > 0) {
+        await savePendingEscrowCode({
+          recipientId: rec.id,
+          codeText: cleanCode,
+          qrImage: cleanQr,
+          submittedAt: nowIso,
+        });
+        await notifyParticipant({
+          participantId: rec.id,
+          title: '🔐 Код вашего срочного подарка уже в сейфе — подтвердите обязательство!',
+          body:
+            `Ваш подарок скоро истекает по сроку хранения в ПВЗ, и ваш Санта уже отправил код.\n\n` +
+            `Нажмите кнопку ниже, чтобы подтвердить, что обязательно выдадите код вашему получателю, как только его заказ доедет — сразу после нажатия ваш код откроется!`,
+          buttons: [
+            [{ text: '✅ Обязуюсь выдать код по приезду', action: 'rec_rescue_pledge' }],
+          ],
+        });
+        return { ok: true, mode: 'escrow_pending', submittedCount: 1, totalCount: 2 };
+      }
+      // Last day safety net: release immediately with active_owed flag
+      await setParticipantEarlyRescueState(rec.id, 'active_owed');
+    }
+
+    await releaseSingleRescueMember({ recipientId: rec.id, unlockedAt: nowIso });
+    await clearFreshCodeRequestedAndSave({
+      recipientId: rec.id,
+      codeText: cleanCode,
+      qrImage: cleanQr,
+    });
+    const recDist = normalizeDistrictId(rec.district, Number(rec.building));
+    const mpLabel = formatMarketplaceLabel(rec.order_marketplace);
+    const pvz = rec.order_pvz_address || 'ПВЗ по заказу';
+    await notifyParticipant({
+      participantId: rec.id,
+      title: '🚨 Досрочная выдача: срочно заберите подарок из ПВЗ!',
+      body:
+        `Срок хранения в ПВЗ подходит к концу, поэтому ваш код открыт досрочно вне волны!\n\n` +
+        `• ПВЗ: ${mpLabel} · ${getShortPvzLabel(pvz, recDist)}\n` +
+        (cleanCode ? `• Код выдачи: ${cleanCode}\n` : '') +
+        `\nПосле получения нажмите «✅ Я забрал подарок!» (и не забудьте потом выдать код вашему получателю!).`,
+      qrImageDataUrl: cleanQr,
+      buttons: [
+        [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+        [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
+        [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
+      ],
+    });
+    if (!santa.is_test && !rec.is_test) {
+      void notifyAdminTelegram(
+        `🚨 Досрочная выдача ПВЗ: ${santa.nick} → ${rec.nick}\n• Код открыт вне волны (статус защиты: ${rec.early_rescue_state}).`,
+        ADMIN_CONTROL_BUTTONS,
+      ).catch(() => {});
+    }
+    return { ok: true, mode: 'direct_sent' };
+  }
+
   const waveMembers = rec.wave_group_id
     ? (await getParticipantsByWaveGroupId(rec.wave_group_id)).filter(
         (m) => !m.is_excluded && !m.is_reserve_santa,
@@ -2867,6 +3212,11 @@ export async function processSantaSendCode(params: {
 
   // Escrow flow if recipient is in an active wave that has not yet unlocked simultaneously
   if (rec.wave_group_id && waveMembers.length >= 2 && !rec.wave_unlocked_at) {
+    const alreadyUnlockedIds = new Set(
+      waveMembers
+        .filter((m) => Boolean(m.wave_unlocked_at) || m.gift_status === 'code_sent' || m.gift_status === 'picked_up')
+        .map((m) => m.id),
+    );
     await savePendingEscrowCode({
       recipientId: rec.id,
       codeText: cleanCode,
@@ -2936,7 +3286,7 @@ export async function processSantaSendCode(params: {
       (m) => !m.is_excluded && !m.is_reserve_santa,
     );
     for (const member of unlockedMembers) {
-      if (member.gift_status === 'picked_up') continue;
+      if (member.gift_status === 'picked_up' || alreadyUnlockedIds.has(member.id)) continue;
       const recDistrict = normalizeDistrictId(member.district, Number(member.building));
       const mpLabel = formatMarketplaceLabel(member.order_marketplace);
       const pvz = member.order_pvz_address || 'ПВЗ по заказу';
@@ -3357,23 +3707,26 @@ export async function runWaveSchedulerTick(options?: {
       (!sim && !do2200 && !do1900Nudge && !do1700 && !do1345 && !do1200 && hour >= 9);
 
     if (do2200) {
-      const alreadyCutoff = members.every((m) => parseRemindedMask(m.wave_reminded_mask).has(`cutoff2200:${todayIso}`));
+      const membersNeedingReset = members.filter(
+        (m) => !m.wave_unlocked_at && m.gift_status !== 'code_sent' && m.gift_status !== 'picked_up',
+      );
+      if (membersNeedingReset.length === 0) continue;
+
+      const alreadyCutoff = membersNeedingReset.every((m) =>
+        parseRemindedMask(m.wave_reminded_mask).has(`cutoff2200:${todayIso}`),
+      );
       if (!alreadyCutoff) {
         const laggardSantas: string[] = [];
         const honestSantas: ParticipantRow[] = [];
         const lazySantas: ParticipantRow[] = [];
 
-        for (const recMember of members) {
+        for (const recMember of membersNeedingReset) {
           await appendWaveRemindedToken(recMember.id, `cutoff2200:${todayIso}`);
           const santaForRec = recMember.covered_by_reserve_id
             ? freshById.get(recMember.covered_by_reserve_id)
             : santaByRecId.get(recMember.id);
           if (!santaForRec) continue;
-          const targetSubmitted = Boolean(
-            recMember.wave_code_submitted_at ||
-              recMember.gift_status === 'code_sent' ||
-              recMember.gift_status === 'picked_up',
-          );
+          const targetSubmitted = Boolean(recMember.wave_code_submitted_at);
           if (targetSubmitted) {
             honestSantas.push(santaForRec);
           } else {
@@ -3385,7 +3738,7 @@ export async function runWaveSchedulerTick(options?: {
         const tomorrowIso = addDaysToIso(todayIso, 1);
         const tomorrowLabel = formatWaveDayLabel(tomorrowIso);
         await resetWaveEscrowForTomorrow({
-          memberIds: members.map((m) => m.id),
+          memberIds: membersNeedingReset.map((m) => m.id),
           newTargetDate: tomorrowIso,
           newDayLabel: tomorrowLabel,
         });
@@ -3782,6 +4135,287 @@ async function runWaitingRecipientReassuranceTick(): Promise<void> {
   }
 }
 
+export async function triggerPvzEarlyRescue(
+  recipientId: string,
+  options?: { force?: boolean },
+): Promise<{
+  ok: boolean;
+  error?: string;
+  mode?: 'mutual_escrow' | 'pledge_required' | 'completed';
+}> {
+  const rec = await getParticipantRowById(recipientId);
+  if (!rec) return { ok: false, error: 'Участник не найден.' };
+  if (rec.is_excluded) return { ok: false, error: 'Участник исключён.' };
+  if (rec.gift_status === 'code_sent' || rec.gift_status === 'picked_up') {
+    return { ok: false, error: 'Код уже открыт или подарок уже получен.' };
+  }
+  if (rec.gift_status !== 'arrived_pvz' && rec.gift_status !== 'pickup_day_chosen') {
+    return { ok: false, error: 'Досрочная выдача доступна только для подарка, который уже в ПВЗ.' };
+  }
+
+  const deadlineDate = getEffectivePvzDeadlineDate(rec);
+  const daysLeft = getDaysLeftUntilKrasnoyarskDate(deadlineDate);
+  if (!options?.force && (daysLeft === null || daysLeft > 2)) {
+    return { ok: false, error: `До возврата ещё ${formatDaysLeftRu(daysLeft)}.` };
+  }
+
+  const santaC = await getActiveSantaForRecipient(rec);
+  const recOutgoing = rec.assigned_recipient_id
+    ? await getParticipantRowById(rec.assigned_recipient_id)
+    : null;
+  const mpLabel = formatMarketplaceLabel(rec.order_marketplace);
+  const recDist = normalizeDistrictId(rec.district, Number(rec.building));
+  const shortPvz = getShortPvzLabel(rec.order_pvz_address || 'ПВЗ', recDist);
+  const deadlineShort = formatShortRuDate(deadlineDate);
+  const daysLeftText = formatDaysLeftRu(daysLeft);
+
+  const outgoingAlreadyFulfilled = Boolean(
+    !recOutgoing ||
+      recOutgoing.is_excluded ||
+      recOutgoing.covered_by_reserve_id ||
+      recOutgoing.wave_code_submitted_at ||
+      recOutgoing.gift_status === 'code_sent' ||
+      recOutgoing.gift_status === 'picked_up',
+  );
+
+  const outgoingAlreadyInPvz = Boolean(
+    recOutgoing &&
+      !outgoingAlreadyFulfilled &&
+      (recOutgoing.gift_status === 'arrived_pvz' || recOutgoing.gift_status === 'pickup_day_chosen'),
+  );
+
+  let mode: 'mutual_escrow' | 'pledge_required' | 'completed' = 'pledge_required';
+  if (outgoingAlreadyFulfilled) {
+    mode = 'completed';
+  } else if (outgoingAlreadyInPvz) {
+    mode = 'mutual_escrow';
+  } else {
+    mode = 'pledge_required';
+  }
+
+  await setParticipantEarlyRescueState(rec.id, mode);
+
+  if (mode === 'mutual_escrow' && recOutgoing) {
+    if (santaC) {
+      await notifyParticipant({
+        participantId: santaC.id,
+        title: `🚨 Срочно: до конца хранения подарка для ${rec.nick} осталось ${daysLeftText} (до ${deadlineShort})`,
+        body:
+          `Волна ещё ждёт другие заказы, поэтому система автоматически включила безопасную досрочную выдачу для ${rec.nick} (${mpLabel} · ${shortPvz}).\n\n` +
+          `🛡️ Защита от обмана: мы НЕ покажем ваш код ${rec.nick}, пока ${rec.nick} сам не загрузит код от подарка для своего соседа (${recOutgoing.nick}). Отправьте свежий код кнопкой ниже:`,
+        buttons: [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
+      });
+    }
+    await notifyParticipant({
+      participantId: rec.id,
+      title: `🚨 Заберите подарок досрочно (хранение до ${deadlineShort}, осталось ${daysLeftText})`,
+      body:
+        `Ваш подарок в ${mpLabel} (${shortPvz}) может уехать обратно на склад.\n\n` +
+        `Чтобы забрать его вне волны без риска задержки: подарок, который вы дарите (${recOutgoing.nick}), уже тоже приехал в ПВЗ. Отправьте сначала код для ${recOutgoing.nick} — и как только ваш Санта сдаст ваш код, оба подарка откроются одновременно!`,
+      buttons: [
+        [{ text: `🔑 Отправить код для ${recOutgoing.nick}`, action: 'santa_send_code' }],
+      ],
+    });
+  } else if (mode === 'pledge_required' && recOutgoing) {
+    if (santaC) {
+      await notifyParticipant({
+        participantId: santaC.id,
+        title: `🚨 До возврата подарка для ${rec.nick} осталось ${daysLeftText} (до ${deadlineShort})`,
+        body:
+          `Чтобы подарок (${mpLabel} · ${shortPvz}) не уехал обратно на склад, система включила досрочную выдачу вне волны.\n\n` +
+          `Подарок, который дарит ${rec.nick}, ещё в пути, поэтому мы попросим его подтвердить обязательство выдать код по приезду. Отправьте свежий код кнопкой ниже:`,
+        buttons: [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
+      });
+    }
+    await notifyParticipant({
+      participantId: rec.id,
+      title: `🚨 Нужно срочно забрать подарок (до ${deadlineShort}, осталось ${daysLeftText})`,
+      body:
+        `Ваш подарок в ${mpLabel} (${shortPvz}) скоро истекает по сроку хранения! Чтобы он не уехал обратно, мы откроем его вам досрочно до окончания волны.\n\n` +
+        `Ваш подарок для ${recOutgoing.nick} сейчас ещё едет в ПВЗ. Нажмите кнопку ниже, чтобы подтвердить честный обмен: вы получите свой код сразу, как его отправит ваш Санта, и обязуетесь сразу выдать код для ${recOutgoing.nick}, когда его заказ приедет!`,
+      buttons: [
+        [{ text: '✅ Обязуюсь выдать код по приезду посылки', action: 'rec_rescue_pledge' }],
+      ],
+    });
+  } else {
+    if (santaC) {
+      await notifyParticipant({
+        participantId: santaC.id,
+        title: `🚨 Срочно: до конца хранения для ${rec.nick} осталось ${daysLeftText} (до ${deadlineShort})`,
+        body:
+          `${rec.nick} свою часть уже выполнил(а). Чтобы подарок (${mpLabel} · ${shortPvz}) не уехал обратно, отправьте свежий код выдачи прямо сейчас кнопкой ниже — код сразу откроется получателю!`,
+        buttons: [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
+      });
+    }
+  }
+
+  if (!rec.is_test && !santaC?.is_test) {
+    void notifyAdminTelegram(
+      `🚨 АВТО-СПАСЕНИЕ ПВЗ (${daysLeftText}, до ${deadlineShort}): ${rec.nick}\n` +
+        `• Санта: ${santaC?.nick || '—'} · ${mpLabel} · ${shortPvz}\n` +
+        `• Защита обмена: ${
+          mode === 'mutual_escrow'
+            ? `взаимный сейф с ${recOutgoing?.nick}`
+            : mode === 'pledge_required'
+              ? `подписка-обязательство (ждём посылку для ${recOutgoing?.nick})`
+              : 'свой код уже сдан — прямая выдача'
+        }`,
+      ADMIN_CONTROL_BUTTONS,
+    ).catch(() => {});
+  }
+
+  return { ok: true, mode };
+}
+
+export async function runPvzStorageMonitorTick(): Promise<void> {
+  const { hour } = getKrasnoyarskHourMinute();
+  if (hour < 9 || hour >= 21) return;
+
+  const allRows = await getAllParticipantRows();
+  const byId = new Map(allRows.map((r) => [r.id, r]));
+  const santaByRecId = new Map<string, ParticipantRow>();
+  for (const r of allRows) {
+    if (!r.is_excluded && !r.is_reserve_santa && r.assigned_recipient_id) {
+      santaByRecId.set(r.assigned_recipient_id, r);
+    }
+  }
+
+  const todayIso = getKrasnoyarskTodayIso();
+  const nowMs = Date.now();
+
+  for (const rec of allRows) {
+    if (rec.is_test || rec.is_excluded || rec.is_reserve_santa) continue;
+    const santa = rec.covered_by_reserve_id
+      ? byId.get(rec.covered_by_reserve_id)
+      : santaByRecId.get(rec.id);
+
+    // 1) Monitor active_owed / mutual_escrow follow-through once rescued recipient's outgoing gift arrives
+    if (rec.early_rescue_state === 'active_owed' || rec.early_rescue_state === 'mutual_escrow') {
+      const recOutgoing = rec.assigned_recipient_id ? byId.get(rec.assigned_recipient_id) : undefined;
+      if (
+        !recOutgoing ||
+        recOutgoing.is_excluded ||
+        recOutgoing.covered_by_reserve_id ||
+        recOutgoing.gift_status === 'picked_up' ||
+        recOutgoing.gift_status === 'code_sent'
+      ) {
+        if (recOutgoing?.gift_status === 'picked_up') {
+          await setParticipantEarlyRescueState(rec.id, 'completed');
+        }
+      } else if (
+        recOutgoing.gift_status === 'arrived_pvz' ||
+        recOutgoing.gift_status === 'pickup_day_chosen'
+      ) {
+        if (!recOutgoing.wave_code_submitted_at) {
+          const arrivedMs = recOutgoing.pvz_arrived_at ? Date.parse(recOutgoing.pvz_arrived_at) : NaN;
+          const hoursInPvz = Number.isFinite(arrivedMs) ? (nowMs - arrivedMs) / 3600_000 : 0;
+          const recMask = parseRemindedMask(rec.wave_reminded_mask);
+          const dailyToken = `owed_remind:${todayIso}`;
+          if (!recMask.has(dailyToken)) {
+            await appendWaveRemindedToken(rec.id, dailyToken);
+            await notifyParticipant({
+              participantId: rec.id,
+              title: `🔔 Подарок для ${recOutgoing.nick} уже в ПВЗ — отправьте код выдачи!`,
+              body:
+                `Напоминаем: вы уже забрали свой подарок досрочно.\n` +
+                `Подарок для вашего получателя ${recOutgoing.nick} уже ждёт в ПВЗ — пожалуйста, откройте приложение и отправьте код выдачи кнопкой ниже:`,
+              buttons: [[{ text: `🔑 Отправить код для ${recOutgoing.nick}`, action: 'santa_send_code' }]],
+            });
+          }
+          const adminOverdueToken = `early_owed_overdue:${recOutgoing.id}`;
+          if (hoursInPvz >= 48 && !recMask.has(adminOverdueToken)) {
+            await appendWaveRemindedToken(rec.id, adminOverdueToken);
+            void notifyAdminTelegram(
+              `⚠️ КОНТРОЛЬ ЧЕСТНОСТИ: ${rec.nick} уже получил(а) свой подарок досрочно, но >2 дней не сдаёт код для ${recOutgoing.nick} (уже в ПВЗ)!`,
+              ADMIN_CONTROL_BUTTONS,
+            ).catch(() => {});
+          }
+        }
+      }
+    }
+
+    // 2) Monitor PVZ storage deadline for gifts not yet released
+    if (rec.gift_status !== 'arrived_pvz' && rec.gift_status !== 'pickup_day_chosen') continue;
+    const deadlineDate = getEffectivePvzDeadlineDate(rec);
+    const daysLeft = getDaysLeftUntilKrasnoyarskDate(deadlineDate);
+    const recMask = parseRemindedMask(rec.wave_reminded_mask);
+
+    // Last-day automatic safety release if Santa submitted code while recipient didn't tap pledge
+    if (
+      rec.early_rescue_state === 'pledge_required' &&
+      daysLeft !== null &&
+      daysLeft <= 0 &&
+      rec.wave_code_submitted_at &&
+      !rec.wave_unlocked_at
+    ) {
+      const safetyToken = `pledge_safety_release:${deadlineDate}`;
+      if (!recMask.has(safetyToken)) {
+        await appendWaveRemindedToken(rec.id, safetyToken);
+        await setParticipantEarlyRescueState(rec.id, 'active_owed');
+        await releaseSingleRescueMember({ recipientId: rec.id, unlockedAt: new Date().toISOString() });
+        const recDist = normalizeDistrictId(rec.district, Number(rec.building));
+        await notifyParticipant({
+          participantId: rec.id,
+          title: '🚨 ПОСЛЕДНИЙ ДЕНЬ ХРАНЕНИЯ В ПВЗ — забирайте подарок сегодня!',
+          body:
+            `Сегодня истекает срок хранения в ПВЗ (${formatShortRuDate(deadlineDate)}), поэтому код выдачи открыт автоматически!\n\n` +
+            `• ПВЗ: ${formatMarketplaceLabel(rec.order_marketplace)} · ${getShortPvzLabel(rec.order_pvz_address || 'ПВЗ', recDist)}\n` +
+            (rec.pickup_code_text ? `• Код выдачи: ${rec.pickup_code_text}\n` : '') +
+            `\nПосле получения нажмите «✅ Я забрал подарок!» и не забудьте потом отправить код своему получателю!`,
+          qrImageDataUrl: rec.pickup_qr_image,
+          buttons: [
+            [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+            [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
+          ],
+        });
+        void notifyAdminTelegram(
+          `🚨 АВТО-СБРОС СЕЙФА В ПОСЛЕДНИЙ ДЕНЬ: ${rec.nick} (код открыт, чтобы посылка не уехала, обязательство на контроле).`,
+          ADMIN_CONTROL_BUTTONS,
+        ).catch(() => {});
+      }
+      continue;
+    }
+
+    // 4-5 days remaining: ask Santa if storage can be extended in WB/Ozon app + warn admin
+    if (daysLeft !== null && daysLeft >= 3 && daysLeft <= 5 && santa) {
+      const warnToken = `pvz_warn5:${rec.id}:${deadlineDate}`;
+      const santaMask = parseRemindedMask(santa.wave_reminded_mask);
+      if (!santaMask.has(warnToken)) {
+        await appendWaveRemindedToken(santa.id, warnToken);
+        const mpLabel = formatMarketplaceLabel(rec.order_marketplace);
+        const recDist = normalizeDistrictId(rec.district, Number(rec.building));
+        const shortPvz = getShortPvzLabel(rec.order_pvz_address || 'ПВЗ', recDist);
+        const isExact = rec.pvz_storage_deadline_source === 'exact';
+        await notifyParticipant({
+          participantId: santa.id,
+          title: `⏳ До конца хранения подарка в ПВЗ осталось ${formatDaysLeftRu(daysLeft)} (до ${formatShortRuDate(deadlineDate)})`,
+          body:
+            `Подарок для ${rec.nick} в ${mpLabel} (${shortPvz}) лежит в ПВЗ${isExact ? '' : ' (ориентир 12/14 дн.)'}.\n\n` +
+            `Пожалуйста, загляните в приложение ${mpLabel}: до какого точного числа написано «Забрать до» и можно ли продлить хранение? Если до 1–2 дней волна ещё не выдастся, бот сам откроет безопасную досрочную выдачу.`,
+          buttons: [
+            [{ text: '📆 Указать / продлить дату «Забрать до»', action: 'santa_edit_storage' }],
+            [{ text: '⏳ Продлить нельзя', action: 'santa_cannot_extend' }],
+          ],
+        });
+        void notifyAdminTelegram(
+          `⏳ Срок хранения ПВЗ (${formatDaysLeftRu(daysLeft)}, до ${formatShortRuDate(deadlineDate)}): ${santa.nick} → ${rec.nick} (${mpLabel} · ${shortPvz})`,
+          ADMIN_CONTROL_BUTTONS,
+        ).catch(() => {});
+      }
+      continue;
+    }
+
+    // 1-2 days remaining: automatic early rescue (no admin needed!)
+    if (daysLeft !== null && daysLeft <= 2) {
+      const rescueToken = `pvz_rescue2:${deadlineDate}`;
+      if (!recMask.has(rescueToken) && !rec.early_rescue_state) {
+        await appendWaveRemindedToken(rec.id, rescueToken);
+        await triggerPvzEarlyRescue(rec.id);
+      }
+    }
+  }
+}
+
 // Background scheduler for wave voting timeouts, 09:00/12:00/13:45/17:00/19:00 nudges & 22:00 reset, 19:30 evening, 4d delivery & 2h SLA
 let reminderLoopStarted = false;
 export function startPickupDayReminderLoop(): void {
@@ -3791,6 +4425,7 @@ export function startPickupDayReminderLoop(): void {
   const checkDue = async () => {
     try {
       await runWaveSchedulerTick({ onlyTest: false });
+      await runPvzStorageMonitorTick();
       await runUnorderedOrderEscalationTick();
       await runWaitingRecipientReassuranceTick();
 
@@ -4229,9 +4864,10 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
   }
 
   if (rec.gift_status === 'ordered') {
-    const etaLine = rec.order_eta_label
-      ? `📅 Примерно приедет: ${rec.order_eta_label}\n`
-      : '';
+    const etaLine =
+      rec.order_eta_label && rec.order_eta_label !== 'Пока не точно'
+        ? `📅 Примерно приедет: ${rec.order_eta_label}\n`
+        : `📅 Дата доставки ещё не указана — укажите, чтобы волна знала сроки!\n`;
     return {
       text:
         baseCard +
@@ -4240,35 +4876,60 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         `\n📌 Что делать дальше:\n` +
         `1. Когда в приложении ${mpLabel} статус станет «Готов к выдаче» — нажмите кнопку «📦 Подарок приехал в ПВЗ» ниже.\n` +
         `2. ⚠️ Код и скриншот QR сейчас делать НЕ нужно — на WB/Ozon они меняются каждый день, свежий код понадобится только в день выдачи.\n` +
-        `Если изменился адрес ПВЗ или примерная дата доставки — обновите кнопками ниже:`,
+        `Укажите дату прибытия или измените ПВЗ кнопками ниже:`,
       buttons: [
         [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
         [
+          {
+            text:
+              rec.order_eta_label && rec.order_eta_label !== 'Пока не точно'
+                ? '📅 Изменить дату доставки'
+                : '📅 Когда приедет товар',
+            action: 'santa_edit_eta',
+          },
           { text: '📍 Изменить ПВЗ', action: 'santa_change_pvz' },
-          { text: '📅 Когда приедет', action: 'santa_edit_eta' },
         ],
         [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
       ],
     };
   }
 
+  const deadlineDate = getEffectivePvzDeadlineDate(rec);
+  const daysLeft = getDaysLeftUntilKrasnoyarskDate(deadlineDate);
+  const storageLine =
+    rec.gift_status !== 'picked_up'
+      ? `⏳ Хранится в ПВЗ до ${formatShortRuDate(deadlineDate)} (${formatDaysLeftRu(daysLeft)}, ${
+          rec.pvz_storage_deadline_source === 'exact' ? 'из приложения' : 'ориентир 12/14 дн.'
+        }).\n`
+      : '';
+
   if (rec.gift_status === 'arrived_pvz') {
+    const isUrgentRescueSend =
+      me.early_rescue_state === 'mutual_escrow' ||
+      me.early_rescue_state === 'active_owed' ||
+      (rec.early_rescue_state &&
+        ['mutual_escrow', 'pledge_required', 'active_owed', 'completed'].includes(rec.early_rescue_state));
     const recWave = await buildWaveSummaryForParticipant(rec);
     if (recWave) {
-      const waitNote =
-        !recWave.day1Date || !recWave.day2Date
+      const waitNote = isUrgentRescueSend
+        ? `🚨 Включена досрочная выдача — можете отправить свежий код выдачи прямо сейчас!\n`
+        : !recWave.day1Date || !recWave.day2Date
           ? `1. Сейчас в вашей волне в ПВЗ ${recWave.arrivedCount} из ${recWave.totalMembers} посылок — ждём остальные, и сразу откроется голосование за общий день.\n`
           : `1. Голосование за день уже идёт (${recWave.votedCount} из ${recWave.totalMembers} проголосовали) — как только определят день, бот напишет вам.\n`;
       return {
         text:
           baseCard +
-          `📍 Статус: Подарок уже в ПВЗ (${mpLabel}, ${pvz}).\n\n` +
-          `📌 Что делать дальше:\n` +
+          `📍 Статус: Подарок уже в ПВЗ (${mpLabel}, ${pvz}).\n` +
+          storageLine +
+          `\n📌 Что делать дальше:\n` +
           waitNote +
           `2. ⚠️ НЕ делайте скриншот QR и НЕ запоминайте цифры заранее! На WB/Ozon код меняется каждые сутки (старый скриншот протухнет).\n` +
-          `3. Утром выбранного дня бот сам пришлёт напоминание: тогда откроете ${mpLabel} и отправите свежий сегодняшний код!`,
+          `3. Утром дня выдачи бот сам пришлёт напоминание: тогда откроете ${mpLabel} и отправите свежий сегодняшний код!`,
         buttons: [
-          [{ text: '🔔 Напомнить выбрать день', action: 'santa_nudge_day' }],
+          ...(isUrgentRescueSend
+            ? [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]]
+            : [[{ text: '🔔 Напомнить выбрать день', action: 'santa_nudge_day' }]]),
+          [{ text: '📆 Указать «Забрать до» из приложения', action: 'santa_edit_storage' }],
           ...MAIN_MENU_BUTTONS,
         ],
       };
@@ -4276,12 +4937,16 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
     return {
       text:
         baseCard +
-        `📍 Статус: Подарок в ПВЗ (${mpLabel}, ${pvz}).\n\n` +
-        `📌 Что дальше:\n` +
+        `📍 Статус: Подарок в ПВЗ (${mpLabel}, ${pvz}).\n` +
+        storageLine +
+        `\n📌 Что дальше:\n` +
         `1. Ждём, пока получатель выберет удобный день — мы напишем, как только он ответит.\n` +
         `2. ⚠️ Код и скриншот QR сейчас делать НЕ нужно (на WB/Ozon они обновляются каждые сутки). Свежий код отправите утром выбранного дня после напоминания!`,
       buttons: [
-        [{ text: '🔔 Напомнить выбрать день', action: 'santa_nudge_day' }],
+        ...(isUrgentRescueSend
+          ? [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]]
+          : [[{ text: '🔔 Напомнить выбрать день', action: 'santa_nudge_day' }]]),
+        [{ text: '📆 Указать «Забрать до» из приложения', action: 'santa_edit_storage' }],
         ...MAIN_MENU_BUTTONS,
       ],
     };
@@ -4289,20 +4954,31 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
 
   if (rec.gift_status === 'pickup_day_chosen') {
     const todayIso = getKrasnoyarskTodayIso();
+    const isUrgentRescueTarget = Boolean(
+      rec.early_rescue_state &&
+        ['mutual_escrow', 'pledge_required', 'active_owed', 'completed'].includes(rec.early_rescue_state),
+    );
     const isDayReached =
       Boolean(rec.fresh_code_requested_at) ||
+      isUrgentRescueTarget ||
+      me.early_rescue_state === 'mutual_escrow' ||
+      me.early_rescue_state === 'active_owed' ||
       !rec.pickup_target_date ||
       rec.pickup_target_date <= todayIso;
     if (!isDayReached) {
       return {
         text:
           baseCard +
-          `📅 День выдачи волны: ${rec.pickup_day_label || rec.pickup_target_date} (${mpLabel}, ${pvz}).\n\n` +
-          `📌 Что делать дальше:\n` +
+          `📅 День выдачи волны: ${rec.pickup_day_label || rec.pickup_target_date} (${mpLabel}, ${pvz}).\n` +
+          storageLine +
+          `\n📌 Что делать дальше:\n` +
           `1. Сейчас ничего отправлять и сохранять НЕ нужно!\n` +
           `2. ⚠️ НЕ делайте скриншот QR-кода заранее — на WB/Ozon он меняется каждые сутки.\n` +
           `3. Утром нужного дня (в 09:00) бот пришлёт напоминание: тогда откроете ${mpLabel} и отправите свежий код дня.`,
-        buttons: MAIN_MENU_BUTTONS,
+        buttons: [
+          [{ text: '📆 Указать / продлить «Забрать до»', action: 'santa_edit_storage' }],
+          ...MAIN_MENU_BUTTONS,
+        ],
       };
     }
 
@@ -4311,19 +4987,25 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
       return {
         text:
           baseCard +
-          `🔐 Вы уже сдали код выдачи в сейф волны (${waveSummary ? `${waveSummary.submittedCount}/${waveSummary.totalMembers}` : '1'})!\n\n` +
-          `📌 Что дальше: просто ждите — как только последний участник группы сдаст свой код (ПВЗ работают до 21:00), подарки откроются всем одновременно и ваш код сразу придёт в раздел «🎀 Мой подарок»!`,
-        buttons: MAIN_MENU_BUTTONS,
+          `🔐 Вы уже сдали код выдачи в сейф (${waveSummary ? `${waveSummary.submittedCount}/${waveSummary.totalMembers}` : '1'})!\n` +
+          storageLine +
+          `\n📌 Что дальше: просто ждите — как только откроется выдача, получатель получит код!`,
+        buttons: [
+          [{ text: '📆 Указать / продлить «Забрать до»', action: 'santa_edit_storage' }],
+          ...MAIN_MENU_BUTTONS,
+        ],
       };
     }
 
     return {
       text:
         baseCard +
-        `🔑 Пора отправить код выдачи (${rec.pickup_day_label || 'сегодня'} · ${mpLabel}, ${pvz})!\n\n` +
-        `⚠️ Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС и возьмите СВЕЖИЙ сегодняшний код (если скриншотили раньше — он уже устарел!):`,
+        `🔑 Пора отправить код выдачи (${rec.pickup_day_label || 'сегодня'} · ${mpLabel}, ${pvz})!\n` +
+        storageLine +
+        `\n⚠️ Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС и возьмите СВЕЖИЙ сегодняшний код (если скриншотили раньше — он уже устарел!):`,
       buttons: [
         [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
+        [{ text: '📆 Указать / продлить «Забрать до»', action: 'santa_edit_storage' }],
         [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
       ],
     };
@@ -4333,8 +5015,9 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
     return {
       text:
         baseCard +
-        `🔑 Код передан получателю (${rec.pickup_code_text || 'QR-код'}, ${mpLabel} · ${pvz}).\n\n` +
-        `Если код обновился или заказ уже забрали — нажмите кнопку ниже:`,
+        `🔑 Код передан получателю (${rec.pickup_code_text || 'QR-код'}, ${mpLabel} · ${pvz}).\n` +
+        storageLine +
+        `\nЕсли код обновился или заказ уже забрали — нажмите кнопку ниже:`,
       buttons: [
         [{ text: '✅ Заказ уже забрали', action: 'santa_confirm_picked' }],
         [{ text: '🔑 Отправить новый код', action: 'santa_send_code' }],
@@ -4423,6 +5106,28 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
   }
 
   if (me.gift_status === 'arrived_pvz') {
+    if (me.early_rescue_state === 'mutual_escrow') {
+      return {
+        text:
+          `🚨 Срок хранения вашего подарка в ПВЗ (${mpLabel} · ${pvz}) скоро заканчивается!\n\n` +
+          `Подарок, который дарите вы, уже тоже приехал в ПВЗ. Отправьте сначала код выдачи для вашего получателя — и ваш подарок сразу откроется вне волны:`,
+        buttons: [
+          [{ text: '🔑 Отправить код получателю', action: 'santa_send_code' }],
+          ...MAIN_MENU_BUTTONS,
+        ],
+      };
+    }
+    if (me.early_rescue_state === 'pledge_required') {
+      return {
+        text:
+          `🚨 Срок хранения вашего подарка в ПВЗ (${mpLabel} · ${pvz}) скоро заканчивается!\n\n` +
+          `Ваш подарок для соседа ещё в пути. Подтвердите обязательство выдать код по приезду его посылки — и мы сразу откроем вам подарок, как только ваш Санта отправит код:`,
+        buttons: [
+          [{ text: '✅ Обязуюсь выдать код по приезду', action: 'rec_rescue_pledge' }],
+          ...MAIN_MENU_BUTTONS,
+        ],
+      };
+    }
     if (wave) {
       if (!wave.day1Date || !wave.day2Date) {
         return {
@@ -4467,6 +5172,30 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
   }
 
   if (me.gift_status === 'pickup_day_chosen') {
+    if (me.early_rescue_state === 'mutual_escrow') {
+      return {
+        text:
+          `🚨 Идёт досрочный безопасный обмен (срочный ПВЗ ${mpLabel} · ${pvz})!\n\n` +
+          (me.wave_code_submitted_at
+            ? 'Ваш Санта уже загрузил код для вас! Отправьте код для вашего получателя, и оба кода откроются сразу:'
+            : 'Отправьте код для вашего получателя и дождитесь кода от вашего Санты:'),
+        buttons: [
+          [{ text: '🔑 Отправить код получателю', action: 'santa_send_code' }],
+          ...MAIN_MENU_BUTTONS,
+        ],
+      };
+    }
+    if (me.early_rescue_state === 'pledge_required') {
+      return {
+        text:
+          `🚨 Досрочная выдача (срочный ПВЗ ${mpLabel} · ${pvz})!\n\n` +
+          `Подтвердите обязательство выдать код своему получателю по приезду его посылки — сразу после этого откроется ваш код:`,
+        buttons: [
+          [{ text: '✅ Обязуюсь выдать код по приезду', action: 'rec_rescue_pledge' }],
+          ...MAIN_MENU_BUTTONS,
+        ],
+      };
+    }
     if (me.fresh_code_requested_at) {
       return {
         text:
@@ -4996,7 +5725,8 @@ async function handleBotAction(
     await sendForMe(
       `📅 Когда примерно приедет подарок для ${rec.nick}?\n\n` +
         (rec.order_eta_label ? `Сейчас указано: ${rec.order_eta_label}.\n` : '') +
-        `Выберите примерный срок (получателю лишних уведомлений не отправим):`,
+        `Это помогает нам заранее согласовать выдачу в вашем кругу, чтобы другие посылки не залежались в ПВЗ до возврата.\n` +
+        `Выберите примерный срок:`,
       buildOrderEtaKeyboard('santa_set_eta', 'santa_target'),
     );
     return;
@@ -5013,12 +5743,175 @@ async function handleBotAction(
     await updateGiftOrderEta(rec.id, etaLabel);
     await sendForMe(
       `✅ Примерный срок доставки сохранён: ${etaLabel || 'не указано'}.\n` +
-        `Получателю лишних уведомлений не отправляли. Когда посылка доедет в ПВЗ — нажмите кнопку ниже:`,
+        `Спасибо! Когда посылка доедет в ПВЗ — нажмите кнопку ниже:`,
       [
         [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
         [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
       ],
     );
+    return;
+  }
+
+  if (action === 'santa_edit_storage') {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) {
+      await sendForMe('Получатель пока не назначен.');
+      return;
+    }
+    if (
+      rec.gift_status !== 'arrived_pvz' &&
+      rec.gift_status !== 'pickup_day_chosen' &&
+      rec.gift_status !== 'code_sent'
+    ) {
+      await sendForMe('Срок хранения в ПВЗ можно указать после прибытия заказа в ПВЗ.', MAIN_MENU_BUTTONS);
+      return;
+    }
+    const curDeadline = getEffectivePvzDeadlineDate(rec);
+    const mpLbl = formatMarketplaceLabel(rec.order_marketplace);
+    await sendForMe(
+      `📆 До какого числа в приложении ${mpLbl} можно забрать подарок для ${rec.nick}?\n\n` +
+        `Сейчас записано: до ${formatShortRuDate(curDeadline)} (${
+          rec.pvz_storage_deadline_source === 'exact' ? 'указано вами' : 'примерно 12/14 дн.'
+        }).\n` +
+        `Откройте заказ в ${mpLbl} — там указана точная дата «Забрать до ...» (или новая дата, если вы продлили хранение). Выберите её кнопкой или напишите свою:`,
+      buildPvzStorageDeadlineKeyboard(rec.order_marketplace, 'santa_target'),
+    );
+    return;
+  }
+
+  if (action.startsWith('santa_set_storage:')) {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) {
+      await sendForMe('Получатель пока не назначен.');
+      return;
+    }
+    if (
+      rec.gift_status !== 'arrived_pvz' &&
+      rec.gift_status !== 'pickup_day_chosen' &&
+      rec.gift_status !== 'code_sent'
+    ) {
+      await sendForMe('Срок хранения можно обновить, пока подарок в ПВЗ.', MAIN_MENU_BUTTONS);
+      return;
+    }
+    const deadlineDate = action.slice('santa_set_storage:'.length).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(deadlineDate)) {
+      await sendForMe('Некорректный формат даты.', MAIN_MENU_BUTTONS);
+      return;
+    }
+    await updatePvzStorageDeadline(rec.id, deadlineDate, 'exact');
+    const daysLeft = getDaysLeftUntilKrasnoyarskDate(deadlineDate);
+    // If extended well beyond 2 days and code wasn't unlocked/submitted yet, lift pending early rescue lock
+    if (
+      daysLeft !== null &&
+      daysLeft >= 4 &&
+      (rec.early_rescue_state === 'pledge_required' || rec.early_rescue_state === 'mutual_escrow') &&
+      !rec.wave_unlocked_at &&
+      !rec.wave_code_submitted_at
+    ) {
+      await setParticipantEarlyRescueState(rec.id, null);
+    }
+    await sendForMe(
+      `✅ Записали точную дату «Забрать до ${formatShortRuDate(deadlineDate)}» (осталось ${formatDaysLeftRu(daysLeft)})!\n` +
+        `Мы будем следить за этим сроком, чтобы посылка точно не уехала обратно на склад.`,
+      [
+        [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+        ...MAIN_MENU_BUTTONS,
+      ],
+    );
+    return;
+  }
+
+  if (action === 'santa_type_storage') {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) {
+      await sendForMe('Получатель пока не назначен.');
+      return;
+    }
+    for (const c of candidates) {
+      if (c.id !== me.id && c.awaiting_bot_input) {
+        await setAwaitingBotInput(c.id, null);
+      }
+    }
+    await setAwaitingBotInput(me.id, 'awaiting_pvz_storage_date');
+    await sendForMe(
+      `✍️ Напишите следующим сообщением дату, до какого числа в приложении WB/Ozon можно забрать заказ для ${rec.nick}.\n\n` +
+        `Например: 26.12 или 26 декабря`,
+      [[{ text: '❌ Отмена', action: 'santa_cancel_input' }]],
+    );
+    return;
+  }
+
+  if (action === 'santa_cannot_extend') {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) {
+      await sendForMe('Получатель пока не назначен.', MAIN_MENU_BUTTONS);
+      return;
+    }
+    const curDeadline = getEffectivePvzDeadlineDate(rec);
+    const daysLeft = getDaysLeftUntilKrasnoyarskDate(curDeadline);
+    const token = `cannot_extend:${curDeadline}`;
+    const mask = parseRemindedMask(me.wave_reminded_mask);
+    if (!mask.has(token)) {
+      await appendWaveRemindedToken(me.id, token);
+      if (!me.is_test && !rec.is_test) {
+        void notifyAdminTelegram(
+          `⏳ Продлить хранение нельзя: ${me.nick} → ${rec.nick} (до ${formatShortRuDate(curDeadline)}, осталось ${formatDaysLeftRu(daysLeft)}). Система сработает за 1–2 дня.`,
+        ).catch(() => {});
+      }
+    }
+    if (daysLeft !== null && daysLeft <= 2 && (rec.gift_status === 'arrived_pvz' || rec.gift_status === 'pickup_day_chosen')) {
+      await triggerPvzEarlyRescue(rec.id);
+      await sendForMe(
+        `Поняли! До возврата осталось ${formatDaysLeftRu(daysLeft)}, поэтому прямо сейчас включили безопасную досрочную выдачу — инструкции отправлены.`,
+        MAIN_MENU_BUTTONS,
+      );
+    } else {
+      await sendForMe(
+        `Поняли, отметили! Если за 1–2 дня до ${formatShortRuDate(curDeadline)} волна ещё не выдастся, бот автоматически запустит досрочную выдачу, чтобы подарок не уехал обратно.`,
+        MAIN_MENU_BUTTONS,
+      );
+    }
+    return;
+  }
+
+  if (action === 'rec_rescue_pledge') {
+    if (me.gift_status === 'code_sent' || me.gift_status === 'picked_up') {
+      await sendForMe('Ваш код выдачи уже открыт!', MAIN_MENU_BUTTONS);
+      return;
+    }
+    await setParticipantEarlyRescueState(me.id, 'active_owed');
+    const freshMe = (await getParticipantRowById(me.id)) ?? me;
+    if (freshMe.wave_code_submitted_at) {
+      const nowIso = new Date().toISOString();
+      await releaseSingleRescueMember({ recipientId: freshMe.id, unlockedAt: nowIso });
+      const myDist = normalizeDistrictId(freshMe.district, Number(freshMe.building));
+      const mpLbl = formatMarketplaceLabel(freshMe.order_marketplace);
+      const pvzShort = getShortPvzLabel(freshMe.order_pvz_address || 'ПВЗ', myDist);
+      await sendForMe(
+        `✅ Обязательство принято — вот ваш код выдачи (досрочное получение)!\n\n` +
+          `• ПВЗ: ${mpLbl} · ${pvzShort}\n` +
+          (freshMe.pickup_code_text ? `• Код выдачи: ${freshMe.pickup_code_text}\n` : '') +
+          `\nПосле получения нажмите «✅ Я забрал подарок!». Пожалуйста, не забудьте выдать код вашему получателю, как только его посылка доедет!`,
+        [
+          [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+          [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
+          [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
+        ],
+      );
+      if (freshMe.pickup_qr_image) {
+        if (channel === 'telegram') {
+          await sendTelegramPhotoDataUrl(chatId, freshMe.pickup_qr_image, 'QR-код вашего подарка:');
+        } else {
+          await sendMaxPhotoDataUrl(chatId, freshMe.pickup_qr_image, 'QR-код вашего подарка:');
+        }
+      }
+    } else {
+      await sendForMe(
+        `✅ Обязательство принято!\n\n` +
+          `Мы уже попросили вашего Санту отправить код выдачи. Как только он его пришлёт — код сразу откроется вам (без ожидания волны).`,
+        MAIN_MENU_BUTTONS,
+      );
+    }
     return;
   }
 
@@ -5038,10 +5931,13 @@ async function handleBotAction(
       return;
     }
     if (rec.gift_status === 'arrived_pvz') {
+      const curDeadline = getEffectivePvzDeadlineDate(rec);
       await sendForMe(
-        'Мы уже отметили, что подарок в ПВЗ!\n\n' +
-          '📌 Что дальше: ждём голосование за общий день выдачи в вашем кругу.\n' +
-          '⚠️ НЕ сохраняйте сейчас скриншот QR и цифры кода — они меняются каждый день. Когда наступит день выдачи, бот сам напомнит открыть приложение и взять свежий код!',
+        `Мы уже отметили, что подарок в ПВЗ!\n` +
+          `⏳ Срок хранения: до ${formatShortRuDate(curDeadline)}.\n\n` +
+          `📌 Что дальше: ждём голосование за общий день выдачи в вашем кругу.\n` +
+          `⚠️ НЕ сохраняйте сейчас скриншот QR и цифры кода — они меняются каждый день. Если хотите уточнить точную дату «Забрать до» из приложения WB/Ozon — выберите ниже:`,
+        buildPvzStorageDeadlineKeyboard(rec.order_marketplace, 'santa_target'),
       );
       return;
     }
@@ -5082,6 +5978,7 @@ async function handleBotAction(
       return;
     }
     const mpLbl = res.mpLabel || 'WB/Ozon';
+    const estDate = res.storageDeadlineDate ? formatShortRuDate(res.storageDeadlineDate) : '';
     if (res.inWave && res.voteStarted) {
       await sendForMe(
         `✅ Отметили прибытие в ПВЗ — все подарки вашего круга (${res.waveTotal}/${res.waveTotal}) уже на месте!\n\n` +
@@ -5107,6 +6004,12 @@ async function handleBotAction(
           `3. Когда сосед выберет день, бот напишет вам — тогда откроете ${mpLbl} и отправите свежий сегодняшний код!`,
       );
     }
+    // Ask Santa for the exact "Забрать до" date from their WB/Ozon app (fallback 12/14 days already saved)
+    await sendForMe(
+      `📆 До какого числа в приложении ${mpLbl} можно забрать заказ?\n` +
+        `Чтобы посылка точно не уехала обратно на склад, посмотрите в заказе строку «Забрать до ...» и нажмите дату ниже (если не ответите — пока ориентируемся на ${estDate}):`,
+      buildPvzStorageDeadlineKeyboard(rec.order_marketplace),
+    );
     return;
   }
 
@@ -5143,7 +6046,23 @@ async function handleBotAction(
       await sendForMe('Получатель пока не назначен.');
       return;
     }
-    if (rec.gift_status !== 'pickup_day_chosen' && rec.gift_status !== 'code_sent') {
+    const recIsEarlyRescue = Boolean(
+      rec.early_rescue_state &&
+        ['mutual_escrow', 'pledge_required', 'active_owed', 'completed'].includes(rec.early_rescue_state),
+    );
+    const santaIsMutualOrOwed =
+      me.early_rescue_state === 'mutual_escrow' || me.early_rescue_state === 'active_owed';
+    const allowRescueSend =
+      (recIsEarlyRescue || santaIsMutualOrOwed) &&
+      (rec.gift_status === 'arrived_pvz' ||
+        rec.gift_status === 'pickup_day_chosen' ||
+        rec.gift_status === 'code_sent');
+
+    if (
+      rec.gift_status !== 'pickup_day_chosen' &&
+      rec.gift_status !== 'code_sent' &&
+      !allowRescueSend
+    ) {
       await sendForMe(
         rec.gift_status === 'pending'
           ? 'Сначала выберите WB/Ozon и ПВЗ после оформления заказа.'
@@ -5156,7 +6075,12 @@ async function handleBotAction(
       return;
     }
     const todayIso = getKrasnoyarskTodayIso();
-    if (!rec.fresh_code_requested_at && rec.pickup_target_date && rec.pickup_target_date > todayIso) {
+    if (
+      !allowRescueSend &&
+      !rec.fresh_code_requested_at &&
+      rec.pickup_target_date &&
+      rec.pickup_target_date > todayIso
+    ) {
       await sendForMe(
         `📅 День выдачи вашей волны: ${rec.pickup_day_label || rec.pickup_target_date}.\n\n` +
           `⚠️ Заранее код отправлять и скриншотить НЕ нужно — у WB/Ozon код меняется каждые сутки. Утром ${rec.pickup_day_label || rec.pickup_target_date} (в 09:00) бот сам пришлёт напоминание и откроет ввод свежего кода!`,
@@ -5181,11 +6105,14 @@ async function handleBotAction(
 
   if (action === 'santa_cancel_input') {
     const wasThanks = me.awaiting_bot_input === 'awaiting_santa_thanks';
+    const wasStorage = me.awaiting_bot_input === 'awaiting_pvz_storage_date';
     await setAwaitingBotInput(me.id, null);
     await sendForMe(
       wasThanks
         ? 'Хорошо, можно отправить тёплые слова Санте позже из раздела «🎀 Мой подарок».'
-        : 'Хорошо, отменили ввод кода.',
+        : wasStorage
+          ? 'Хорошо, отменили ввод даты хранения.'
+          : 'Хорошо, отменили ввод кода.',
       MAIN_MENU_BUTTONS,
     );
     return;
@@ -5415,6 +6342,61 @@ async function handlePendingBotThanksInput(
       ? '💌 Передали ваши тёплые слова вашему Тайному Санте! С наступающим Новым годом! 🎄'
       : res.error || 'Не удалось отправить сообщение.',
     MAIN_MENU_BUTTONS,
+  );
+  return true;
+}
+
+async function handlePendingBotStorageDateInput(
+  channel: 'telegram' | 'max',
+  chatId: string,
+  me: ParticipantRow,
+  text: string,
+): Promise<boolean> {
+  if (me.awaiting_bot_input !== 'awaiting_pvz_storage_date') return false;
+  const candidates =
+    channel === 'telegram'
+      ? await getParticipantsByTelegramChatId(chatId)
+      : await getParticipantsByMaxChatId(chatId);
+  const isMulti = candidates.length > 1 || Boolean(me.is_test);
+  const send = (outText: string, buttons?: ButtonRows) => {
+    const outBtns = buttons ?? MAIN_MENU_BUTTONS;
+    const finalBtns = isMulti ? prefixButtonsForParticipant(me.id, outBtns) : outBtns;
+    return channel === 'telegram'
+      ? sendTelegramText(chatId, outText, toTgKeyboard(finalBtns))
+      : sendMaxText(chatId, outText, finalBtns);
+  };
+
+  const parsedIso = parseUserStorageDateInput(text);
+  if (!parsedIso) {
+    await send(
+      'Не получилось распознать дату 😅\nНапишите её в формате «26.12» или «26 декабря» (или нажмите «Отмена»):',
+      [[{ text: '❌ Отмена', action: 'santa_cancel_input' }]],
+    );
+    return true;
+  }
+
+  const rec = await getRecipientForSanta(me);
+  await setAwaitingBotInput(me.id, null);
+  if (!rec) {
+    await send('Получатель не найден.', MAIN_MENU_BUTTONS);
+    return true;
+  }
+
+  await updatePvzStorageDeadline(rec.id, parsedIso, 'exact');
+  const daysLeft = getDaysLeftUntilKrasnoyarskDate(parsedIso);
+  if (
+    daysLeft !== null &&
+    daysLeft >= 4 &&
+    (rec.early_rescue_state === 'pledge_required' || rec.early_rescue_state === 'mutual_escrow') &&
+    !rec.wave_unlocked_at &&
+    !rec.wave_code_submitted_at
+  ) {
+    await setParticipantEarlyRescueState(rec.id, null);
+  }
+  await send(
+    `✅ Сохранили точную дату «Забрать до ${formatShortRuDate(parsedIso)}» (осталось ${formatDaysLeftRu(daysLeft)})!\n` +
+      `Мы будем следить за этим сроком, чтобы посылка не уехала обратно.`,
+    [[{ text: '🎁 Кому я дарю', action: 'santa_target' }], ...MAIN_MENU_BUTTONS],
   );
   return true;
 }
@@ -6065,6 +7047,14 @@ export function startTelegramPolling(): void {
               continue;
             }
 
+            const awaitingStorageDate = tgCandidates.find(
+              (c) => c.awaiting_bot_input === 'awaiting_pvz_storage_date',
+            );
+            if (!isCommand && awaitingStorageDate && text) {
+              await handlePendingBotStorageDateInput('telegram', chatId, awaitingStorageDate, text);
+              continue;
+            }
+
             const awaitingMe = tgCandidates.find(
               (c) => c.awaiting_bot_input === 'awaiting_wb_code',
             );
@@ -6561,6 +7551,14 @@ export function startMaxPolling(): void {
               );
               if (!isCommand && awaitingMaxThanks && text) {
                 await handlePendingBotThanksInput('max', rawChatId, awaitingMaxThanks, text);
+                continue;
+              }
+
+              const awaitingMaxStorageDate = maxCandidates.find(
+                (c) => c.awaiting_bot_input === 'awaiting_pvz_storage_date',
+              );
+              if (!isCommand && awaitingMaxStorageDate && text) {
+                await handlePendingBotStorageDateInput('max', rawChatId, awaitingMaxStorageDate, text);
                 continue;
               }
 

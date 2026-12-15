@@ -21,6 +21,7 @@ import type {
 } from '../src/types.ts';
 import {
   ALL_HOUSES,
+  computeEstimatedStorageDeadlineDate,
   DEFAULT_AUTO_EXCLUDE_ISO,
   type DistrictId,
   normalizeDistrictId,
@@ -75,6 +76,10 @@ export interface ParticipantRow {
   ordered_at: string | null;
   fresh_code_requested_at: string | null;
   wave_reminded_mask: string | null;
+  pvz_arrived_at: string | null;
+  pvz_storage_deadline_date: string | null;
+  pvz_storage_deadline_source: string | null;
+  early_rescue_state: string | null;
   is_test: number | boolean;
   registered_at: string;
   is_demo: number | boolean;
@@ -184,6 +189,13 @@ function mapParticipant(row: ParticipantRow): Participant {
     waveUnlockedAt: row.wave_unlocked_at ?? null,
     orderedAt: row.ordered_at ?? null,
     freshCodeRequestedAt: row.fresh_code_requested_at ?? null,
+    pvzArrivedAt: row.pvz_arrived_at ?? null,
+    pvzStorageDeadlineDate: row.pvz_storage_deadline_date ?? null,
+    pvzStorageDeadlineSource:
+      row.pvz_storage_deadline_source === 'exact' || row.pvz_storage_deadline_source === 'estimated'
+        ? row.pvz_storage_deadline_source
+        : null,
+    earlyRescueState: row.early_rescue_state ?? null,
     isTest: Boolean(row.is_test),
     registeredAt: row.registered_at,
     isDemo: Boolean(row.is_demo),
@@ -398,6 +410,10 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS ordered_at TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS fresh_code_requested_at TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_reminded_mask TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS pvz_arrived_at TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS pvz_storage_deadline_date TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS pvz_storage_deadline_source TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS early_rescue_state TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS is_test INTEGER NOT NULL DEFAULT 0;
       UPDATE participants SET building = 8, district = 'svetly' WHERE building = 108;
       UPDATE participants SET district = 'svetly' WHERE building BETWEEN 1 AND 12 AND district <> 'svetly';
@@ -525,6 +541,10 @@ export async function initDatabase(): Promise<void> {
         ordered_at TEXT,
         fresh_code_requested_at TEXT,
         wave_reminded_mask TEXT,
+        pvz_arrived_at TEXT,
+        pvz_storage_deadline_date TEXT,
+        pvz_storage_deadline_source TEXT,
+        early_rescue_state TEXT,
         is_test INTEGER NOT NULL DEFAULT 0,
         registered_at TEXT NOT NULL,
         is_demo INTEGER NOT NULL DEFAULT 0
@@ -620,6 +640,10 @@ export async function initDatabase(): Promise<void> {
       'ordered_at TEXT',
       'fresh_code_requested_at TEXT',
       'wave_reminded_mask TEXT',
+      'pvz_arrived_at TEXT',
+      'pvz_storage_deadline_date TEXT',
+      'pvz_storage_deadline_source TEXT',
+      'early_rescue_state TEXT',
       'is_test INTEGER NOT NULL DEFAULT 0',
     ];
     for (const colDef of extraCols) {
@@ -1396,6 +1420,10 @@ export async function resetGiftStateToPending(id: string): Promise<void> {
            wave_unlocked_at = NULL,
            ordered_at = NULL,
            fresh_code_requested_at = NULL,
+           pvz_arrived_at = NULL,
+           pvz_storage_deadline_date = NULL,
+           pvz_storage_deadline_source = NULL,
+           early_rescue_state = NULL,
            issue_note = NULL,
            covered_by_reserve_id = NULL
        WHERE id = $1`,
@@ -1423,6 +1451,10 @@ export async function resetGiftStateToPending(id: string): Promise<void> {
              wave_unlocked_at = NULL,
              ordered_at = NULL,
              fresh_code_requested_at = NULL,
+             pvz_arrived_at = NULL,
+             pvz_storage_deadline_date = NULL,
+             pvz_storage_deadline_source = NULL,
+             early_rescue_state = NULL,
              issue_note = NULL,
              covered_by_reserve_id = NULL
          WHERE id = ?`,
@@ -1528,7 +1560,19 @@ export async function markGiftArrivedPvz(params: {
   recipientId: string;
   marketplace?: 'wb' | 'ozon' | null;
   pvzAddress?: string | null;
+  storageDeadlineDate?: string | null;
+  storageDeadlineSource?: 'exact' | 'estimated' | null;
 }): Promise<void> {
+  const existing = await getParticipantRowById(params.recipientId);
+  const nowIso = new Date().toISOString();
+  const effectiveMp = params.marketplace ?? existing?.order_marketplace ?? null;
+  const estDeadline = computeEstimatedStorageDeadlineDate(
+    effectiveMp,
+    existing?.pvz_arrived_at ?? nowIso,
+  );
+  const exactOverride = params.storageDeadlineDate ?? null;
+  const nextSource = exactOverride ? params.storageDeadlineSource ?? 'exact' : null;
+
   if (DB_ENGINE === 'postgres') {
     await getPg().query(
       `UPDATE participants
@@ -1537,9 +1581,20 @@ export async function markGiftArrivedPvz(params: {
            order_pvz_address = COALESCE($2, order_pvz_address),
            pickup_target_date = NULL,
            pickup_day_label = NULL,
-           santa_reminded_day = NULL
+           santa_reminded_day = NULL,
+           pvz_arrived_at = COALESCE(pvz_arrived_at, $4),
+           pvz_storage_deadline_date = COALESCE($5, pvz_storage_deadline_date, $6),
+           pvz_storage_deadline_source = COALESCE($7, pvz_storage_deadline_source, 'estimated')
        WHERE id = $3`,
-      [params.marketplace ?? null, params.pvzAddress ?? null, params.recipientId],
+      [
+        params.marketplace ?? null,
+        params.pvzAddress ?? null,
+        params.recipientId,
+        nowIso,
+        exactOverride,
+        estDeadline,
+        nextSource,
+      ],
     );
   } else {
     getSqlite()
@@ -1550,10 +1605,91 @@ export async function markGiftArrivedPvz(params: {
              order_pvz_address = COALESCE(?, order_pvz_address),
              pickup_target_date = NULL,
              pickup_day_label = NULL,
-             santa_reminded_day = NULL
+             santa_reminded_day = NULL,
+             pvz_arrived_at = COALESCE(pvz_arrived_at, ?),
+             pvz_storage_deadline_date = COALESCE(?, pvz_storage_deadline_date, ?),
+             pvz_storage_deadline_source = COALESCE(?, pvz_storage_deadline_source, 'estimated')
          WHERE id = ?`,
       )
-      .run(params.marketplace ?? null, params.pvzAddress ?? null, params.recipientId);
+      .run(
+        params.marketplace ?? null,
+        params.pvzAddress ?? null,
+        nowIso,
+        exactOverride,
+        estDeadline,
+        nextSource,
+        params.recipientId,
+      );
+  }
+}
+
+export async function updatePvzStorageDeadline(
+  recipientId: string,
+  deadlineDate: string | null,
+  source: 'exact' | 'estimated',
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET pvz_arrived_at = COALESCE(pvz_arrived_at, $1),
+           pvz_storage_deadline_date = $2,
+           pvz_storage_deadline_source = $3
+       WHERE id = $4`,
+      [nowIso, deadlineDate, source, recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET pvz_arrived_at = COALESCE(pvz_arrived_at, ?),
+             pvz_storage_deadline_date = ?,
+             pvz_storage_deadline_source = ?
+         WHERE id = ?`,
+      )
+      .run(nowIso, deadlineDate, source, recipientId);
+  }
+}
+
+export async function setParticipantEarlyRescueState(
+  participantId: string,
+  state: string | null,
+): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query('UPDATE participants SET early_rescue_state = $1 WHERE id = $2', [
+      state,
+      participantId,
+    ]);
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET early_rescue_state = ? WHERE id = ?')
+      .run(state, participantId);
+  }
+}
+
+export async function releaseSingleRescueMember(params: {
+  recipientId: string;
+  unlockedAt: string;
+}): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET wave_unlocked_at = COALESCE(wave_unlocked_at, $1),
+           gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'code_sent' END,
+           fresh_code_requested_at = NULL
+       WHERE id = $2`,
+      [params.unlockedAt, params.recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET wave_unlocked_at = COALESCE(wave_unlocked_at, ?),
+             gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'code_sent' END,
+             fresh_code_requested_at = NULL
+         WHERE id = ?`,
+      )
+      .run(params.unlockedAt, params.recipientId);
   }
 }
 
@@ -1619,9 +1755,24 @@ export async function markGiftPickedUp(recipientId: string): Promise<void> {
       `UPDATE participants SET gift_status = 'picked_up', issue_note = NULL WHERE id = $1`,
       [recipientId],
     );
+    await getPg().query(
+      `UPDATE participants
+       SET early_rescue_state = 'completed'
+       WHERE assigned_recipient_id = $1
+         AND early_rescue_state IN ('pledge_required', 'active_owed', 'mutual_escrow')`,
+      [recipientId],
+    );
   } else {
     getSqlite()
       .prepare(`UPDATE participants SET gift_status = 'picked_up', issue_note = NULL WHERE id = ?`)
+      .run(recipientId);
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET early_rescue_state = 'completed'
+         WHERE assigned_recipient_id = ?
+           AND early_rescue_state IN ('pledge_required', 'active_owed', 'mutual_escrow')`,
+      )
       .run(recipientId);
   }
 }

@@ -25,8 +25,10 @@ import {
   DISTRICT_IDS,
   type DistrictId,
   findHouseById,
+  formatShortRuDate,
   formatWaveDayLabel,
   getAllowedPvzAddresses,
+  getDaysLeftUntilKrasnoyarskDate,
   getDistrictMeta,
   getDistrictPvzSummary,
   getHousesByDistrict,
@@ -38,6 +40,7 @@ import {
   isValidBuildingForDistrict,
   normalizeDistrictId,
   ORDER_DEADLINE_LABEL,
+  parseUserStorageDateInput,
   resolveOrderEtaLabel,
 } from './src/lib/houses.ts';
 import {
@@ -69,16 +72,19 @@ import {
   insertBroadcast,
   insertParticipant,
   type ParticipantRow,
+  releaseSingleRescueMember,
   reportIssueById,
   resetToDemoDataset,
   saveSettings,
   setOrderedAtForTest,
+  setParticipantEarlyRescueState,
   setWaveGroupDatesAdmin,
   unlockWaveMembers,
   updateGiftOrderEta,
   updatePairingAssignments,
   updateParticipantGiftStatus,
   updatePreferredMessenger,
+  updatePvzStorageDeadline,
   upsertAffiliateOffer,
   upsertPushSubscription,
   wipeAllData,
@@ -87,6 +93,8 @@ import {
 } from './server/db.ts';
 import {
   buildOfferOutboundUrl,
+  buildOrderEtaKeyboard,
+  buildPvzStorageDeadlineKeyboard,
   buildWavePartitions,
   buildWaveSummaryForParticipant,
   formatGiftStatusRussian,
@@ -125,6 +133,7 @@ import {
   stopBotPolling,
   syncConnectedTelegramUsernames,
   TELEGRAM_BOT_USERNAME,
+  triggerPvzEarlyRescue,
   type DrawPreviewScenario,
 } from './server/messengers.ts';
 import {
@@ -735,6 +744,19 @@ async function startServer() {
             : null,
         orderPvzAddress: row.order_pvz_address ?? null,
         orderEtaLabel: row.order_eta_label ?? null,
+        pvzArrivedAt: row.pvz_arrived_at ?? null,
+        pvzStorageDeadlineDate: row.pvz_storage_deadline_date ?? null,
+        pvzStorageDeadlineSource:
+          row.pvz_storage_deadline_source === 'exact' || row.pvz_storage_deadline_source === 'estimated'
+            ? row.pvz_storage_deadline_source
+            : null,
+        earlyRescueState:
+          row.early_rescue_state === 'pledge_required' ||
+          row.early_rescue_state === 'active_owed' ||
+          row.early_rescue_state === 'mutual_escrow' ||
+          row.early_rescue_state === 'completed'
+            ? row.early_rescue_state
+            : null,
         pickupTargetDate: row.pickup_target_date ?? null,
         pickupDayLabel: row.pickup_day_label ?? null,
         pickupCodeText: waveLocked ? null : (row.pickup_code_text ?? null),
@@ -771,6 +793,20 @@ async function startServer() {
                 : null,
             orderPvzAddress: recRow.order_pvz_address ?? null,
             orderEtaLabel: recRow.order_eta_label ?? null,
+            pvzArrivedAt: recRow.pvz_arrived_at ?? null,
+            pvzStorageDeadlineDate: recRow.pvz_storage_deadline_date ?? null,
+            pvzStorageDeadlineSource:
+              recRow.pvz_storage_deadline_source === 'exact' ||
+              recRow.pvz_storage_deadline_source === 'estimated'
+                ? recRow.pvz_storage_deadline_source
+                : null,
+            earlyRescueState:
+              recRow.early_rescue_state === 'pledge_required' ||
+              recRow.early_rescue_state === 'active_owed' ||
+              recRow.early_rescue_state === 'mutual_escrow' ||
+              recRow.early_rescue_state === 'completed'
+                ? recRow.early_rescue_state
+                : null,
             pickupTargetDate: recRow.pickup_target_date ?? null,
             pickupDayLabel: recRow.pickup_day_label ?? null,
             pickupCodeText: recRow.pickup_code_text ?? null,
@@ -1551,7 +1587,16 @@ async function startServer() {
       return;
     }
 
-    const result = await processSantaArrivedPvz({ santaId: row.id });
+    const rawDeadline =
+      typeof req.body?.storageDeadlineDate === 'string'
+        ? parseUserStorageDateInput(req.body.storageDeadlineDate)
+        : null;
+    const result = await processSantaArrivedPvz({
+      santaId: row.id,
+      ...(rawDeadline
+        ? { storageDeadlineDate: rawDeadline, storageDeadlineSource: 'exact' as const }
+        : {}),
+    });
     if (!result.ok) {
       res.status(400).json({ error: result.error || 'Не удалось обновить статус.' });
       return;
@@ -1562,7 +1607,74 @@ async function startServer() {
         ? `Все подарки круга (${result.waveTotal}/${result.waveTotal}) в ПВЗ — выберите общий день на Шаге 5! Скриншот QR заранее НЕ делайте: код на ${mpLbl} меняется каждый день.`
         : `Подарок отмечен в ПВЗ (${result.waveArrived ?? 1} из ${result.waveTotal ?? 3} в кругу)! Ждём остальные посылки. Скриншот QR заранее НЕ сохраняйте — свежий код понадобится только утром в день выдачи.`
       : `Подарок отмечен в ПВЗ! Ждём, когда получатель выберет день. Скриншот QR заранее НЕ делайте — код на ${mpLbl} обновляется каждые сутки.`;
-    res.json({ ok: true, message });
+    res.json({ ok: true, message, storageDeadlineDate: result.storageDeadlineDate ?? null });
+  });
+
+  // Step 3b+: Santa sets exact "Забрать до" storage deadline date from WB/Ozon app
+  app.post('/api/public/gift/storage-deadline', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+    if (row.is_excluded) {
+      res.status(403).json({ error: 'Ваше участие аннулировано организатором.' });
+      return;
+    }
+    const rec = await resolveRecipientRowForSanta(row);
+    if (!rec) {
+      res.status(400).json({ error: 'Получатель пока не назначен.' });
+      return;
+    }
+    if (
+      rec.gift_status !== 'arrived_pvz' &&
+      rec.gift_status !== 'pickup_day_chosen' &&
+      rec.gift_status !== 'code_sent'
+    ) {
+      res.status(400).json({ error: 'Срок хранения можно указать после прибытия заказа в ПВЗ.' });
+      return;
+    }
+    const parsedIso = parseUserStorageDateInput(String(req.body?.storageDeadlineDate ?? ''));
+    if (!parsedIso) {
+      res.status(400).json({ error: 'Укажите корректную дату хранения (например, 26.12).' });
+      return;
+    }
+    await updatePvzStorageDeadline(rec.id, parsedIso, 'exact');
+    const daysLeft = getDaysLeftUntilKrasnoyarskDate(parsedIso);
+    if (
+      daysLeft !== null &&
+      daysLeft >= 4 &&
+      (rec.early_rescue_state === 'pledge_required' || rec.early_rescue_state === 'mutual_escrow') &&
+      !rec.wave_unlocked_at &&
+      !rec.wave_code_submitted_at
+    ) {
+      await setParticipantEarlyRescueState(rec.id, null);
+    }
+    res.json({
+      ok: true,
+      storageDeadlineDate: parsedIso,
+      message: `Точная дата хранения «до ${formatShortRuDate(parsedIso)}» сохранена!`,
+    });
+  });
+
+  // Step 4+: Recipient accepts early rescue pledge in web cabinet
+  app.post('/api/public/gift/rescue-pledge', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+    if (row.is_excluded) {
+      res.status(403).json({ error: 'Ваше участие аннулировано организатором.' });
+      return;
+    }
+    await setParticipantEarlyRescueState(row.id, 'active_owed');
+    if (row.wave_code_submitted_at && row.gift_status !== 'code_sent' && row.gift_status !== 'picked_up') {
+      await releaseSingleRescueMember({
+        recipientId: row.id,
+        unlockedAt: new Date().toISOString(),
+      });
+    }
+    res.json({
+      ok: true,
+      message: row.wave_code_submitted_at
+        ? 'Обязательство принято — код выдачи открыт!'
+        : 'Обязательство принято — как только Санта отправит код, он сразу откроется!',
+    });
   });
 
   // Step 3b+: Santa nudges recipient to choose pickup day
@@ -2669,6 +2781,31 @@ async function startServer() {
     res.json(await buildAdminState());
   });
 
+  app.patch('/api/admin/participants/:id/storage-deadline', requireAdmin, async (req, res) => {
+    const existing = await getParticipantRowById(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Участник не найден.' });
+      return;
+    }
+    const parsedIso = parseUserStorageDateInput(String(req.body?.storageDeadlineDate ?? ''));
+    if (!parsedIso) {
+      res.status(400).json({ error: 'Некорректная дата хранения (формат ГГГГ-ММ-ДД или ДД.ММ).' });
+      return;
+    }
+    const source: 'exact' | 'estimated' = req.body?.source === 'estimated' ? 'estimated' : 'exact';
+    await updatePvzStorageDeadline(existing.id, parsedIso, source);
+    res.json(await buildAdminState());
+  });
+
+  app.post('/api/admin/participants/:id/rescue-early', requireAdmin, async (req, res) => {
+    const result = await triggerPvzEarlyRescue(req.params.id, { force: true });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось запустить досрочную выдачу.' });
+      return;
+    }
+    res.json({ ok: true, mode: result.mode ?? null, state: await buildAdminState() });
+  });
+
   app.patch('/api/admin/settings', requireAdmin, async (req, res) => {
     const current = await getSettings();
     const patch = req.body ?? {};
@@ -2858,6 +2995,26 @@ async function startServer() {
               (target.giftStatus === 'issue' && !target.orderMarketplace)),
         );
       }
+      if (audience === 'ordered_no_eta') {
+        if (p.isReserveSanta || p.isExcluded || !p.assignedRecipientId) return false;
+        const target = byId.get(p.assignedRecipientId);
+        return Boolean(
+          target &&
+            !target.coveredByReserveId &&
+            target.giftStatus === 'ordered' &&
+            (!target.orderEtaLabel || target.orderEtaLabel === 'Пока не точно'),
+        );
+      }
+      if (audience === 'arrived_no_storage_date') {
+        if (p.isReserveSanta || p.isExcluded || !p.assignedRecipientId) return false;
+        const target = byId.get(p.assignedRecipientId);
+        return Boolean(
+          target &&
+            !target.coveredByReserveId &&
+            (target.giftStatus === 'arrived_pvz' || target.giftStatus === 'pickup_day_chosen') &&
+            target.pvzStorageDeadlineSource !== 'exact',
+        );
+      }
       if (audience === 'waiting_for_order') return waitingForOrderIds.has(p.id);
       return false;
     });
@@ -2865,13 +3022,21 @@ async function startServer() {
     const cleanMessage = message.trim().slice(0, 1200);
     const title = templateTitle || 'Сообщение организатора';
 
-    const broadcastResults = await runInBatches(recipients, 8, (p) =>
-      notifyParticipant({
+    const broadcastResults = await runInBatches(recipients, 8, (p) => {
+      let buttons = undefined as ReturnType<typeof buildOrderEtaKeyboard> | undefined;
+      if (audience === 'ordered_no_eta') {
+        buttons = buildOrderEtaKeyboard('santa_set_eta');
+      } else if (audience === 'arrived_no_storage_date' && p.assignedRecipientId) {
+        const target = byId.get(p.assignedRecipientId);
+        buttons = buildPvzStorageDeadlineKeyboard(target?.orderMarketplace);
+      }
+      return notifyParticipant({
         participantId: p.id,
         title,
         body: cleanMessage,
-      }),
-    );
+        ...(buttons ? { buttons } : {}),
+      });
+    });
 
     if (audience === 'waiting_for_order' && recipients.length > 0) {
       const settings = await getSettings();
