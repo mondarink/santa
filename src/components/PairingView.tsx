@@ -17,6 +17,7 @@ import {
   ParticipantContactButtons,
   ParticipantContactModal,
 } from './ParticipantContactModal';
+import { WaveCircleGraph } from './WaveCircleGraph';
 
 interface PairingViewProps {
   settings: EventSettings;
@@ -54,7 +55,8 @@ export function PairingView({
   const [selectedSantaId, setSelectedSantaId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [contactTarget, setContactTarget] = useState<Participant | null>(null);
-  const [waveFilter, setWaveFilter] = useState<'all' | 'complete' | 'incomplete'>('all');
+  const [waveFilter, setWaveFilter] = useState<'all' | 'urgent' | 'complete' | 'incomplete'>('all');
+  const [selectedNodeByWave, setSelectedNodeByWave] = useState<Record<string, string>>({});
 
   const districtMeta = getDistrictMeta(activeDistrict);
   const districtPairedAt = settings.districts?.[activeDistrict]?.pairedAt ?? null;
@@ -233,7 +235,14 @@ export function PairingView({
     () => waves.filter((w) => w.allOrdered).length,
     [waves],
   );
+  const urgentWavesCount = useMemo(
+    () => waves.filter((w) => w.hasStorageConflict || w.urgentPvzCount > 0).length,
+    [waves],
+  );
   const filteredWaves = useMemo(() => {
+    if (waveFilter === 'urgent') {
+      return waves.filter((w) => w.hasStorageConflict || w.urgentPvzCount > 0);
+    }
     if (waveFilter === 'complete') return waves.filter((w) => w.allOrdered);
     if (waveFilter === 'incomplete') return waves.filter((w) => !w.allOrdered);
     return waves;
@@ -338,9 +347,9 @@ export function PairingView({
       </div>
 
       {/* Pairing Control Header */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">
+          <h2 className="text-base sm:text-lg font-bold text-slate-900">
             Жеребьёвка и круги: {districtMeta.name} (/pair)
           </h2>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
@@ -379,31 +388,33 @@ export function PairingView({
       )}
 
       {/* Summary metrics */}
-      <section className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Готово к кругам</div>
-          <div className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+      <section className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-slate-500">Готово к кругам</div>
+          <div className="mt-1 text-lg sm:text-xl font-bold text-slate-900 tabular-nums">
             {mainParticipants.length} чел.
           </div>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Волн (кругов выдачи)</div>
-          <div className="mt-1 text-xl font-bold text-slate-900 tabular-nums">{waves.length}</div>
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-slate-500">Волн (кругов)</div>
+          <div className="mt-1 text-lg sm:text-xl font-bold text-slate-900 tabular-nums">
+            {waves.length}
+          </div>
           {waves.length > 0 && (
-            <div className="mt-1 text-xs font-semibold text-emerald-700 tabular-nums">
-              Купили полностью: {fullyOrderedWavesCount} из {waves.length}
+            <div className="mt-0.5 text-[11px] sm:text-xs font-semibold text-emerald-700 tabular-nums">
+              Купили все: {fullyOrderedWavesCount}/{waves.length}
             </div>
           )}
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Получат в Telegram / MAX</div>
-          <div className="mt-1 text-xl font-bold text-emerald-700 tabular-nums">
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-slate-500">ТГ / MAX подключён</div>
+          <div className="mt-1 text-lg sm:text-xl font-bold text-emerald-700 tabular-nums">
             {linkedMainCount} из {mainParticipants.length}
           </div>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="text-xs text-slate-500">Оформлено заказов</div>
-          <div className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-slate-500">Оформлено заказов</div>
+          <div className="mt-1 text-lg sm:text-xl font-bold text-slate-900 tabular-nums">
             {orderedCount} из {mainParticipants.length}
           </div>
         </div>
@@ -428,22 +439,29 @@ export function PairingView({
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  { id: 'all', label: `Все (${waves.length})` },
-                  { id: 'complete', label: `Купили полностью (${fullyOrderedWavesCount})` },
+                  { id: 'all' as const, label: `Все (${waves.length})` },
+                  ...(urgentWavesCount > 0
+                    ? [{ id: 'urgent' as const, label: `Срочный ПВЗ (${urgentWavesCount})` }]
+                    : []),
+                  { id: 'complete' as const, label: `Купили все (${fullyOrderedWavesCount})` },
                   {
-                    id: 'incomplete',
+                    id: 'incomplete' as const,
                     label: `Ещё заказывают (${waves.length - fullyOrderedWavesCount})`,
                   },
-                ] as const
+                ]
               ).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setWaveFilter(tab.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors tabular-nums ${
+                  className={`px-3 py-2 min-h-[40px] rounded-lg text-xs font-semibold transition-colors tabular-nums whitespace-nowrap shrink-0 ${
                     waveFilter === tab.id
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                      ? tab.id === 'urgent'
+                        ? 'bg-red-700 text-white'
+                        : 'bg-slate-900 text-white'
+                      : tab.id === 'urgent'
+                        ? 'bg-red-50 border border-red-200 text-red-800 hover:bg-red-100'
+                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
                   }`}
                 >
                   {tab.label}
@@ -508,7 +526,7 @@ export function PairingView({
                           `Для волны #${wave.index} назначен день выдачи: сегодня (разослано утреннее уведомление).`,
                         )
                       }
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       Назначить сегодня
@@ -525,7 +543,7 @@ export function PairingView({
                           `Сданные коды в волне #${wave.index} открыты получателям.`,
                         )
                       }
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
                     >
                       <Unlock className="w-3.5 h-3.5" />
                       Открыть коды
@@ -540,15 +558,216 @@ export function PairingView({
                           `Сейф кодов волны #${wave.index} очищен.`,
                         )
                       }
-                      className="px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
+                      className="px-3 py-2 min-h-[40px] text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
                     >
                       Сбросить сейф
                     </button>
                   </div>
                 </div>
 
-                {/* Members table inside wave */}
-                <div className="overflow-x-auto">
+                {/* Interactive Graphical Circle + Node Inspector */}
+                <WaveCircleGraph
+                  waveIndex={wave.index}
+                  waveId={wave.waveId}
+                  members={wave.members}
+                  orderedWaveCount={wave.orderedWaveCount}
+                  arrivedCount={wave.arrivedCount}
+                  pickedUpCount={wave.pickedUpCount}
+                  byId={byId}
+                  adminToken={adminToken}
+                  onStateUpdated={onStateUpdated}
+                  onToggleExcluded={onToggleExcluded}
+                  onOpenContact={setContactTarget}
+                  selectedMemberId={selectedNodeByWave[wave.waveId] ?? null}
+                  onSelectMember={(memberId) =>
+                    setSelectedNodeByWave((prev) => ({ ...prev, [wave.waveId]: memberId }))
+                  }
+                />
+
+                {/* Mobile Wave Members List (zero horizontal overflow) */}
+                <div className="md:hidden divide-y divide-slate-200">
+                  {wave.members.map((member) => {
+                    const target = member.assignedRecipientId
+                      ? byId.get(member.assignedRecipientId)
+                      : undefined;
+                    const myCodeReady = Boolean(
+                      member.waveCodeSubmittedAt ||
+                        member.giftStatus === 'code_sent' ||
+                        member.giftStatus === 'picked_up',
+                    );
+                    const effPvzIso = ['arrived_pvz', 'pickup_day_chosen', 'code_sent'].includes(
+                      member.giftStatus,
+                    )
+                      ? member.pvzStorageDeadlineDate ||
+                        computeEstimatedStorageDeadlineDate(
+                          member.orderMarketplace,
+                          member.pvzArrivedAt,
+                        )
+                      : null;
+                    const daysLeft = effPvzIso ? getDaysLeftUntilKrasnoyarskDate(effPvzIso) : null;
+                    const pvzTone =
+                      daysLeft !== null && daysLeft <= 2
+                        ? 'text-red-700 font-bold'
+                        : daysLeft !== null && daysLeft <= 5
+                          ? 'text-amber-700 font-semibold'
+                          : 'text-slate-500';
+                    const isFocused = selectedNodeByWave[wave.waveId] === member.id;
+
+                    return (
+                      <div
+                        key={member.id}
+                        className={`p-3.5 space-y-2.5 ${isFocused ? 'bg-orange-50/40' : 'bg-white'}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedNodeByWave((prev) => ({
+                              ...prev,
+                              [wave.waveId]: member.id,
+                            }))
+                          }
+                          className="w-full flex items-start justify-between gap-2 text-left"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-slate-900 truncate">
+                              {member.nick}
+                            </div>
+                            <div className="text-[11px] text-slate-500 tabular-nums">
+                              {getHouseName(member.building)} · Под. {member.entrance}
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-semibold text-orange-700 whitespace-nowrap shrink-0">
+                            {isFocused ? 'Выбран в круге' : 'Показать в круге'}
+                          </span>
+                        </button>
+
+                        <div className="grid grid-cols-1 gap-1.5 text-xs bg-slate-50/80 border border-slate-200/80 rounded-lg p-2.5">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-slate-500 shrink-0">Дарит соседу:</span>
+                            {target ? (
+                              <span className="font-semibold text-right text-slate-900">
+                                → {target.nick}{' '}
+                                <span
+                                  className={
+                                    !isRowOrdered(target) ? 'text-red-700 font-bold' : 'text-slate-500 font-normal'
+                                  }
+                                >
+                                  ({WAVE_MEMBER_STATUS_RU[target.giftStatus] || target.giftStatus}
+                                  {target.waveCodeSubmittedAt ? ', код сдан' : ''})
+                                </span>
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </div>
+
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-slate-500 shrink-0">Входящий подарок:</span>
+                            <span
+                              className={`font-semibold text-right ${
+                                !isRowOrdered(member) ? 'text-red-700' : 'text-slate-900'
+                              }`}
+                            >
+                              {WAVE_MEMBER_STATUS_RU[member.giftStatus] || member.giftStatus}
+                              {member.orderMarketplace
+                                ? ` · ${member.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'}`
+                                : ''}
+                            </span>
+                          </div>
+
+                          {member.orderPvzAddress && (
+                            <div className="text-[11px] text-slate-500 text-right truncate">
+                              {member.orderPvzAddress}
+                            </div>
+                          )}
+
+                          {member.orderEtaLabel && member.giftStatus === 'ordered' && (
+                            <div className="text-[11px] font-medium text-amber-700 text-right">
+                              Приедет: {member.orderEtaLabel}
+                            </div>
+                          )}
+
+                          {effPvzIso && (
+                            <div className={`text-[11px] text-right tabular-nums ${pvzTone}`}>
+                              Хранится до {formatShortRuDate(effPvzIso)}
+                              {daysLeft !== null ? ` (${daysLeft} дн.)` : ''} ·{' '}
+                              {member.pvzStorageDeadlineSource === 'exact' ? 'точно' : 'расчёт'}
+                            </div>
+                          )}
+
+                          {member.earlyRescueState && (
+                            <div className="text-[11px] font-semibold text-orange-700 text-right">
+                              {member.earlyRescueState === 'mutual_escrow'
+                                ? 'Взаимный сейф 1-на-1'
+                                : member.earlyRescueState === 'pledge_required'
+                                  ? 'Ждёт обязательство'
+                                  : member.earlyRescueState === 'active_owed'
+                                    ? 'Выдан досрочно (должен код)'
+                                    : 'Досрочный закрыт'}
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 text-[11px] tabular-nums">
+                            <span className="text-slate-600">
+                              Голос:{' '}
+                              <strong className="text-slate-900">
+                                {member.waveVote === 'day1'
+                                  ? 'День 1'
+                                  : member.waveVote === 'day2'
+                                    ? 'День 2'
+                                    : member.waveVote === 'any'
+                                      ? 'Любой'
+                                      : 'Нет'}
+                              </strong>
+                            </span>
+                            <span className="text-slate-600">
+                              Сейф:{' '}
+                              <strong
+                                className={
+                                  member.giftStatus === 'picked_up' ||
+                                  member.waveUnlockedAt ||
+                                  member.giftStatus === 'code_sent'
+                                    ? 'text-emerald-700'
+                                    : myCodeReady
+                                      ? 'text-orange-700'
+                                      : 'text-slate-500'
+                                }
+                              >
+                                {member.giftStatus === 'picked_up'
+                                  ? 'Получен'
+                                  : member.freshCodeRequestedAt
+                                    ? 'Свежий код'
+                                    : member.waveUnlockedAt || member.giftStatus === 'code_sent'
+                                      ? `Открыт (${member.pickupCodeText ?? 'QR'})`
+                                      : myCodeReady
+                                        ? `В сейфе (${member.pickupCodeText ?? 'QR'})`
+                                        : 'Ожидается'}
+                              </strong>
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <ParticipantContactButtons
+                            participant={member}
+                            onOpenContact={setContactTarget}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => onToggleExcluded(member.id, true)}
+                            className="inline-flex items-center gap-1 px-3 py-2 min-h-[40px] text-xs font-semibold text-red-700 bg-red-50/70 hover:bg-red-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <UserX className="w-3.5 h-3.5" />
+                            Исключить
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Members Table */}
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-slate-200 bg-white text-[11px] font-semibold text-slate-500">
@@ -571,24 +790,45 @@ export function PairingView({
                             member.giftStatus === 'picked_up',
                         );
                         return (
-                          <tr key={member.id} className="hover:bg-slate-50/70">
+                          <tr
+                            key={member.id}
+                            onClick={() =>
+                              setSelectedNodeByWave((prev) => ({
+                                ...prev,
+                                [wave.waveId]: member.id,
+                              }))
+                            }
+                            className={`cursor-pointer transition-colors ${
+                              selectedNodeByWave[wave.waveId] === member.id
+                                ? 'bg-orange-50/50'
+                                : 'hover:bg-slate-50/70'
+                            }`}
+                          >
                             <td className="py-2.5 px-4 align-top space-y-1">
                               <div className="font-semibold text-slate-900">{member.nick}</div>
                               <div className="text-[11px] text-slate-500 tabular-nums">
                                 {getHouseName(member.building)} · Под. {member.entrance}
                               </div>
-                              <ParticipantContactButtons
-                                participant={member}
-                                onOpenContact={setContactTarget}
-                                compact
-                              />
+                              <div onClick={(e) => e.stopPropagation()}>
+                                <ParticipantContactButtons
+                                  participant={member}
+                                  onOpenContact={setContactTarget}
+                                  compact
+                                />
+                              </div>
                             </td>
 
                             <td className="py-2.5 px-4 align-top">
                               {target ? (
                                 <div>
                                   <div className="font-medium text-slate-900">→ {target.nick}</div>
-                                  <div className="text-[11px] text-slate-500">
+                                  <div
+                                    className={`text-[11px] ${
+                                      !isRowOrdered(target)
+                                        ? 'text-red-700 font-semibold'
+                                        : 'text-slate-500'
+                                    }`}
+                                  >
                                     {WAVE_MEMBER_STATUS_RU[target.giftStatus] || target.giftStatus}
                                     {target.waveCodeSubmittedAt ? ' (код сдан)' : ''}
                                   </div>
@@ -599,7 +839,11 @@ export function PairingView({
                             </td>
 
                             <td className="py-2.5 px-4 align-top">
-                              <div className="font-medium text-slate-800">
+                              <div
+                                className={`font-medium ${
+                                  !isRowOrdered(member) ? 'text-red-700' : 'text-slate-800'
+                                }`}
+                              >
                                 {WAVE_MEMBER_STATUS_RU[member.giftStatus] || member.giftStatus}
                               </div>
                               {member.orderMarketplace && (
@@ -684,7 +928,10 @@ export function PairingView({
                               )}
                             </td>
 
-                            <td className="py-2.5 px-4 align-top text-right whitespace-nowrap">
+                            <td
+                              className="py-2.5 px-4 align-top text-right whitespace-nowrap"
+                              onClick={(e) => e.stopPropagation()}
+                            >
                               <button
                                 type="button"
                                 onClick={() => onToggleExcluded(member.id, true)}
