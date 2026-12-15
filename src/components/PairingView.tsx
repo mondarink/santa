@@ -1,6 +1,20 @@
 import { useMemo, useState } from 'react';
-import { Check, Copy, Eye, RefreshCw, Shuffle, Unlock, UserX, X } from 'lucide-react';
-import type { AdminStateResponse, EventSettings, GiftStatus, Participant } from '../types';
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Eye,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Shuffle,
+  Unlock,
+  UserX,
+  X,
+} from 'lucide-react';
+import type { AdminStateResponse, EventSettings, Participant } from '../types';
 import {
   computeEstimatedStorageDeadlineDate,
   DISTRICT_IDS,
@@ -17,7 +31,7 @@ import {
   ParticipantContactButtons,
   ParticipantContactModal,
 } from './ParticipantContactModal';
-import { WaveCircleGraph } from './WaveCircleGraph';
+import { getGiftEdgeVisual, isOrderedLike, WaveCircleGraph } from './WaveCircleGraph';
 
 interface PairingViewProps {
   settings: EventSettings;
@@ -28,16 +42,51 @@ interface PairingViewProps {
   onToggleExcluded: (id: string, excluded: boolean) => Promise<void>;
 }
 
-const WAVE_MEMBER_STATUS_RU: Record<GiftStatus, string> = {
-  pending: 'Не заказан',
-  ordered: 'Едет в ПВЗ',
-  arrived_pvz: 'В ПВЗ',
-  pickup_day_chosen: 'Ждёт код',
-  code_sent: 'Код открыт',
-  picked_up: 'Получен',
-  issue: 'Проблема',
-  ready_for_pickup: 'К выдаче',
-};
+function formatShortHouse(building: Participant['building'], entrance: number): string {
+  return `${getHouseName(building).replace('Подзолкова ', '')} · п.${entrance}`;
+}
+
+function getSafeStateText(recipient: Participant): { label: string; tone: string } {
+  const codeReady = Boolean(
+    recipient.waveCodeSubmittedAt ||
+      recipient.giftStatus === 'code_sent' ||
+      recipient.giftStatus === 'picked_up',
+  );
+  if (recipient.giftStatus === 'picked_up') {
+    return { label: 'Получен', tone: 'text-emerald-700 font-semibold' };
+  }
+  if (recipient.freshCodeRequestedAt) {
+    return { label: 'Запрошен свежий код', tone: 'text-amber-700 font-semibold' };
+  }
+  if (recipient.waveUnlockedAt || recipient.giftStatus === 'code_sent') {
+    return {
+      label: `Открыт (${recipient.pickupCodeText ?? 'QR'})`,
+      tone: 'text-emerald-700 font-semibold font-mono',
+    };
+  }
+  if (codeReady) {
+    return {
+      label: `В сейфе (${recipient.pickupCodeText ?? 'QR'})`,
+      tone: 'text-orange-700 font-medium font-mono',
+    };
+  }
+  return { label: 'Ожидается', tone: 'text-slate-500' };
+}
+
+function getVoteText(vote: Participant['waveVote']): string {
+  if (vote === 'day1') return 'День 1';
+  if (vote === 'day2') return 'День 2';
+  if (vote === 'any') return 'Любой день';
+  return 'Нет ответа';
+}
+
+function getEarlyRescueLabel(state: Participant['earlyRescueState']): string | null {
+  if (!state) return null;
+  if (state === 'mutual_escrow') return 'Взаимный сейф 1-на-1';
+  if (state === 'pledge_required') return 'Ждёт обязательство';
+  if (state === 'active_owed') return 'Выдан досрочно (должен код)';
+  return 'Досрочный закрыт';
+}
 
 export function PairingView({
   settings,
@@ -50,13 +99,16 @@ export function PairingView({
   const [activeDistrict, setActiveDistrict] = useState<DistrictId>('svetly');
   const [running, setRunning] = useState(false);
   const [waveActionBusy, setWaveActionBusy] = useState<string | null>(null);
+  const [rescuingId, setRescuingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [waveNotice, setWaveNotice] = useState<string | null>(null);
   const [selectedSantaId, setSelectedSantaId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [contactTarget, setContactTarget] = useState<Participant | null>(null);
   const [waveFilter, setWaveFilter] = useState<'all' | 'urgent' | 'complete' | 'incomplete'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedNodeByWave, setSelectedNodeByWave] = useState<Record<string, string>>({});
+  const [showFullTable, setShowFullTable] = useState(false);
 
   const districtMeta = getDistrictMeta(activeDistrict);
   const districtPairedAt = settings.districts?.[activeDistrict]?.pairedAt ?? null;
@@ -70,10 +122,8 @@ export function PairingView({
     () => districtParticipants.filter((p) => !p.isReserveSanta && !p.isExcluded),
     [districtParticipants],
   );
-  const isRowOrdered = (m: Participant) =>
-    m.giftStatus !== 'pending' && !(m.giftStatus === 'issue' && !m.orderMarketplace);
   const orderedCount = useMemo(
-    () => mainParticipants.filter(isRowOrdered).length,
+    () => mainParticipants.filter(isOrderedLike).length,
     [mainParticipants],
   );
   const byId = useMemo(
@@ -117,7 +167,7 @@ export function PairingView({
       ).length;
       const orderedWaveCount = ordered.filter((m) => {
         const target = m.assignedRecipientId ? byId.get(m.assignedRecipientId) : undefined;
-        return !target || Boolean(target.coveredByReserveId) || isRowOrdered(target);
+        return !target || Boolean(target.coveredByReserveId) || isOrderedLike(target);
       }).length;
       const allOrdered = ordered.length > 0 && orderedWaveCount === ordered.length;
       const votedCount = ordered.filter((m) => Boolean(m.waveVote)).length;
@@ -244,14 +294,32 @@ export function PairingView({
     () => waves.filter((w) => w.hasStorageConflict || w.urgentPvzCount > 0).length,
     [waves],
   );
+
   const filteredWaves = useMemo(() => {
+    let list = waves;
     if (waveFilter === 'urgent') {
-      return waves.filter((w) => w.hasStorageConflict || w.urgentPvzCount > 0);
+      list = list.filter((w) => w.hasStorageConflict || w.urgentPvzCount > 0);
+    } else if (waveFilter === 'complete') {
+      list = list.filter((w) => w.allOrdered);
+    } else if (waveFilter === 'incomplete') {
+      list = list.filter((w) => !w.allOrdered);
     }
-    if (waveFilter === 'complete') return waves.filter((w) => w.allOrdered);
-    if (waveFilter === 'incomplete') return waves.filter((w) => !w.allOrdered);
-    return waves;
-  }, [waves, waveFilter]);
+
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((w) => {
+      if (`волна #${w.index}`.includes(q) || `волна ${w.index}`.includes(q)) return true;
+      return w.members.some((m) => {
+        const house = getHouseName(m.building).toLowerCase();
+        const pvz = (m.orderPvzAddress ?? '').toLowerCase();
+        return (
+          m.nick.toLowerCase().includes(q) ||
+          house.includes(q) ||
+          pvz.includes(q)
+        );
+      });
+    });
+  }, [waves, waveFilter, searchQuery]);
 
   const linkedMainCount = useMemo(
     () => mainParticipants.filter((p) => p.telegramConnected || p.maxConnected).length,
@@ -302,6 +370,40 @@ export function PairingView({
     }
   };
 
+  const handleEarlyRescue = async (recipient: Participant) => {
+    setRescuingId(recipient.id);
+    setError(null);
+    setWaveNotice(null);
+    try {
+      const res = await fetch(
+        `/api/admin/participants/${encodeURIComponent(recipient.id)}/rescue-early`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Не удалось запустить досрочную выдачу.');
+        return;
+      }
+      onStateUpdated(data.state as AdminStateResponse);
+      const modeText =
+        data.mode === 'mutual_escrow'
+          ? 'включён взаимный сейф 1-на-1'
+          : data.mode === 'pledge_required'
+            ? 'запрошено обязательство и код выдачи'
+            : data.mode === 'unlocked'
+              ? 'код открыт получателю'
+              : 'досрочная выдача запущена';
+      setWaveNotice(`${recipient.nick}: ${modeText}.`);
+    } catch {
+      setError('Ошибка соединения при запуске досрочной выдачи.');
+    } finally {
+      setRescuingId(null);
+    }
+  };
+
   const copyText = async (text: string, id: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -313,7 +415,7 @@ export function PairingView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* District Selector */}
       <div className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-xl p-2">
         {DISTRICT_IDS.map((d) => {
@@ -331,8 +433,9 @@ export function PairingView({
                 setSelectedSantaId(null);
                 setError(null);
                 setWaveNotice(null);
+                setSearchQuery('');
               }}
-              className={`flex-1 min-w-[200px] flex items-center justify-between gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold transition-colors ${
+              className={`flex-1 min-w-[200px] min-h-[42px] flex items-center justify-between gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                 activeDistrict === d
                   ? 'bg-orange-600 text-white'
                   : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -352,48 +455,46 @@ export function PairingView({
       </div>
 
       {/* Pairing Control Header */}
-      <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-3.5">
         <div>
           <h2 className="text-base sm:text-lg font-bold text-slate-900">
-            Жеребьёвка и круги: {districtMeta.name} (/pair)
+            Круги выдачи: {districtMeta.name}
           </h2>
-          <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-            Участники района «{districtMeta.shortName}» автоматически делятся на мини-круги (по 3–4
-            человека) для безопасной одновременной выдачи кодов. Алгоритм исключает выпадение себе и
-            рассылает анкеты в Telegram и MAX.
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5 max-w-2xl">
+            Круги по 3–4 соседа для одновременной выдачи кодов с рассылкой анкет в Telegram и MAX.
           </p>
         </div>
 
         <button
           onClick={handlePair}
           disabled={running || mainParticipants.length < 3}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-orange-600 hover:bg-orange-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-orange-600 hover:bg-orange-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
         >
           <Shuffle className="w-4 h-4" />
           <span>
             {running
               ? 'Распределение...'
               : districtPairedAt
-                ? `Перемешать «${districtMeta.shortName}» заново`
+                ? `Перемешать «${districtMeta.shortName}»`
                 : `Запустить для «${districtMeta.shortName}»`}
           </span>
         </button>
       </section>
 
       {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">
+        <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs sm:text-sm text-red-700">
           {error}
         </div>
       )}
 
       {waveNotice && (
-        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-medium text-emerald-900">
+        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs sm:text-sm font-medium text-emerald-900">
           {waveNotice}
         </div>
       )}
 
       {/* Summary metrics */}
-      <section className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4">
+      <section className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3.5">
         <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
           <div className="text-[11px] sm:text-xs text-slate-500">Готово к кругам</div>
           <div className="mt-1 text-lg sm:text-xl font-bold text-slate-900 tabular-nums">
@@ -425,699 +526,554 @@ export function PairingView({
         </div>
       </section>
 
-      {/* Waves / Circles Inspector */}
+      {/* Waves / Circles */}
       {waves.length > 0 && (
         <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-base font-bold text-slate-900">
-                Круги и волны выдачи ({waves.length}) · Полностью купили:{' '}
-                <span className="text-emerald-700 tabular-nums">
-                  {fullyOrderedWavesCount} из {waves.length}
-                </span>
-              </h3>
-              <p className="text-xs text-slate-500">
-                Состояние каждого 3–4-местного круга: кто кому дарит, голоса за день, сейф кодов и
-                связь в ТГ / MAX
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: 'all' as const, label: `Все (${waves.length})` },
-                  ...(urgentWavesCount > 0
-                    ? [{ id: 'urgent' as const, label: `Срочный ПВЗ (${urgentWavesCount})` }]
-                    : []),
-                  { id: 'complete' as const, label: `Купили все (${fullyOrderedWavesCount})` },
-                  {
-                    id: 'incomplete' as const,
-                    label: `Ещё заказывают (${waves.length - fullyOrderedWavesCount})`,
-                  },
-                ]
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setWaveFilter(tab.id)}
-                  className={`px-3 py-2 min-h-[40px] rounded-lg text-xs font-semibold transition-colors tabular-nums whitespace-nowrap shrink-0 ${
-                    waveFilter === tab.id
-                      ? tab.id === 'urgent'
-                        ? 'bg-red-700 text-white'
-                        : 'bg-slate-900 text-white'
-                      : tab.id === 'urgent'
-                        ? 'bg-red-50 border border-red-200 text-red-800 hover:bg-red-100'
-                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <h3 className="text-base font-bold text-slate-900 tabular-nums">
+              Круги и волны ({waves.length}) · Купили все:{' '}
+              <span className="text-emerald-700">
+                {fullyOrderedWavesCount} из {waves.length}
+              </span>
+            </h3>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              {/* Live Search */}
+              <div className="relative min-w-[220px]">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Найти участника, дом, ПВЗ..."
+                  className="w-full min-h-[40px] pl-9 pr-8 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-orange-500"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                    aria-label="Очистить поиск"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Segmented Filter Tabs */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all' as const, label: `Все (${waves.length})` },
+                    ...(urgentWavesCount > 0
+                      ? [{ id: 'urgent' as const, label: `Срочный ПВЗ (${urgentWavesCount})` }]
+                      : []),
+                    { id: 'complete' as const, label: `Купили все (${fullyOrderedWavesCount})` },
+                    {
+                      id: 'incomplete' as const,
+                      label: `Не заказали (${waves.length - fullyOrderedWavesCount})`,
+                    },
+                  ]
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setWaveFilter(tab.id)}
+                    className={`px-3 py-2 min-h-[40px] rounded-lg text-xs font-semibold transition-colors tabular-nums whitespace-nowrap shrink-0 ${
+                      waveFilter === tab.id
+                        ? tab.id === 'urgent'
+                          ? 'bg-red-700 text-white'
+                          : 'bg-slate-900 text-white'
+                        : tab.id === 'urgent'
+                          ? 'bg-red-50 border border-red-200 text-red-800 hover:bg-red-100'
+                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
-          <div className="space-y-4">
-            {filteredWaves.map((wave) => (
-              <div
-                key={wave.waveId}
-                className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+          {filteredWaves.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
+              <div className="text-sm font-semibold text-slate-900">
+                По запросу волны не найдены
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setWaveFilter('all');
+                  setSearchQuery('');
+                }}
+                className="px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
               >
-                {/* Wave header */}
-                <div className="p-4 sm:px-5 bg-slate-50/70 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <span className="text-sm font-bold text-slate-900 tabular-nums">
-                        Волна #{wave.index} ({wave.members.length} чел.)
-                      </span>
-                      <span
-                        className={`text-xs font-semibold tabular-nums ${
-                          wave.allOrdered ? 'text-emerald-700' : 'text-orange-700'
-                        }`}
-                      >
-                        · {wave.stageLabel}
-                      </span>
-                      <span className="text-[11px] font-mono text-slate-400">{wave.waveId}</span>
-                    </div>
-                    <div className="text-xs text-slate-700 font-medium">
-                      Круг: {wave.members.map((m) => m.nick).join(' → ')} → {wave.members[0]?.nick}
-                    </div>
-                    {wave.day1Date && wave.day2Date && (
-                      <div className="text-[11px] text-slate-500 tabular-nums">
-                        Варианты голосования: День 1 ({formatWaveDayLabel(wave.day1Date)}) · День 2 (
-                        {formatWaveDayLabel(wave.day2Date)})
-                        {wave.agreedDate && (
-                          <span className="ml-2 font-semibold text-emerald-700">
-                            · Итог: {formatWaveDayLabel(wave.agreedDate)}
-                          </span>
+                Показать все волны
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {filteredWaves.map((wave) => (
+                <div
+                  key={wave.waveId}
+                  className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+                >
+                  {/* Clean Wave Header */}
+                  <div className="p-4 sm:px-5 bg-slate-50/70 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                        <span className="text-sm font-bold text-slate-900 tabular-nums">
+                          Волна #{wave.index}
+                        </span>
+                        <span className="text-xs text-slate-500 tabular-nums">
+                          {wave.members.length} чел.
+                        </span>
+                        <span
+                          className={`text-xs font-semibold tabular-nums ${
+                            wave.allOrdered ? 'text-emerald-700' : 'text-orange-700'
+                          }`}
+                        >
+                          · {wave.stageLabel}
+                        </span>
+                      </div>
+
+                      {wave.day1Date && wave.day2Date && (
+                        <div className="text-xs text-slate-500 tabular-nums">
+                          Голосование: {formatWaveDayLabel(wave.day1Date)} /{' '}
+                          {formatWaveDayLabel(wave.day2Date)}
+                          {wave.agreedDate && (
+                            <span className="ml-2 font-semibold text-emerald-700">
+                              · Выбран: {formatWaveDayLabel(wave.agreedDate)}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {(wave.hasStorageConflict || wave.urgentPvzCount > 0) &&
+                        wave.minPvzDeadline && (
+                          <div className="text-xs font-semibold text-red-700 tabular-nums">
+                            {wave.hasStorageConflict && wave.maxOrderedEta
+                              ? `Конфликт сроков: посылка ${wave.minPvzDeadline.nick} хранится до ${formatShortRuDate(wave.minPvzDeadline.dateIso)} (ост. ${wave.minPvzDeadline.daysLeft} дн.), а заказ ${wave.maxOrderedEta.nick} приедет ${wave.maxOrderedEta.etaLabel}`
+                              : `Срочный ПВЗ: посылка ${wave.minPvzDeadline.nick} хранится до ${formatShortRuDate(wave.minPvzDeadline.dateIso)} (ост. ${wave.minPvzDeadline.daysLeft} дн.)`}
+                          </div>
                         )}
-                      </div>
-                    )}
-                    {(wave.hasStorageConflict || wave.urgentPvzCount > 0) && wave.minPvzDeadline && (
-                      <div className="text-[11px] font-semibold text-red-700 tabular-nums">
-                        {wave.hasStorageConflict && wave.maxOrderedEta
-                          ? `Конфликт сроков: посылка ${wave.minPvzDeadline.nick} хранится до ${formatShortRuDate(wave.minPvzDeadline.dateIso)} (ост. ${wave.minPvzDeadline.daysLeft} дн.), а заказ ${wave.maxOrderedEta.nick} приедет ${wave.maxOrderedEta.etaLabel}`
-                          : `Критичный срок ПВЗ (${wave.urgentPvzCount} шт.): у ${wave.minPvzDeadline.nick} хранится до ${formatShortRuDate(wave.minPvzDeadline.dateIso)} (ост. ${wave.minPvzDeadline.daysLeft} дн.)`}
-                      </div>
-                    )}
-                  </div>
+                    </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={waveActionBusy !== null}
-                      onClick={() =>
-                        runWaveAction(
-                          wave.waveId,
-                          'force-today',
-                          `Для волны #${wave.index} назначен день выдачи: сегодня (разослано утреннее уведомление).`,
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      Назначить сегодня
-                    </button>
-                    <button
-                      type="button"
-                      disabled={
-                        waveActionBusy !== null || wave.submittedCount === 0 || wave.allUnlocked
-                      }
-                      onClick={() =>
-                        runWaveAction(
-                          wave.waveId,
-                          'force-unlock',
-                          `Сданные коды в волне #${wave.index} открыты получателям.`,
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
-                    >
-                      <Unlock className="w-3.5 h-3.5" />
-                      Открыть коды
-                    </button>
-                    <button
-                      type="button"
-                      disabled={waveActionBusy !== null || wave.submittedCount === 0}
-                      onClick={() =>
-                        runWaveAction(
-                          wave.waveId,
-                          'reset-codes',
-                          `Сейф кодов волны #${wave.index} очищен.`,
-                        )
-                      }
-                      className="px-3 py-2 min-h-[40px] text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
-                    >
-                      Сбросить сейф
-                    </button>
-                  </div>
-                </div>
-
-                {/* Interactive Graphical Circle + Node Inspector */}
-                <WaveCircleGraph
-                  waveIndex={wave.index}
-                  waveId={wave.waveId}
-                  members={wave.members}
-                  orderedWaveCount={wave.orderedWaveCount}
-                  arrivedCount={wave.arrivedCount}
-                  pickedUpCount={wave.pickedUpCount}
-                  byId={byId}
-                  adminToken={adminToken}
-                  onStateUpdated={onStateUpdated}
-                  onToggleExcluded={onToggleExcluded}
-                  onOpenContact={setContactTarget}
-                  selectedMemberId={selectedNodeByWave[wave.waveId] ?? null}
-                  onSelectMember={(memberId) =>
-                    setSelectedNodeByWave((prev) => ({ ...prev, [wave.waveId]: memberId }))
-                  }
-                />
-
-                {/* Mobile Wave Members List (zero horizontal overflow) */}
-                <div className="md:hidden divide-y divide-slate-200">
-                  {wave.members.map((member) => {
-                    const target = member.assignedRecipientId
-                      ? byId.get(member.assignedRecipientId)
-                      : undefined;
-                    const myCodeReady = Boolean(
-                      member.waveCodeSubmittedAt ||
-                        member.giftStatus === 'code_sent' ||
-                        member.giftStatus === 'picked_up',
-                    );
-                    const effPvzIso = ['arrived_pvz', 'pickup_day_chosen', 'code_sent'].includes(
-                      member.giftStatus,
-                    )
-                      ? member.pvzStorageDeadlineDate ||
-                        computeEstimatedStorageDeadlineDate(
-                          member.orderMarketplace,
-                          member.pvzArrivedAt,
-                        )
-                      : null;
-                    const daysLeft = effPvzIso ? getDaysLeftUntilKrasnoyarskDate(effPvzIso) : null;
-                    const pvzTone =
-                      daysLeft !== null && daysLeft <= 2
-                        ? 'text-red-700 font-bold'
-                        : daysLeft !== null && daysLeft <= 5
-                          ? 'text-amber-700 font-semibold'
-                          : 'text-slate-500';
-                    const isFocused = selectedNodeByWave[wave.waveId] === member.id;
-
-                    return (
-                      <div
-                        key={member.id}
-                        className={`p-3.5 space-y-2.5 ${isFocused ? 'bg-orange-50/40' : 'bg-white'}`}
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={waveActionBusy !== null}
+                        onClick={() =>
+                          runWaveAction(
+                            wave.waveId,
+                            'force-today',
+                            `Для волны #${wave.index} назначен день выдачи: сегодня (разослано утреннее уведомление).`,
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
                       >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Назначить сегодня
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          waveActionBusy !== null || wave.submittedCount === 0 || wave.allUnlocked
+                        }
+                        onClick={() =>
+                          runWaveAction(
+                            wave.waveId,
+                            'force-unlock',
+                            `Сданные коды в волне #${wave.index} открыты получателям.`,
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
+                      >
+                        <Unlock className="w-3.5 h-3.5" />
+                        Открыть коды
+                      </button>
+                      {wave.submittedCount > 0 && (
                         <button
                           type="button"
+                          disabled={waveActionBusy !== null}
                           onClick={() =>
-                            setSelectedNodeByWave((prev) => ({
-                              ...prev,
-                              [wave.waveId]: member.id,
-                            }))
+                            runWaveAction(
+                              wave.waveId,
+                              'reset-codes',
+                              `Сейф кодов волны #${wave.index} очищен.`,
+                            )
                           }
-                          className="w-full flex items-start justify-between gap-2 text-left"
+                          className="px-3 py-2 min-h-[40px] text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
                         >
-                          <div className="min-w-0">
-                            <div className="text-sm font-bold text-slate-900 truncate">
-                              {member.nick}
-                            </div>
-                            <div className="text-[11px] text-slate-500 tabular-nums">
-                              {getHouseName(member.building)} · Под. {member.entrance}
-                            </div>
-                          </div>
-                          <span className="text-[11px] font-semibold text-orange-700 whitespace-nowrap shrink-0">
-                            {isFocused ? 'Выбран в круге' : 'Показать в круге'}
-                          </span>
+                          Сбросить сейф
                         </button>
+                      )}
+                    </div>
+                  </div>
 
-                        <div className="grid grid-cols-1 gap-1.5 text-xs bg-slate-50/80 border border-slate-200/80 rounded-lg p-2.5">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="text-slate-500 shrink-0">Дарит соседу:</span>
-                            {target ? (
-                              <span className="font-semibold text-right text-slate-900">
-                                → {target.nick}{' '}
-                                <span
-                                  className={
-                                    !isRowOrdered(target) ? 'text-red-700 font-bold' : 'text-slate-500 font-normal'
-                                  }
-                                >
-                                  ({WAVE_MEMBER_STATUS_RU[target.giftStatus] || target.giftStatus}
-                                  {target.waveCodeSubmittedAt ? ', код сдан' : ''})
-                                </span>
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">—</span>
-                            )}
-                          </div>
+                  {/* Unified Body: Circle Left + Santa→Recipient Gift Cards Right */}
+                  <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-4 sm:gap-5 p-3.5 sm:p-5 items-start">
+                    <div className="lg:sticky lg:top-4">
+                      <WaveCircleGraph
+                        waveIndex={wave.index}
+                        waveId={wave.waveId}
+                        members={wave.members}
+                        orderedWaveCount={wave.orderedWaveCount}
+                        arrivedCount={wave.arrivedCount}
+                        pickedUpCount={wave.pickedUpCount}
+                        byId={byId}
+                        selectedMemberId={selectedNodeByWave[wave.waveId] ?? null}
+                        onSelectMember={(memberId) =>
+                          setSelectedNodeByWave((prev) => ({
+                            ...prev,
+                            [wave.waveId]: prev[wave.waveId] === memberId ? '' : memberId,
+                          }))
+                        }
+                      />
+                    </div>
 
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="text-slate-500 shrink-0">Входящий подарок:</span>
-                            <span
-                              className={`font-semibold text-right ${
-                                !isRowOrdered(member) ? 'text-red-700' : 'text-slate-900'
-                              }`}
-                            >
-                              {WAVE_MEMBER_STATUS_RU[member.giftStatus] || member.giftStatus}
-                              {member.orderMarketplace
-                                ? ` · ${member.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'}`
-                                : ''}
-                            </span>
-                          </div>
-
-                          {member.orderPvzAddress && (
-                            <div className="text-[11px] text-slate-500 text-right truncate">
-                              {member.orderPvzAddress}
-                            </div>
-                          )}
-
-                          {member.orderEtaLabel && member.giftStatus === 'ordered' && (
-                            <div className="text-[11px] font-medium text-amber-700 text-right">
-                              Приедет: {member.orderEtaLabel}
-                            </div>
-                          )}
-
-                          {effPvzIso && (
-                            <div className={`text-[11px] text-right tabular-nums ${pvzTone}`}>
-                              Хранится до {formatShortRuDate(effPvzIso)}
-                              {daysLeft !== null ? ` (${daysLeft} дн.)` : ''} ·{' '}
-                              {member.pvzStorageDeadlineSource === 'exact'
-                                ? 'подтверждено'
-                                : 'приблизительно'}
-                            </div>
-                          )}
-
-                          {member.earlyRescueState && (
-                            <div className="text-[11px] font-semibold text-orange-700 text-right">
-                              {member.earlyRescueState === 'mutual_escrow'
-                                ? 'Взаимный сейф 1-на-1'
-                                : member.earlyRescueState === 'pledge_required'
-                                  ? 'Ждёт обязательство'
-                                  : member.earlyRescueState === 'active_owed'
-                                    ? 'Выдан досрочно (должен код)'
-                                    : 'Досрочный закрыт'}
-                            </div>
-                          )}
-
-                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 text-[11px] tabular-nums">
-                            <span className="text-slate-600">
-                              Голос:{' '}
-                              <strong className="text-slate-900">
-                                {member.waveVote === 'day1'
-                                  ? 'День 1'
-                                  : member.waveVote === 'day2'
-                                    ? 'День 2'
-                                    : member.waveVote === 'any'
-                                      ? 'Любой'
-                                      : 'Нет'}
-                              </strong>
-                            </span>
-                            <span className="text-slate-600">
-                              Сейф:{' '}
-                              <strong
-                                className={
-                                  member.giftStatus === 'picked_up' ||
-                                  member.waveUnlockedAt ||
-                                  member.giftStatus === 'code_sent'
-                                    ? 'text-emerald-700'
-                                    : myCodeReady
-                                      ? 'text-orange-700'
-                                      : 'text-slate-500'
-                                }
-                              >
-                                {member.giftStatus === 'picked_up'
-                                  ? 'Получен'
-                                  : member.freshCodeRequestedAt
-                                    ? 'Свежий код'
-                                    : member.waveUnlockedAt || member.giftStatus === 'code_sent'
-                                      ? `Открыт (${member.pickupCodeText ?? 'QR'})`
-                                      : myCodeReady
-                                        ? `В сейфе (${member.pickupCodeText ?? 'QR'})`
-                                        : 'Ожидается'}
-                              </strong>
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <ParticipantContactButtons
-                            participant={member}
-                            onOpenContact={setContactTarget}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => onToggleExcluded(member.id, true)}
-                            className="inline-flex items-center gap-1 px-3 py-2 min-h-[40px] text-xs font-semibold text-red-700 bg-red-50/70 hover:bg-red-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                          >
-                            <UserX className="w-3.5 h-3.5" />
-                            Исключить
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Desktop Members Table */}
-                <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-white text-[11px] font-semibold text-slate-500">
-                        <th className="py-2.5 px-4">Участник и связь</th>
-                        <th className="py-2.5 px-4">Дарит соседу</th>
-                        <th className="py-2.5 px-4">Входящий подарок</th>
-                        <th className="py-2.5 px-4">Голос за день</th>
-                        <th className="py-2.5 px-4">Сейф / код</th>
-                        <th className="py-2.5 px-4 text-right">Действие</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 text-xs">
-                      {wave.members.map((member) => {
-                        const target = member.assignedRecipientId
-                          ? byId.get(member.assignedRecipientId)
+                    {/* 3-4 Santa -> Recipient Gift Cards (all details of each gift in ONE place) */}
+                    <div className="space-y-2.5">
+                      {wave.members.map((santa) => {
+                        const rec = santa.assignedRecipientId
+                          ? byId.get(santa.assignedRecipientId)
                           : undefined;
-                        const myCodeReady = Boolean(
-                          member.waveCodeSubmittedAt ||
-                            member.giftStatus === 'code_sent' ||
-                            member.giftStatus === 'picked_up',
-                        );
+                        if (!rec) return null;
+
+                        const visual = getGiftEdgeVisual(rec);
+                        const isSelected = selectedNodeByWave[wave.waveId] === santa.id;
+                        const safe = getSafeStateText(rec);
+                        const earlyLabel = getEarlyRescueLabel(rec.earlyRescueState);
+                        const canEarlyRescue =
+                          ['arrived_pvz', 'pickup_day_chosen'].includes(rec.giftStatus) &&
+                          !rec.earlyRescueState;
+                        const isNearExpiry =
+                          visual.daysLeft !== null && visual.daysLeft <= 5;
+
+                        const statusColorClass =
+                          visual.kind === 'missing' || visual.kind === 'urgent'
+                            ? 'text-red-700'
+                            : visual.kind === 'pvz'
+                              ? 'text-amber-700'
+                              : visual.kind === 'ordered'
+                                ? 'text-sky-700'
+                                : 'text-emerald-700';
+
                         return (
-                          <tr
-                            key={member.id}
+                          <div
+                            key={santa.id}
                             onClick={() =>
                               setSelectedNodeByWave((prev) => ({
                                 ...prev,
-                                [wave.waveId]: member.id,
+                                [wave.waveId]: santa.id,
                               }))
                             }
-                            className={`cursor-pointer transition-colors ${
-                              selectedNodeByWave[wave.waveId] === member.id
-                                ? 'bg-orange-50/50'
-                                : 'hover:bg-slate-50/70'
+                            className={`rounded-xl border p-3.5 space-y-2 transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'border-orange-500 bg-orange-50/30 ring-1 ring-orange-500/20'
+                                : visual.kind === 'missing' || visual.kind === 'urgent'
+                                  ? 'border-red-200 bg-red-50/20 hover:border-red-300'
+                                  : 'border-slate-200 bg-white hover:border-slate-300'
                             }`}
                           >
-                            <td className="py-2.5 px-4 align-top space-y-1">
-                              <div className="font-semibold text-slate-900">{member.nick}</div>
-                              <div className="text-[11px] text-slate-500 tabular-nums">
-                                {getHouseName(member.building)} · Под. {member.entrance}
+                            {/* Line 1: Santa -> Recipient + Wishes Button */}
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-sm leading-snug">
+                                <span className="font-bold text-slate-900">{santa.nick}</span>
+                                <span className="text-[11px] text-slate-500 tabular-nums">
+                                  ({formatShortHouse(santa.building, santa.entrance)})
+                                </span>
+                                <ArrowRight className="w-3.5 h-3.5 text-slate-400 inline shrink-0 self-center" />
+                                <span className="font-bold text-slate-900">{rec.nick}</span>
+                                <span className="text-[11px] text-slate-500 tabular-nums">
+                                  ({formatShortHouse(rec.building, rec.entrance)})
+                                </span>
                               </div>
-                              <div onClick={(e) => e.stopPropagation()}>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedSantaId(santa.id);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                Анкета
+                              </button>
+                            </div>
+
+                            {/* Line 2: Status, Dates, PVZ, Recipient Vote & Safe */}
+                            <div className="space-y-1 text-xs">
+                              <div className={`font-semibold tabular-nums ${statusColorClass}`}>
+                                {visual.detailLabel}
+                              </div>
+
+                              {rec.orderMarketplace && (
+                                <div className="text-slate-600">
+                                  ПВЗ:{' '}
+                                  <span className="font-medium text-slate-800">
+                                    {rec.orderMarketplace === 'ozon' ? 'Ozon' : 'Wildberries'} ·{' '}
+                                    {rec.orderPvzAddress}
+                                  </span>
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 tabular-nums">
+                                <span>
+                                  Голос {rec.nick}:{' '}
+                                  <strong className="text-slate-800">
+                                    {getVoteText(rec.waveVote)}
+                                  </strong>
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>
+                                  Сейф: <span className={safe.tone}>{safe.label}</span>
+                                </span>
+                                {earlyLabel && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-semibold text-orange-700">
+                                      {earlyLabel}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Line 3: Santa Contact + Early Rescue + Exclude */}
+                            <div
+                              className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[11px] text-slate-500">Санта:</span>
                                 <ParticipantContactButtons
-                                  participant={member}
+                                  participant={santa}
                                   onOpenContact={setContactTarget}
                                   compact
                                 />
                               </div>
-                            </td>
 
-                            <td className="py-2.5 px-4 align-top">
-                              {target ? (
-                                <div>
-                                  <div className="font-medium text-slate-900">→ {target.nick}</div>
-                                  <div
-                                    className={`text-[11px] ${
-                                      !isRowOrdered(target)
-                                        ? 'text-red-700 font-semibold'
-                                        : 'text-slate-500'
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {canEarlyRescue && (
+                                  <button
+                                    type="button"
+                                    disabled={rescuingId === rec.id}
+                                    onClick={() => handleEarlyRescue(rec)}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-[11px] font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                                      isNearExpiry
+                                        ? 'text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100'
+                                        : 'text-slate-600 bg-white border border-slate-200 hover:bg-slate-50'
                                     }`}
                                   >
-                                    {WAVE_MEMBER_STATUS_RU[target.giftStatus] || target.giftStatus}
-                                    {target.waveCodeSubmittedAt ? ' (код сдан)' : ''}
-                                  </div>
-                                </div>
-                              ) : (
-                                <span className="text-slate-400">—</span>
-                              )}
-                            </td>
+                                    <ShieldAlert className="w-3.5 h-3.5" />
+                                    {rescuingId === rec.id
+                                      ? 'Запуск...'
+                                      : isNearExpiry
+                                        ? 'Выдать досрочно'
+                                        : 'Досрочно'}
+                                  </button>
+                                )}
 
-                            <td className="py-2.5 px-4 align-top">
-                              <div
-                                className={`font-medium ${
-                                  !isRowOrdered(member) ? 'text-red-700' : 'text-slate-800'
-                                }`}
-                              >
-                                {WAVE_MEMBER_STATUS_RU[member.giftStatus] || member.giftStatus}
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleExcluded(santa.id, true)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-[11px] font-semibold text-red-700 bg-red-50/70 hover:bg-red-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                                >
+                                  <UserX className="w-3.5 h-3.5" />
+                                  Искл. {santa.nick}
+                                </button>
                               </div>
-                              {member.orderMarketplace && (
-                                <div className="text-[11px] text-slate-500">
-                                  {member.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'} ·{' '}
-                                  {member.orderPvzAddress}
-                                </div>
-                              )}
-                              {member.orderEtaLabel && member.giftStatus === 'ordered' && (
-                                <div className="text-[11px] font-medium text-amber-700 mt-0.5">
-                                  Приедет: {member.orderEtaLabel}
-                                </div>
-                              )}
-                              {['arrived_pvz', 'pickup_day_chosen', 'code_sent'].includes(
-                                member.giftStatus,
-                              ) &&
-                                (() => {
-                                  const effIso =
-                                    member.pvzStorageDeadlineDate ||
-                                    computeEstimatedStorageDeadlineDate(
-                                      member.orderMarketplace,
-                                      member.pvzArrivedAt,
-                                    );
-                                  const daysLeft = getDaysLeftUntilKrasnoyarskDate(effIso);
-                                  const isExact = member.pvzStorageDeadlineSource === 'exact';
-                                  const tone =
-                                    daysLeft !== null && daysLeft <= 2
-                                      ? 'text-red-700 font-bold'
-                                      : daysLeft !== null && daysLeft <= 5
-                                        ? 'text-amber-700 font-semibold'
-                                        : 'text-slate-500';
-                                  return (
-                                    <div className={`text-[11px] mt-0.5 tabular-nums ${tone}`}>
-                                      До {formatShortRuDate(effIso)}
-                                      {daysLeft !== null ? ` (${daysLeft} дн.)` : ''} ·{' '}
-                                      {isExact ? 'подтверждено' : 'приблизительно'}
-                                    </div>
-                                  );
-                                })()}
-                              {member.earlyRescueState && (
-                                <div className="text-[11px] font-semibold text-orange-700 mt-0.5">
-                                  {member.earlyRescueState === 'mutual_escrow'
-                                    ? 'Взаимный сейф 1-на-1'
-                                    : member.earlyRescueState === 'pledge_required'
-                                      ? 'Ждёт обязательство'
-                                      : member.earlyRescueState === 'active_owed'
-                                        ? 'Выдан досрочно (должен код)'
-                                        : 'Досрочный закрыт'}
-                                </div>
-                              )}
-                            </td>
-
-                            <td className="py-2.5 px-4 align-top whitespace-nowrap">
-                              {member.waveVote === 'day1' ? (
-                                <span className="font-semibold text-slate-900">День 1</span>
-                              ) : member.waveVote === 'day2' ? (
-                                <span className="font-semibold text-slate-900">День 2</span>
-                              ) : member.waveVote === 'any' ? (
-                                <span className="text-emerald-700 font-medium">Любой день</span>
-                              ) : (
-                                <span className="text-slate-400">Нет ответа</span>
-                              )}
-                            </td>
-
-                            <td className="py-2.5 px-4 align-top whitespace-nowrap">
-                              {member.giftStatus === 'picked_up' ? (
-                                <span className="font-semibold text-emerald-700">Получен</span>
-                              ) : member.freshCodeRequestedAt ? (
-                                <span className="font-semibold text-amber-700">
-                                  Запрошен свежий код
-                                </span>
-                              ) : member.waveUnlockedAt || member.giftStatus === 'code_sent' ? (
-                                <span className="font-mono font-semibold text-emerald-700 tabular-nums">
-                                  Открыт: {member.pickupCodeText ?? 'QR'}
-                                </span>
-                              ) : myCodeReady ? (
-                                <span className="font-mono text-orange-700 font-medium tabular-nums">
-                                  В сейфе ({member.pickupCodeText ?? 'QR'})
-                                </span>
-                              ) : (
-                                <span className="text-slate-400">Ожидается</span>
-                              )}
-                            </td>
-
-                            <td
-                              className="py-2.5 px-4 align-top text-right whitespace-nowrap"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => onToggleExcluded(member.id, true)}
-                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50 rounded transition-colors"
-                              >
-                                <UserX className="w-3.5 h-3.5" />
-                                Исключить
-                              </button>
-                            </td>
-                          </tr>
+                            </div>
+                          </div>
                         );
                       })}
-                    </tbody>
-                  </table>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
 
-      {/* Full Pairings Table */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        {pairedList.length === 0 ? (
-          <div className="p-12 text-center">
-            <Shuffle className="w-8 h-8 text-slate-300 mx-auto mb-3" />
-            <h3 className="text-sm font-bold text-slate-900">Жеребьёвка ещё не проведена</h3>
-            <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-              Нажмите «Запустить для «{districtMeta.shortName}»» выше, чтобы распределить{' '}
-              {mainParticipants.length} участников на круги выдачи и отправить анкеты получателей
-              в Telegram и MAX.
-            </p>
-          </div>
-        ) : (
-          <>
-            {/* Mobile Cards */}
-            <div className="md:hidden divide-y divide-slate-200">
-              {pairedList.map((santa) => {
-                const rec = santa.assignedRecipientId
-                  ? byId.get(santa.assignedRecipientId)!
-                  : null;
-                if (!rec) return null;
+      {/* Full Pairings Table (collapsed by default when waves exist to eliminate duplication) */}
+      {pairedList.length === 0 ? (
+        <section className="bg-white border border-slate-200 rounded-xl p-12 text-center">
+          <Shuffle className="w-8 h-8 text-slate-300 mx-auto mb-3" />
+          <h3 className="text-sm font-bold text-slate-900">Жеребьёвка ещё не проведена</h3>
+          <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+            Нажмите «Запустить для «{districtMeta.shortName}»» выше, чтобы распределить{' '}
+            {mainParticipants.length} участников на круги выдачи и отправить анкеты получателей в
+            Telegram и MAX.
+          </p>
+        </section>
+      ) : (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          {waves.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowFullTable((v) => !v)}
+              className="w-full px-4 sm:px-5 py-3.5 min-h-[44px] flex items-center justify-between gap-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+            >
+              <span className="tabular-nums">
+                Общая таблица всех пар и пожеланий ({pairedList.length})
+              </span>
+              {showFullTable ? (
+                <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              )}
+            </button>
+          )}
 
-                return (
-                  <div key={santa.id} className="p-4 space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 text-xs space-y-0.5">
-                        <div>
-                          <span className="text-slate-500">Санта: </span>
-                          <span className="font-bold text-slate-900">{santa.nick}</span>
-                          <span className="text-slate-500">
-                            {' '}
-                            ({getHouseName(santa.building)}, п.{santa.entrance})
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-500">Дарит: </span>
-                          <span className="font-bold text-slate-900">{rec.nick}</span>
-                          <span className="text-slate-500">
-                            {' '}
-                            ({getHouseName(rec.building)}, п.{rec.entrance})
-                          </span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedSantaId(santa.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg shrink-0"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        Детали
-                      </button>
-                    </div>
+          {(waves.length === 0 || showFullTable) && (
+            <>
+              <div className="md:hidden divide-y divide-slate-200 border-t border-slate-200">
+                {pairedList.map((santa) => {
+                  const rec = santa.assignedRecipientId
+                    ? byId.get(santa.assignedRecipientId)!
+                    : null;
+                  if (!rec) return null;
 
-                    <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 break-words whitespace-pre-wrap">
-                      <span className="font-semibold text-slate-600">Пожелания: </span>
-                      {rec.wishes}
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <ParticipantContactButtons
-                        participant={santa}
-                        onOpenContact={setContactTarget}
-                        compact
-                      />
-                      <span className="text-slate-600">
-                        {rec.orderMarketplace
-                          ? `${rec.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'} · ${rec.orderPvzAddress}`
-                          : 'Заказ не оформлен'}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Desktop Table */}
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
-                    <th className="py-3 px-4">Санта (даритель)</th>
-                    <th className="py-3 px-4">Получатель</th>
-                    <th className="py-3 px-4">Связь с Сантой</th>
-                    <th className="py-3 px-4">Заказ и ПВЗ</th>
-                    <th className="py-3 px-4">Пожелания получателя</th>
-                    <th className="py-3 px-4 text-right">Карточка</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {pairedList.map((santa) => {
-                    const rec = santa.assignedRecipientId
-                      ? byId.get(santa.assignedRecipientId)!
-                      : null;
-                    if (!rec) return null;
-
-                    return (
-                      <tr key={santa.id} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="py-3 px-4 align-top">
-                          <div className="font-semibold text-slate-900">{santa.nick}</div>
-                          <div className="text-xs text-slate-500 tabular-nums">
-                            {getHouseName(santa.building)} · Под. {santa.entrance}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 align-top">
-                          <div className="font-semibold text-slate-900">{rec.nick}</div>
-                          <div className="text-xs text-slate-500 tabular-nums">
-                            {getHouseName(rec.building)} · Под. {rec.entrance}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 align-top text-xs whitespace-nowrap space-y-1">
+                  return (
+                    <div key={santa.id} className="p-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 text-xs space-y-0.5">
                           <div>
-                            {santa.telegramConnected ? (
-                              <span className="text-emerald-700 font-medium">Telegram подключён</span>
-                            ) : santa.maxConnected ? (
-                              <span className="text-emerald-700 font-medium">MAX подключён</span>
-                            ) : (
-                              <span className="text-amber-700">Не привязан</span>
-                            )}
+                            <span className="text-slate-500">Санта: </span>
+                            <span className="font-bold text-slate-900">{santa.nick}</span>
+                            <span className="text-slate-500">
+                              {' '}
+                              ({getHouseName(santa.building)}, п.{santa.entrance})
+                            </span>
                           </div>
-                          <ParticipantContactButtons
-                            participant={santa}
-                            onOpenContact={setContactTarget}
-                            compact
-                          />
-                        </td>
-                        <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
-                          {rec.orderMarketplace ? (
-                            <div>
-                              <span className="font-semibold text-slate-900">
-                                {rec.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'}
-                              </span>
-                              <div className="text-slate-500">{rec.orderPvzAddress}</div>
+                          <div>
+                            <span className="text-slate-500">Дарит: </span>
+                            <span className="font-bold text-slate-900">{rec.nick}</span>
+                            <span className="text-slate-500">
+                              {' '}
+                              ({getHouseName(rec.building)}, п.{rec.entrance})
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedSantaId(santa.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg shrink-0"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          Анкета
+                        </button>
+                      </div>
+
+                      <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 break-words whitespace-pre-wrap">
+                        <span className="font-semibold text-slate-600">Пожелания: </span>
+                        {rec.wishes}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <ParticipantContactButtons
+                          participant={santa}
+                          onOpenContact={setContactTarget}
+                          compact
+                        />
+                        <span className="text-slate-600">
+                          {rec.orderMarketplace
+                            ? `${rec.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'} · ${rec.orderPvzAddress}`
+                            : 'Заказ не оформлен'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto border-t border-slate-200">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500">
+                      <th className="py-3 px-4">Санта (даритель)</th>
+                      <th className="py-3 px-4">Получатель</th>
+                      <th className="py-3 px-4">Связь с Сантой</th>
+                      <th className="py-3 px-4">Заказ и ПВЗ</th>
+                      <th className="py-3 px-4">Пожелания получателя</th>
+                      <th className="py-3 px-4 text-right">Карточка</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {pairedList.map((santa) => {
+                      const rec = santa.assignedRecipientId
+                        ? byId.get(santa.assignedRecipientId)!
+                        : null;
+                      if (!rec) return null;
+
+                      return (
+                        <tr key={santa.id} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-3 px-4 align-top">
+                            <div className="font-semibold text-slate-900">{santa.nick}</div>
+                            <div className="text-xs text-slate-500 tabular-nums">
+                              {getHouseName(santa.building)} · Под. {santa.entrance}
                             </div>
-                          ) : (
-                            <span className="text-slate-400">Ещё не заказан</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 align-top text-xs text-slate-600 max-w-sm whitespace-pre-wrap break-words">
-                          {rec.wishes}
-                        </td>
-                        <td className="py-3 px-4 align-top text-right whitespace-nowrap">
-                          <button
-                            onClick={() => setSelectedSantaId(santa.id)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            Карточка
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-      </section>
+                          </td>
+                          <td className="py-3 px-4 align-top">
+                            <div className="font-semibold text-slate-900">{rec.nick}</div>
+                            <div className="text-xs text-slate-500 tabular-nums">
+                              {getHouseName(rec.building)} · Под. {rec.entrance}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 align-top text-xs whitespace-nowrap space-y-1">
+                            <div>
+                              {santa.telegramConnected ? (
+                                <span className="text-emerald-700 font-medium">Telegram подключён</span>
+                              ) : santa.maxConnected ? (
+                                <span className="text-emerald-700 font-medium">MAX подключён</span>
+                              ) : (
+                                <span className="text-amber-700">Не привязан</span>
+                              )}
+                            </div>
+                            <ParticipantContactButtons
+                              participant={santa}
+                              onOpenContact={setContactTarget}
+                              compact
+                            />
+                          </td>
+                          <td className="py-3 px-4 align-top text-xs whitespace-nowrap">
+                            {rec.orderMarketplace ? (
+                              <div>
+                                <span className="font-semibold text-slate-900">
+                                  {rec.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'}
+                                </span>
+                                <div className="text-slate-500">{rec.orderPvzAddress}</div>
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">Ещё не заказан</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 align-top text-xs text-slate-600 max-w-sm whitespace-pre-wrap break-words">
+                            {rec.wishes}
+                          </td>
+                          <td className="py-3 px-4 align-top text-right whitespace-nowrap">
+                            <button
+                              onClick={() => setSelectedSantaId(santa.id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Анкета
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </section>
+      )}
 
       {/* Santa Message & Delivery Card Modal */}
       {selectedSanta && selectedRecipient && (
