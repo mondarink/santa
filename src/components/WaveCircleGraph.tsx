@@ -774,17 +774,31 @@ export function WaveCircleGraph({
               onOpenContact={onOpenContact}
             />
 
-            {canEarlyRescue && (
-              <button
-                type="button"
-                disabled={rescuing}
-                onClick={() => handleEarlyRescue(selectedMember)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-              >
-                <ShieldAlert className="w-3.5 h-3.5" />
-                {rescuing ? 'Запуск...' : 'Выдать досрочно'}
-              </button>
-            )}
+            {canEarlyRescue && (() => {
+              const isNearExpiry =
+                selectedIncomingVisual?.daysLeft !== null &&
+                selectedIncomingVisual?.daysLeft !== undefined &&
+                selectedIncomingVisual.daysLeft <= 5;
+              return (
+                <button
+                  type="button"
+                  disabled={rescuing}
+                  onClick={() => handleEarlyRescue(selectedMember)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                    isNearExpiry
+                      ? 'text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100'
+                      : 'text-slate-600 bg-white border border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  {rescuing
+                    ? 'Запуск...'
+                    : isNearExpiry
+                      ? 'Выдать досрочно'
+                      : 'Досрочно (вручную)'}
+                </button>
+              );
+            })()}
           </div>
 
           {rescueError && (

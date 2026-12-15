@@ -354,7 +354,7 @@ export function buildPvzStorageDeadlineOptions(
   const todayIso = getKrasnoyarskTodayIso(nowMs);
   const defaultDays = getDefaultStorageDays(marketplace);
   const offsets = Array.from(
-    new Set([7, 8, 9, 10, 11, 12, 13, 14, defaultDays]),
+    new Set([8, 9, 10, 11, 12, 13, 14, defaultDays]),
   ).sort((a, b) => a - b);
   return offsets.slice(0, 8).map((days) => {
     const dateIso = addDaysToIso(todayIso, days);

@@ -24,6 +24,7 @@ import {
   computeEstimatedStorageDeadlineDate,
   DEFAULT_AUTO_EXCLUDE_ISO,
   type DistrictId,
+  getDaysLeftUntilKrasnoyarskDate,
   normalizeDistrictId,
 } from '../src/lib/houses.ts';
 
@@ -694,11 +695,14 @@ async function backfillLegacyPvzArrivalTimestamps(): Promise<void> {
       order_marketplace: string | null;
       pvz_arrived_at: string | null;
       pvz_storage_deadline_date: string | null;
+      early_rescue_state: string | null;
+      wave_unlocked_at: string | null;
+      wave_code_submitted_at: string | null;
     }>(
-      `SELECT id, order_marketplace, pvz_arrived_at, pvz_storage_deadline_date
+      `SELECT id, order_marketplace, pvz_arrived_at, pvz_storage_deadline_date, early_rescue_state, wave_unlocked_at, wave_code_submitted_at
        FROM participants
        WHERE gift_status IN ('arrived_pvz', 'pickup_day_chosen', 'code_sent', 'picked_up')
-         AND (pvz_arrived_at IS NULL OR pvz_storage_deadline_date IS NULL)`,
+         AND (pvz_arrived_at IS NULL OR pvz_storage_deadline_date IS NULL OR early_rescue_state IN ('pledge_required', 'mutual_escrow'))`,
     );
     for (const row of res.rows) {
       let arrivedAt = row.pvz_arrived_at;
@@ -715,29 +719,41 @@ async function backfillLegacyPvzArrivalTimestamps(): Promise<void> {
         arrivedAt = notifRes.rows[0]?.created_at ?? nowIso;
       }
       const estDeadline = computeEstimatedStorageDeadlineDate(row.order_marketplace, arrivedAt);
+      const effectiveDeadline = row.pvz_storage_deadline_date || estDeadline;
+      const daysLeft = getDaysLeftUntilKrasnoyarskDate(effectiveDeadline);
+      const shouldClearFalseRescue =
+        daysLeft !== null &&
+        daysLeft >= 4 &&
+        (row.early_rescue_state === 'pledge_required' || row.early_rescue_state === 'mutual_escrow') &&
+        !row.wave_unlocked_at &&
+        !row.wave_code_submitted_at;
       await getPg().query(
         `UPDATE participants
          SET pvz_arrived_at = COALESCE(pvz_arrived_at, $1),
              pvz_storage_deadline_date = COALESCE(pvz_storage_deadline_date, $2),
-             pvz_storage_deadline_source = COALESCE(pvz_storage_deadline_source, 'estimated')
+             pvz_storage_deadline_source = COALESCE(pvz_storage_deadline_source, 'estimated'),
+             early_rescue_state = CASE WHEN $4 THEN NULL ELSE early_rescue_state END
          WHERE id = $3`,
-        [arrivedAt, estDeadline, row.id],
+        [arrivedAt, estDeadline, row.id, shouldClearFalseRescue],
       );
     }
   } else {
     const sdb = getSqlite();
     const rows = sdb
       .prepare(
-        `SELECT id, order_marketplace, pvz_arrived_at, pvz_storage_deadline_date
+        `SELECT id, order_marketplace, pvz_arrived_at, pvz_storage_deadline_date, early_rescue_state, wave_unlocked_at, wave_code_submitted_at
          FROM participants
          WHERE gift_status IN ('arrived_pvz', 'pickup_day_chosen', 'code_sent', 'picked_up')
-           AND (pvz_arrived_at IS NULL OR pvz_storage_deadline_date IS NULL)`,
+           AND (pvz_arrived_at IS NULL OR pvz_storage_deadline_date IS NULL OR early_rescue_state IN ('pledge_required', 'mutual_escrow'))`,
       )
       .all() as Array<{
       id: string;
       order_marketplace: string | null;
       pvz_arrived_at: string | null;
       pvz_storage_deadline_date: string | null;
+      early_rescue_state: string | null;
+      wave_unlocked_at: string | null;
+      wave_code_submitted_at: string | null;
     }>;
     const findNotifStmt = sdb.prepare(
       `SELECT created_at
@@ -751,7 +767,8 @@ async function backfillLegacyPvzArrivalTimestamps(): Promise<void> {
       `UPDATE participants
        SET pvz_arrived_at = COALESCE(pvz_arrived_at, ?),
            pvz_storage_deadline_date = COALESCE(pvz_storage_deadline_date, ?),
-           pvz_storage_deadline_source = COALESCE(pvz_storage_deadline_source, 'estimated')
+           pvz_storage_deadline_source = COALESCE(pvz_storage_deadline_source, 'estimated'),
+           early_rescue_state = CASE WHEN ? THEN NULL ELSE early_rescue_state END
        WHERE id = ?`,
     );
     for (const row of rows) {
@@ -761,8 +778,49 @@ async function backfillLegacyPvzArrivalTimestamps(): Promise<void> {
         arrivedAt = notifRow?.created_at ?? nowIso;
       }
       const estDeadline = computeEstimatedStorageDeadlineDate(row.order_marketplace, arrivedAt);
-      updateStmt.run(arrivedAt, estDeadline, row.id);
+      const effectiveDeadline = row.pvz_storage_deadline_date || estDeadline;
+      const daysLeft = getDaysLeftUntilKrasnoyarskDate(effectiveDeadline);
+      const shouldClearFalseRescue =
+        daysLeft !== null &&
+        daysLeft >= 4 &&
+        (row.early_rescue_state === 'pledge_required' || row.early_rescue_state === 'mutual_escrow') &&
+        !row.wave_unlocked_at &&
+        !row.wave_code_submitted_at;
+      updateStmt.run(arrivedAt, estDeadline, shouldClearFalseRescue ? 1 : 0, row.id);
     }
+  }
+
+  // Repair wave members who accidentally got solo pickup_day_chosen before wave_agreed_date was resolved
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET gift_status = 'arrived_pvz',
+           pickup_target_date = NULL,
+           pickup_day_label = NULL,
+           santa_reminded_day = NULL
+       WHERE wave_group_id IS NOT NULL
+         AND wave_agreed_date IS NULL
+         AND gift_status = 'pickup_day_chosen'
+         AND early_rescue_state IS NULL
+         AND wave_code_submitted_at IS NULL
+         AND wave_unlocked_at IS NULL`,
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET gift_status = 'arrived_pvz',
+             pickup_target_date = NULL,
+             pickup_day_label = NULL,
+             santa_reminded_day = NULL
+         WHERE wave_group_id IS NOT NULL
+           AND wave_agreed_date IS NULL
+           AND gift_status = 'pickup_day_chosen'
+           AND early_rescue_state IS NULL
+           AND wave_code_submitted_at IS NULL
+           AND wave_unlocked_at IS NULL`,
+      )
+      .run();
   }
 }
 

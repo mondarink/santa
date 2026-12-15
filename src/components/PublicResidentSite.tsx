@@ -60,6 +60,7 @@ import {
   getMaxEntrances,
   getPickupDayOptions,
   ORDER_DEADLINE_LABEL,
+  parseUserStorageDateInput,
 } from '../lib/houses';
 import { WinterMotionBackdrop } from './WinterMotionBackdrop';
 import heroWinterCourtyardImg from '../assets/images/hero_winter_courtyard_1796288273146.jpg';
@@ -629,6 +630,11 @@ export function PublicResidentSite({
   const [editingOrderedPvz, setEditingOrderedPvz] = useState(false);
   const [storageDateDraft, setStorageDateDraft] = useState('');
   const [showStoragePicker, setShowStoragePicker] = useState(false);
+  const [shortDeadlineConfirm, setShortDeadlineConfirm] = useState<{
+    dateIso: string;
+    label: string;
+    daysLeft: number;
+  } | null>(null);
   const [confirmFakeReport, setConfirmFakeReport] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -3253,9 +3259,12 @@ export function PublicResidentSite({
                                                 {(!isExact || showStoragePicker) && (
                                                   <div className="space-y-2 pt-1 border-t border-stone-200/70">
                                                     <div className="text-[11px] font-semibold text-[#181412]">
-                                                      До какого числа в приложении{' '}
-                                                      {formatMarketplace(rec.orderMarketplace)} написано «Забрать до ...»?
+                                                      Крайний срок возврата в{' '}
+                                                      {formatMarketplace(rec.orderMarketplace)} («Забрать до ...»):
                                                     </div>
+                                                    <p className="text-[11px] text-[#5E554F] leading-snug">
+                                                      Это <strong>НЕ желаемый день выдачи</strong>, а последняя дата хранения в заказе, после которой товар уедет обратно на склад. Не ставьте ближайшие дни «для скорости».
+                                                    </p>
                                                     <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
                                                       {storageOptions.map((opt) => (
                                                         <button
@@ -3263,10 +3272,11 @@ export function PublicResidentSite({
                                                           type="button"
                                                           disabled={actionBusy}
                                                           onClick={async () => {
+                                                            setShortDeadlineConfirm(null);
                                                             await callGiftApi(
                                                               '/api/public/gift/storage-deadline',
                                                               { storageDeadlineDate: opt.dateIso },
-                                                              `Дату «Забрать до ${opt.label}» сохранили!`,
+                                                              `Подтвердили дату «Забрать до ${opt.label}»!`,
                                                             );
                                                             setShowStoragePicker(false);
                                                           }}
@@ -3285,10 +3295,11 @@ export function PublicResidentSite({
                                                       <input
                                                         type="text"
                                                         value={storageDateDraft}
-                                                        onChange={(e) =>
-                                                          setStorageDateDraft(e.target.value)
-                                                        }
-                                                        placeholder="Или введите дату: 26.12 или 26 декабря"
+                                                        onChange={(e) => {
+                                                          setStorageDateDraft(e.target.value);
+                                                          setShortDeadlineConfirm(null);
+                                                        }}
+                                                        placeholder="Другая дата из заказа: 26.12 или 26 декабря"
                                                         className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-stone-200 rounded-lg"
                                                       />
                                                       <button
@@ -3297,13 +3308,27 @@ export function PublicResidentSite({
                                                           actionBusy || !storageDateDraft.trim()
                                                         }
                                                         onClick={async () => {
+                                                          const parsed = parseUserStorageDateInput(
+                                                            storageDateDraft.trim(),
+                                                          );
+                                                          const dLeft = parsed
+                                                            ? getDaysLeftUntilKrasnoyarskDate(parsed)
+                                                            : null;
+                                                          if (parsed && dLeft !== null && dLeft <= 6) {
+                                                            setShortDeadlineConfirm({
+                                                              dateIso: parsed,
+                                                              label: formatShortRuDate(parsed),
+                                                              daysLeft: dLeft,
+                                                            });
+                                                            return;
+                                                          }
                                                           await callGiftApi(
                                                             '/api/public/gift/storage-deadline',
                                                             {
                                                               storageDeadlineDate:
                                                                 storageDateDraft.trim(),
                                                             },
-                                                            'Точную дату хранения сохранили!',
+                                                            'Дату хранения подтвердили!',
                                                           );
                                                           setStorageDateDraft('');
                                                           setShowStoragePicker(false);
@@ -3313,6 +3338,49 @@ export function PublicResidentSite({
                                                         Сохранить
                                                       </button>
                                                     </div>
+                                                    {shortDeadlineConfirm && (
+                                                      <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 space-y-2 text-[11px] text-amber-950">
+                                                        <div>
+                                                          Вы ввели очень близкую дату — до{' '}
+                                                          <strong>{shortDeadlineConfirm.label}</strong>{' '}
+                                                          (осталось {shortDeadlineConfirm.daysLeft} дн.).
+                                                          Убедитесь, что это именно крайний срок возврата в{' '}
+                                                          {formatMarketplace(rec.orderMarketplace)}, а не желаемый день выдачи.
+                                                        </div>
+                                                        <div className="flex flex-wrap gap-2">
+                                                          <button
+                                                            type="button"
+                                                            disabled={actionBusy}
+                                                            onClick={async () => {
+                                                              await callGiftApi(
+                                                                '/api/public/gift/storage-deadline',
+                                                                {
+                                                                  storageDeadlineDate:
+                                                                    shortDeadlineConfirm.dateIso,
+                                                                  confirmShort: true,
+                                                                },
+                                                                `Подтвердили дату «Забрать до ${shortDeadlineConfirm.label}»!`,
+                                                              );
+                                                              setShortDeadlineConfirm(null);
+                                                              setStorageDateDraft('');
+                                                              setShowStoragePicker(false);
+                                                            }}
+                                                            className="px-2.5 py-1 font-semibold text-white bg-amber-800 rounded-md"
+                                                          >
+                                                            Да, в заказе именно эта дата
+                                                          </button>
+                                                          <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                              setShortDeadlineConfirm(null)
+                                                            }
+                                                            className="px-2.5 py-1 font-semibold text-amber-900 bg-white border border-amber-300 rounded-md"
+                                                          >
+                                                            Отмена
+                                                          </button>
+                                                        </div>
+                                                      </div>
+                                                    )}
                                                   </div>
                                                 )}
 

@@ -2455,7 +2455,14 @@ export async function processSantaNudgeRecipientDay(
   const mpLabel = formatMarketplaceLabel(rec.order_marketplace);
   const pvz = rec.order_pvz_address ? getShortPvzLabel(rec.order_pvz_address, recDistrict) : 'ПВЗ';
 
-  if (rec.wave_group_id && rec.wave_day1_date && rec.wave_day2_date) {
+  if (rec.wave_group_id) {
+    if (!rec.wave_day1_date || !rec.wave_day2_date) {
+      return {
+        ok: false,
+        error:
+          'Голосование за общий день в вашей волне откроется автоматически, как только приедут все подарки круга. Пока выбирать день рано!',
+      };
+    }
     const delivery = await notifyParticipant({
       participantId: rec.id,
       title: '🔔 Напоминание: проголосуйте за день выдачи!',
@@ -2851,7 +2858,14 @@ export async function processRecipientChooseDay(params: {
     };
   }
 
-  if (rec.wave_group_id && rec.wave_day1_date && rec.wave_day2_date) {
+  if (rec.wave_group_id) {
+    if (!rec.wave_day1_date || !rec.wave_day2_date) {
+      return {
+        ok: false,
+        error:
+          'Вы участвуете в волне выдачи — голосование за общий день откроется автоматически, как только в ПВЗ приедут все подарки вашего круга.',
+      };
+    }
     const mappedVote: WaveVoteChoice = params.offsetDays === 0 ? 'day1' : 'day2';
     const res = await processWaveVote({ participantId: rec.id, vote: mappedVote });
     return { ok: res.ok, error: res.error, dayLabel: res.resolvedDate ? formatWaveDayLabel(res.resolvedDate) : undefined };
@@ -4405,8 +4419,12 @@ export async function runPvzStorageMonitorTick(): Promise<void> {
       continue;
     }
 
-    // 1-2 days remaining: automatic early rescue (no admin needed!)
-    if (daysLeft !== null && daysLeft <= 2) {
+    // 1-2 days remaining: automatic early rescue only when storage deadline is confirmed or real arrival timestamp exists
+    if (
+      daysLeft !== null &&
+      daysLeft <= 2 &&
+      (rec.pvz_storage_deadline_source === 'exact' || Boolean(rec.pvz_arrived_at))
+    ) {
       const rescueToken = `pvz_rescue2:${deadlineDate}`;
       if (!recMask.has(rescueToken) && !rec.early_rescue_state) {
         await appendWaveRemindedToken(rec.id, rescueToken);
@@ -4928,7 +4946,9 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         buttons: [
           ...(isUrgentRescueSend
             ? [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]]
-            : [[{ text: '🔔 Напомнить выбрать день', action: 'santa_nudge_day' }]]),
+            : recWave.day1Date && recWave.day2Date
+              ? [[{ text: '🔔 Напомнить проголосовать за день', action: 'santa_nudge_day' }]]
+              : []),
           [{ text: '📆 Указать «Забрать до» из приложения', action: 'santa_edit_storage' }],
           ...MAIN_MENU_BUTTONS,
         ],
@@ -5769,17 +5789,18 @@ async function handleBotAction(
     const curDeadline = getEffectivePvzDeadlineDate(rec);
     const mpLbl = formatMarketplaceLabel(rec.order_marketplace);
     await sendForMe(
-      `📆 До какого числа в приложении ${mpLbl} можно забрать подарок для ${rec.nick}?\n\n` +
+      `📆 Крайний срок возврата товара в ${mpLbl} (НЕ желаемая дата выдачи!)\n\n` +
         `Сейчас записано: до ${formatShortRuDate(curDeadline)} (${
           rec.pvz_storage_deadline_source === 'exact' ? 'подтверждено вами' : 'приблизительно 12/14 дн.'
-        }).\n` +
-        `Откройте заказ в ${mpLbl} — там указана точная дата «Забрать до ...» (или новая дата, если вы продлили хранение). Выберите её кнопкой или напишите свою:`,
+        }).\n\n` +
+        `⚠️ Не выбирайте ближайшие дни «чтобы быстрее» — иначе бот подумает, что посылка вот-вот уедет обратно на склад, и откроет коды раньше волны.\n` +
+        `Откройте заказ в ${mpLbl} и укажите точное число из строки «Забрать до ...» (обычно +12–14 дней от приезда):`,
       buildPvzStorageDeadlineKeyboard(rec.order_marketplace, 'santa_target'),
     );
     return;
   }
 
-  if (action.startsWith('santa_set_storage:')) {
+  if (action.startsWith('santa_set_storage:') || action.startsWith('santa_confirm_storage:')) {
     const rec = await getRecipientForSanta(me);
     if (!rec) {
       await sendForMe('Получатель пока не назначен.');
@@ -5793,14 +5814,35 @@ async function handleBotAction(
       await sendForMe('Срок хранения можно обновить, пока подарок в ПВЗ.', MAIN_MENU_BUTTONS);
       return;
     }
-    const deadlineDate = action.slice('santa_set_storage:'.length).trim();
+    const isConfirmed = action.startsWith('santa_confirm_storage:');
+    const deadlineDate = action
+      .slice((isConfirmed ? 'santa_confirm_storage:' : 'santa_set_storage:').length)
+      .trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(deadlineDate)) {
       await sendForMe('Некорректный формат даты.', MAIN_MENU_BUTTONS);
       return;
     }
-    await updatePvzStorageDeadline(rec.id, deadlineDate, 'exact');
     const daysLeft = getDaysLeftUntilKrasnoyarskDate(deadlineDate);
-    // If extended well beyond 2 days and code wasn't unlocked/submitted yet, lift pending early rescue lock
+    if (!isConfirmed && daysLeft !== null && daysLeft <= 6) {
+      const mpLbl = formatMarketplaceLabel(rec.order_marketplace);
+      await sendForMe(
+        `⚠️ Стоп! Вы выбрали очень близкую дату — до ${formatShortRuDate(deadlineDate)} (осталось всего ${formatDaysLeftRu(daysLeft)}).\n\n` +
+          `Это НЕ желаемый день выдачи подарка!\n` +
+          `Если подтвердить такую близкую дату, система решит, что товар вот-вот уедет обратно на склад, и запустит досрочную выдачу раньше вашей волны.\n\n` +
+          `В приложении ${mpLbl} в строке «Забрать до ...» действительно написано именно до ${formatShortRuDate(deadlineDate)}?`,
+        [
+          [
+            {
+              text: `✅ Да, в ${mpLbl} именно до ${formatShortRuDate(deadlineDate)}`,
+              action: `santa_confirm_storage:${deadlineDate}`,
+            },
+          ],
+          [{ text: '↩️ Нет, выберу реальный срок хранения', action: 'santa_edit_storage' }],
+        ],
+      );
+      return;
+    }
+    await updatePvzStorageDeadline(rec.id, deadlineDate, 'exact');
     if (
       daysLeft !== null &&
       daysLeft >= 4 &&
@@ -5811,8 +5853,8 @@ async function handleBotAction(
       await setParticipantEarlyRescueState(rec.id, null);
     }
     await sendForMe(
-      `✅ Записали точную дату «Забрать до ${formatShortRuDate(deadlineDate)}» (осталось ${formatDaysLeftRu(daysLeft)})!\n` +
-        `Мы будем следить за этим сроком, чтобы посылка точно не уехала обратно на склад.`,
+      `✅ Подтвердили дату «Забрать до ${formatShortRuDate(deadlineDate)}» (осталось ${formatDaysLeftRu(daysLeft)})!\n` +
+        `Мы будем следить за этим крайним сроком, чтобы посылка спокойно дождалась выдачи и не уехала обратно.`,
       [
         [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
         ...MAIN_MENU_BUTTONS,
@@ -5834,7 +5876,7 @@ async function handleBotAction(
     }
     await setAwaitingBotInput(me.id, 'awaiting_pvz_storage_date');
     await sendForMe(
-      `✍️ Напишите следующим сообщением дату, до какого числа в приложении WB/Ozon можно забрать заказ для ${rec.nick}.\n\n` +
+      `✍️ Напишите дату из строки «Забрать до ...» в заказе WB/Ozon для ${rec.nick} (это крайний срок возврата товара на склад, НЕ день выдачи).\n\n` +
         `Например: 26.12 или 26 декабря`,
       [[{ text: '❌ Отмена', action: 'santa_cancel_input' }]],
     );
@@ -6006,8 +6048,9 @@ async function handleBotAction(
     }
     // Ask Santa for the exact "Забрать до" date from their WB/Ozon app (fallback 12/14 days already saved)
     await sendForMe(
-      `📆 До какого числа в приложении ${mpLbl} можно забрать заказ?\n` +
-        `Чтобы посылка точно не уехала обратно на склад, посмотрите в заказе строку «Забрать до ...» и нажмите дату ниже (если не ответите — пока ориентируемся на ${estDate}):`,
+      `📆 Необязательно, но полезно: какой крайний срок хранения написан в приложении ${mpLbl}?\n\n` +
+        `⚠️ Это НЕ день выдачи подарка, а последняя дата «Забрать до ...», после которой заказ уедет обратно на склад (не выбирайте ближайшие дни «для скорости»).\n` +
+        `Если не ответите — мы уже записали ориентир до ${estDate}:`,
       buildPvzStorageDeadlineKeyboard(rec.order_marketplace),
     );
     return;
@@ -6382,8 +6425,27 @@ async function handlePendingBotStorageDateInput(
     return true;
   }
 
-  await updatePvzStorageDeadline(rec.id, parsedIso, 'exact');
   const daysLeft = getDaysLeftUntilKrasnoyarskDate(parsedIso);
+  if (daysLeft !== null && daysLeft <= 6) {
+    const mpLbl = formatMarketplaceLabel(rec.order_marketplace);
+    await send(
+      `⚠️ Стоп! Вы написали очень близкую дату — до ${formatShortRuDate(parsedIso)} (осталось всего ${formatDaysLeftRu(daysLeft)}).\n\n` +
+        `Напоминаем: это НЕ желаемый день выдачи! Если подтвердить такую близкую дату, система подумает, что посылка скоро уедет обратно на склад, и откроет коды раньше волны.\n\n` +
+        `В приложении ${mpLbl} в строке «Забрать до ...» действительно написано именно до ${formatShortRuDate(parsedIso)}?`,
+      [
+        [
+          {
+            text: `✅ Да, в ${mpLbl} именно до ${formatShortRuDate(parsedIso)}`,
+            action: `santa_confirm_storage:${parsedIso}`,
+          },
+        ],
+        [{ text: '↩️ Нет, выберу реальный срок хранения', action: 'santa_edit_storage' }],
+      ],
+    );
+    return true;
+  }
+
+  await updatePvzStorageDeadline(rec.id, parsedIso, 'exact');
   if (
     daysLeft !== null &&
     daysLeft >= 4 &&
@@ -6394,8 +6456,8 @@ async function handlePendingBotStorageDateInput(
     await setParticipantEarlyRescueState(rec.id, null);
   }
   await send(
-    `✅ Сохранили точную дату «Забрать до ${formatShortRuDate(parsedIso)}» (осталось ${formatDaysLeftRu(daysLeft)})!\n` +
-      `Мы будем следить за этим сроком, чтобы посылка не уехала обратно.`,
+    `✅ Подтвердили дату «Забрать до ${formatShortRuDate(parsedIso)}» (осталось ${formatDaysLeftRu(daysLeft)})!\n` +
+      `Мы будем следить за этим крайним сроком, чтобы посылка не уехала обратно.`,
     [[{ text: '🎁 Кому я дарю', action: 'santa_target' }], ...MAIN_MENU_BUTTONS],
   );
   return true;

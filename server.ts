@@ -1636,8 +1636,17 @@ async function startServer() {
       res.status(400).json({ error: 'Укажите корректную дату хранения (например, 26.12).' });
       return;
     }
-    await updatePvzStorageDeadline(rec.id, parsedIso, 'exact');
     const daysLeft = getDaysLeftUntilKrasnoyarskDate(parsedIso);
+    if (daysLeft !== null && daysLeft <= 6 && req.body?.confirmShort !== true) {
+      res.status(400).json({
+        error: `Вы указали очень близкую дату (до ${formatShortRuDate(parsedIso)}, осталось ${daysLeft} дн.). Укажите именно крайний срок возврата «Забрать до ...» из WB/Ozon, а не желаемый день выдачи.`,
+        needsConfirmation: true,
+        parsedDate: parsedIso,
+        daysLeft,
+      });
+      return;
+    }
+    await updatePvzStorageDeadline(rec.id, parsedIso, 'exact');
     if (
       daysLeft !== null &&
       daysLeft >= 4 &&
@@ -1650,7 +1659,7 @@ async function startServer() {
     res.json({
       ok: true,
       storageDeadlineDate: parsedIso,
-      message: `Точная дата хранения «до ${formatShortRuDate(parsedIso)}» сохранена!`,
+      message: `Подтверждена дата «Забрать до ${formatShortRuDate(parsedIso)}»!`,
     });
   });
 
@@ -2794,6 +2803,17 @@ async function startServer() {
     }
     const source: 'exact' | 'estimated' = req.body?.source === 'estimated' ? 'estimated' : 'exact';
     await updatePvzStorageDeadline(existing.id, parsedIso, source);
+    const daysLeft = getDaysLeftUntilKrasnoyarskDate(parsedIso);
+    if (
+      daysLeft !== null &&
+      daysLeft >= 4 &&
+      (existing.early_rescue_state === 'pledge_required' ||
+        existing.early_rescue_state === 'mutual_escrow') &&
+      !existing.wave_unlocked_at &&
+      !existing.wave_code_submitted_at
+    ) {
+      await setParticipantEarlyRescueState(existing.id, null);
+    }
     res.json(await buildAdminState());
   });
 

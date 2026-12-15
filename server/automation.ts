@@ -677,8 +677,10 @@ export async function excludeAndSpliceBatch(
           );
         }
 
-        pendingNotifications.push(() =>
-          notifyParticipant({
+        pendingNotifications.push(async () => {
+          const freshRecB = await getParticipantRowById(recipientB!.id);
+          const inWaveNow = Boolean(freshRecB?.wave_group_id);
+          return notifyParticipant({
             participantId: recipientB!.id,
             title: headExcluded
               ? '🎁 Вам автоматически перенесён подарок!'
@@ -690,18 +692,20 @@ export async function excludeAndSpliceBatch(
               `• Доставка: ${mpLabel} · ${pvz}\n` +
               `• Статус: ${statusLabel}\n\n` +
               (nextStatus === 'arrived_pvz'
-                ? 'Подарок уже в ПВЗ — выберите удобный день получения:'
+                ? inWaveNow
+                  ? 'Подарок уже в ПВЗ — ждём остальные подарки вашего круга для голосования за общий день!'
+                  : 'Подарок уже в ПВЗ — выберите удобный день получения:'
                 : 'Как только заказ прибудет в ПВЗ, вы выберете день и получите код выдачи.'),
             buttons:
-              nextStatus === 'arrived_pvz'
+              nextStatus === 'arrived_pvz' && !inWaveNow
                 ? [
                     [{ text: '📅 Сегодня', action: 'rec_day:0' }],
                     [{ text: '📅 Завтра', action: 'rec_day:1' }],
                     [{ text: '📅 Послезавтра', action: 'rec_day:2' }],
                   ]
                 : [[{ text: '🎀 Мой подарок', action: 'santa_my_gift' }]],
-          }),
-        );
+          });
+        });
       } else {
         if (recipientB.gift_status !== 'pending') {
           await resetGiftStateToPending(recipientB.id);

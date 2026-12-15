@@ -199,11 +199,16 @@ export function PairingView({
       const hasStorageConflict = Boolean(
         minPvzDeadline &&
           maxOrderedEta &&
-          (maxOrderedEta.dateIso >= minPvzDeadline.dateIso ||
+          (maxOrderedEta.dateIso > minPvzDeadline.dateIso ||
             (() => {
               const dMin = Date.parse(`${minPvzDeadline.dateIso}T12:00:00Z`);
               const dMax = Date.parse(`${maxOrderedEta.dateIso}T12:00:00Z`);
-              return Number.isFinite(dMin) && Number.isFinite(dMax) && (dMin - dMax) / 86400_000 <= 2;
+              return (
+                minPvzDeadline.daysLeft <= 5 &&
+                Number.isFinite(dMin) &&
+                Number.isFinite(dMax) &&
+                (dMin - dMax) / 86400_000 <= 2
+              );
             })()),
       );
 
