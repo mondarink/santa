@@ -1648,7 +1648,7 @@ export function PublicResidentSite({
                       <span className="tabular-nums">
                         Ещё в пути: {Math.max(0, stageProgress.ordered - stageProgress.arrived)}
                       </span>
-                      <span>Выдача кодов в 22:00 · ПВЗ 09:00–21:00</span>
+                      <span>Коды сразу в выбранный день · ПВЗ 09:00–21:00</span>
                     </div>
                   </motion.div>
                 ) : !heroPaired ? (
