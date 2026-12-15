@@ -752,8 +752,8 @@ export function PickupDeskView({
                       Хранение в ПВЗ: до {formatShortRuDate(pvzDeadline.dateIso)}
                       {pvzDeadline.daysLeft !== null ? ` (ост. ${pvzDeadline.daysLeft} дн.)` : ''} ·{' '}
                       {pvzDeadline.source === 'exact'
-                        ? 'точная дата'
-                        : `расчёт +${getDefaultStorageDays(recipient.orderMarketplace)}д`}
+                        ? 'подтверждено'
+                        : `приблизительно (+${getDefaultStorageDays(recipient.orderMarketplace)} дн.)`}
                     </div>
                   )}
                   {recipient.earlyRescueState && (
@@ -1027,8 +1027,8 @@ export function PickupDeskView({
                                 : ''}{' '}
                               ·{' '}
                               {pvzDeadline.source === 'exact'
-                                ? 'точно'
-                                : `~${getDefaultStorageDays(recipient.orderMarketplace)}д`}
+                                ? 'подтверждено'
+                                : `приблизительно (+${getDefaultStorageDays(recipient.orderMarketplace)}д)`}
                             </div>
                           )}
                           {pvzDeadline && (

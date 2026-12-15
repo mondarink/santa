@@ -3245,8 +3245,8 @@ export function PublicResidentSite({
                                                   </div>
                                                   <span className="text-[11px] text-[#5E554F]">
                                                     {isExact
-                                                      ? 'точная дата из приложения'
-                                                      : `ориентир +${getDefaultStorageDays(rec.orderMarketplace)} дн.`}
+                                                      ? 'подтверждено вами'
+                                                      : `приблизительно (+${getDefaultStorageDays(rec.orderMarketplace)} дн.)`}
                                                   </span>
                                                 </div>
 

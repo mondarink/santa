@@ -102,13 +102,14 @@ function getGiftEdgeVisual(recipient: Participant): EdgeVisual {
       recipient.pvzStorageDeadlineDate ||
       computeEstimatedStorageDeadlineDate(recipient.orderMarketplace, recipient.pvzArrivedAt);
     const daysLeft = getDaysLeftUntilKrasnoyarskDate(effIso);
+    const srcLabel = recipient.pvzStorageDeadlineSource === 'exact' ? 'подтверждено' : 'приблизительно';
     return {
       kind: 'done',
       stroke: '#16A34A',
       dashed: false,
       strokeWidth: 2.4,
       shortLabel: 'Код открыт',
-      detailLabel: `Код открыт · до ${formatShortRuDate(effIso)}`,
+      detailLabel: `Код открыт · до ${formatShortRuDate(effIso)} (${srcLabel})`,
       labelTone: 'text-emerald-700 border-emerald-200 bg-emerald-50/95',
       daysLeft,
       deadlineIso: effIso,
@@ -122,6 +123,7 @@ function getGiftEdgeVisual(recipient: Participant): EdgeVisual {
   const daysLeft = getDaysLeftUntilKrasnoyarskDate(effIso);
   const isUrgent = daysLeft !== null && daysLeft <= 2 && !recipient.earlyRescueState;
   const daysSuffix = daysLeft !== null ? ` · ${daysLeft}д` : '';
+  const srcLabel = recipient.pvzStorageDeadlineSource === 'exact' ? 'подтверждено' : 'приблизительно';
 
   if (isUrgent) {
     return {
@@ -130,7 +132,7 @@ function getGiftEdgeVisual(recipient: Participant): EdgeVisual {
       dashed: false,
       strokeWidth: 2.8,
       shortLabel: `ПВЗ${daysSuffix}`,
-      detailLabel: `Срочно в ПВЗ до ${formatShortRuDate(effIso)} (ост. ${daysLeft} дн.)`,
+      detailLabel: `Срочно в ПВЗ до ${formatShortRuDate(effIso)} (ост. ${daysLeft} дн. · ${srcLabel})`,
       labelTone: 'text-red-700 border-red-300 bg-red-50/95 font-bold',
       daysLeft,
       deadlineIso: effIso,
@@ -143,7 +145,7 @@ function getGiftEdgeVisual(recipient: Participant): EdgeVisual {
     dashed: false,
     strokeWidth: 2.3,
     shortLabel: `В ПВЗ${daysSuffix}`,
-    detailLabel: `В ПВЗ до ${formatShortRuDate(effIso)}${daysLeft !== null ? ` (ост. ${daysLeft} дн.)` : ''}`,
+    detailLabel: `В ПВЗ до ${formatShortRuDate(effIso)}${daysLeft !== null ? ` (ост. ${daysLeft} дн.)` : ''} · ${srcLabel}`,
     labelTone: 'text-amber-800 border-amber-200 bg-amber-50/95',
     daysLeft,
     deadlineIso: effIso,

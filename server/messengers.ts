@@ -4398,7 +4398,7 @@ export async function runPvzStorageMonitorTick(): Promise<void> {
           ],
         });
         void notifyAdminTelegram(
-          `⏳ Срок хранения ПВЗ (${formatDaysLeftRu(daysLeft)}, до ${formatShortRuDate(deadlineDate)}): ${santa.nick} → ${rec.nick} (${mpLabel} · ${shortPvz})`,
+          `⏳ Срок хранения ПВЗ (${formatDaysLeftRu(daysLeft)}, до ${formatShortRuDate(deadlineDate)}, ${isExact ? 'подтверждено' : 'приблизительно'}): ${santa.nick} → ${rec.nick} (${mpLabel} · ${shortPvz})`,
           ADMIN_CONTROL_BUTTONS,
         ).catch(() => {});
       }
@@ -4899,7 +4899,7 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
   const storageLine =
     rec.gift_status !== 'picked_up'
       ? `⏳ Хранится в ПВЗ до ${formatShortRuDate(deadlineDate)} (${formatDaysLeftRu(daysLeft)}, ${
-          rec.pvz_storage_deadline_source === 'exact' ? 'из приложения' : 'ориентир 12/14 дн.'
+          rec.pvz_storage_deadline_source === 'exact' ? 'подтверждено вами' : 'приблизительно 12/14 дн.'
         }).\n`
       : '';
 
@@ -5771,7 +5771,7 @@ async function handleBotAction(
     await sendForMe(
       `📆 До какого числа в приложении ${mpLbl} можно забрать подарок для ${rec.nick}?\n\n` +
         `Сейчас записано: до ${formatShortRuDate(curDeadline)} (${
-          rec.pvz_storage_deadline_source === 'exact' ? 'указано вами' : 'примерно 12/14 дн.'
+          rec.pvz_storage_deadline_source === 'exact' ? 'подтверждено вами' : 'приблизительно 12/14 дн.'
         }).\n` +
         `Откройте заказ в ${mpLbl} — там указана точная дата «Забрать до ...» (или новая дата, если вы продлили хранение). Выберите её кнопкой или напишите свою:`,
       buildPvzStorageDeadlineKeyboard(rec.order_marketplace, 'santa_target'),

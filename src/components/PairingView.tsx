@@ -691,7 +691,9 @@ export function PairingView({
                             <div className={`text-[11px] text-right tabular-nums ${pvzTone}`}>
                               Хранится до {formatShortRuDate(effPvzIso)}
                               {daysLeft !== null ? ` (${daysLeft} дн.)` : ''} ·{' '}
-                              {member.pvzStorageDeadlineSource === 'exact' ? 'точно' : 'расчёт'}
+                              {member.pvzStorageDeadlineSource === 'exact'
+                                ? 'подтверждено'
+                                : 'приблизительно'}
                             </div>
                           )}
 
@@ -879,7 +881,7 @@ export function PairingView({
                                     <div className={`text-[11px] mt-0.5 tabular-nums ${tone}`}>
                                       До {formatShortRuDate(effIso)}
                                       {daysLeft !== null ? ` (${daysLeft} дн.)` : ''} ·{' '}
-                                      {isExact ? 'точно' : 'расчёт'}
+                                      {isExact ? 'подтверждено' : 'приблизительно'}
                                     </div>
                                   );
                                 })()}
