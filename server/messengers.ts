@@ -644,14 +644,14 @@ export function buildPvzStorageDeadlineKeyboard(
     const first = options[i];
     if (first) {
       row.push({
-        text: first.label,
+        text: `до ${first.label}`,
         action: `santa_set_storage:${first.dateIso}`,
       });
     }
     const second = options[i + 1];
     if (second) {
       row.push({
-        text: second.label,
+        text: `до ${second.label}`,
         action: `santa_set_storage:${second.dateIso}`,
       });
     }
@@ -669,7 +669,7 @@ export function getEffectivePvzDeadlineDate(row: ParticipantRow): string {
     return row.pvz_storage_deadline_date;
   }
   const mp = row.order_marketplace === 'wb' || row.order_marketplace === 'ozon' ? row.order_marketplace : null;
-  const baseIso = row.pvz_arrived_at || row.ordered_at || row.registered_at || new Date().toISOString();
+  const baseIso = row.pvz_arrived_at || new Date().toISOString();
   return computeEstimatedStorageDeadlineDate(mp, baseIso);
 }
 

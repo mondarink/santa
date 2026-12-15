@@ -682,7 +682,88 @@ export async function initDatabase(): Promise<void> {
     );
   }
 
+  await backfillLegacyPvzArrivalTimestamps();
   await seedDemoParticipants();
+}
+
+async function backfillLegacyPvzArrivalTimestamps(): Promise<void> {
+  const nowIso = new Date().toISOString();
+  if (DB_ENGINE === 'postgres') {
+    const res = await getPg().query<{
+      id: string;
+      order_marketplace: string | null;
+      pvz_arrived_at: string | null;
+      pvz_storage_deadline_date: string | null;
+    }>(
+      `SELECT id, order_marketplace, pvz_arrived_at, pvz_storage_deadline_date
+       FROM participants
+       WHERE gift_status IN ('arrived_pvz', 'pickup_day_chosen', 'code_sent', 'picked_up')
+         AND (pvz_arrived_at IS NULL OR pvz_storage_deadline_date IS NULL)`,
+    );
+    for (const row of res.rows) {
+      let arrivedAt = row.pvz_arrived_at;
+      if (!arrivedAt) {
+        const notifRes = await getPg().query<{ created_at: string }>(
+          `SELECT created_at
+           FROM notifications
+           WHERE participant_id = $1
+             AND (title LIKE '%приехал в ПВЗ%' OR title LIKE '%прибыли в ПВЗ%')
+           ORDER BY created_at ASC
+           LIMIT 1`,
+          [row.id],
+        );
+        arrivedAt = notifRes.rows[0]?.created_at ?? nowIso;
+      }
+      const estDeadline = computeEstimatedStorageDeadlineDate(row.order_marketplace, arrivedAt);
+      await getPg().query(
+        `UPDATE participants
+         SET pvz_arrived_at = COALESCE(pvz_arrived_at, $1),
+             pvz_storage_deadline_date = COALESCE(pvz_storage_deadline_date, $2),
+             pvz_storage_deadline_source = COALESCE(pvz_storage_deadline_source, 'estimated')
+         WHERE id = $3`,
+        [arrivedAt, estDeadline, row.id],
+      );
+    }
+  } else {
+    const sdb = getSqlite();
+    const rows = sdb
+      .prepare(
+        `SELECT id, order_marketplace, pvz_arrived_at, pvz_storage_deadline_date
+         FROM participants
+         WHERE gift_status IN ('arrived_pvz', 'pickup_day_chosen', 'code_sent', 'picked_up')
+           AND (pvz_arrived_at IS NULL OR pvz_storage_deadline_date IS NULL)`,
+      )
+      .all() as Array<{
+      id: string;
+      order_marketplace: string | null;
+      pvz_arrived_at: string | null;
+      pvz_storage_deadline_date: string | null;
+    }>;
+    const findNotifStmt = sdb.prepare(
+      `SELECT created_at
+       FROM notifications
+       WHERE participant_id = ?
+         AND (title LIKE '%приехал в ПВЗ%' OR title LIKE '%прибыли в ПВЗ%')
+       ORDER BY created_at ASC
+       LIMIT 1`,
+    );
+    const updateStmt = sdb.prepare(
+      `UPDATE participants
+       SET pvz_arrived_at = COALESCE(pvz_arrived_at, ?),
+           pvz_storage_deadline_date = COALESCE(pvz_storage_deadline_date, ?),
+           pvz_storage_deadline_source = COALESCE(pvz_storage_deadline_source, 'estimated')
+       WHERE id = ?`,
+    );
+    for (const row of rows) {
+      let arrivedAt = row.pvz_arrived_at;
+      if (!arrivedAt) {
+        const notifRow = findNotifStmt.get(row.id) as { created_at: string } | undefined;
+        arrivedAt = notifRow?.created_at ?? nowIso;
+      }
+      const estDeadline = computeEstimatedStorageDeadlineDate(row.order_marketplace, arrivedAt);
+      updateStmt.run(arrivedAt, estDeadline, row.id);
+    }
+  }
 }
 
 export async function getSettings(): Promise<EventSettings> {
