@@ -34,6 +34,7 @@ import { DeployGuideView } from './components/DeployGuideView';
 import { AffiliateCatalogView } from './components/AffiliateCatalogView';
 import { NewParticipantModal } from './components/NewParticipantModal';
 import { TestSandboxView } from './components/TestSandboxView';
+import { PickupCardShowcase } from './components/PickupCardShowcase';
 
 type AdminTab =
   | 'overview'
@@ -83,9 +84,23 @@ function isAdminPath(pathname: string): boolean {
   return pathname === '/admin' || pathname.startsWith('/admin/');
 }
 
+function isCardShowcaseLocation(): boolean {
+  const params = new URLSearchParams(window.location.search);
+  const hash = window.location.hash.toLowerCase();
+  return (
+    params.get('cards') === '1' ||
+    params.get('preview') === 'cards' ||
+    hash === '#cards' ||
+    hash === '#card-examples'
+  );
+}
+
 export default function App() {
   const [routeIsAdmin, setRouteIsAdmin] = useState<boolean>(() =>
     isAdminPath(window.location.pathname),
+  );
+  const [showCardShowcase, setShowCardShowcase] = useState<boolean>(() =>
+    isCardShowcaseLocation(),
   );
 
   // Public site state
@@ -108,6 +123,7 @@ export default function App() {
   useEffect(() => {
     const onPopState = () => {
       setRouteIsAdmin(isAdminPath(window.location.pathname));
+      setShowCardShowcase(isCardShowcaseLocation());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -116,6 +132,21 @@ export default function App() {
   const navigateTo = (path: '/' | '/admin') => {
     window.history.pushState({}, '', path);
     setRouteIsAdmin(isAdminPath(path));
+    setShowCardShowcase(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const openCardShowcase = (fromAdmin = false) => {
+    window.history.pushState({}, '', fromAdmin ? '/admin?cards=1' : '/?cards=1');
+    setShowCardShowcase(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const closeCardShowcase = () => {
+    const cleanPath: '/' | '/admin' = isAdminPath(window.location.pathname) ? '/admin' : '/';
+    window.history.pushState({}, '', cleanPath);
+    setShowCardShowcase(false);
+    setRouteIsAdmin(isAdminPath(cleanPath));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -153,10 +184,10 @@ export default function App() {
   }, [fetchPublicStats]);
 
   useEffect(() => {
-    if (routeIsAdmin || publicStats !== null || publicError !== null) {
+    if (routeIsAdmin || showCardShowcase || publicStats !== null || publicError !== null) {
       window.__santaMarkReady?.();
     }
-  }, [routeIsAdmin, publicStats, publicError]);
+  }, [routeIsAdmin, showCardShowcase, publicStats, publicError]);
 
   useEffect(() => {
     if (routeIsAdmin && adminToken) {
@@ -395,6 +426,16 @@ export default function App() {
       await fetchPublicStats();
     }
   };
+
+  // ---- CARD DESIGN SHOWCASE (?cards=1) ----
+  if (showCardShowcase) {
+    return (
+      <PickupCardShowcase
+        onBack={closeCardShowcase}
+        backLabel={routeIsAdmin ? 'Вернуться в админку' : 'На сайт жителей'}
+      />
+    );
+  }
 
   // ---- PUBLIC ROUTE (/) ----
   if (!routeIsAdmin) {
@@ -794,6 +835,7 @@ export default function App() {
               botDiagnostics={adminState.botDiagnostics}
               onSendBroadcast={handleSendBroadcast}
               onPreviewWaveCircle={handlePreviewWaveCircle}
+              onOpenCardShowcase={() => openCardShowcase(true)}
               onRegisterViaSimulator={handleAdminRegister}
             />
           )}

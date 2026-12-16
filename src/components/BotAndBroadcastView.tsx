@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Bell, Bot, Check, Code2, Copy, Eye, Send } from 'lucide-react';
+import { AlertTriangle, Bell, Bot, Check, Code2, Copy, Eye, Send, Sparkles } from 'lucide-react';
 import type {
   BotDiagnosticsSnapshot,
   BroadcastAudience,
@@ -51,6 +51,7 @@ interface BotAndBroadcastViewProps {
     sentToTelegram?: boolean;
     telegramError?: string;
   }>;
+  onOpenCardShowcase?: () => void;
   onRegisterViaSimulator: (payload: {
     nick: string;
     district: DistrictId;
@@ -133,6 +134,7 @@ export function BotAndBroadcastView({
   botDiagnostics,
   onSendBroadcast,
   onPreviewWaveCircle,
+  onOpenCardShowcase,
   onRegisterViaSimulator,
 }: BotAndBroadcastViewProps) {
   const defaultTemplate = ACTIVE_TEMPLATES[0];
@@ -494,6 +496,30 @@ export function BotAndBroadcastView({
           </div>
         </div>
       </section>
+
+      {onOpenCardShowcase && (
+        <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <Sparkles className="w-5 h-5 text-[#E54B5E] shrink-0 mt-0.5" />
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Примеры новой итоговой карточки выдачи (4 варианта)
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Сравните визуально, что сейчас получают жители при открытии кодов, с 3 новыми карточками (WB и Ozon)
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenCardShowcase}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#E54B5E] hover:bg-[#D43B4E] rounded-xl transition-colors whitespace-nowrap shrink-0"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            Открыть примеры карточек
+          </button>
+        </section>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left 6 cols: Broadcast composer & history */}

@@ -154,6 +154,10 @@ import {
 import { importOffersFromTelegramChannel } from './server/telegramImport.ts';
 import { enrichOfferMetadataFromUrl, parseDeliveryHint } from './server/productMeta.ts';
 import { renderGiftOfferThumbPng } from './server/giftThumb.ts';
+import {
+  renderPickupCardPngBuffer,
+  type PickupCardVariant,
+} from './server/pickupCardPng.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -585,6 +589,32 @@ async function startServer() {
 
   app.get('/api/public/stats', async (_req, res) => {
     res.json(await buildPublicStats());
+  });
+
+  app.get('/api/preview/pickup-card.png', (req, res) => {
+    const rawVariant = typeof req.query.variant === 'string' ? req.query.variant : 'ticket';
+    const variant: PickupCardVariant =
+      rawVariant === 'emerald' || rawVariant === 'pass' ? rawVariant : 'ticket';
+    const rawMp = typeof req.query.mp === 'string' ? req.query.mp : 'wb';
+    const marketplace: MarketplaceType = rawMp === 'ozon' ? 'ozon' : 'wb';
+
+    const png = renderPickupCardPngBuffer({
+      variant,
+      recipientNick: '@marina_k',
+      marketplace,
+      pvzAddress:
+        marketplace === 'ozon'
+          ? 'ул. Героев Донбасса, д. 1 (Светлый)'
+          : 'ул. Героев Донбасса, д. 5 (Светлый)',
+      pickupHours: '09:00–21:00',
+      dayLabel: 'Сегодня, 18 дек',
+      codeText: marketplace === 'ozon' ? '58104' : '49217',
+      waveLabel: 'Светлый · Волна 2',
+    });
+
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(png);
   });
 
   app.post('/api/public/register', async (req, res) => {

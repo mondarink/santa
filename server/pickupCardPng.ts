@@ -1,0 +1,332 @@
+import { Resvg } from '@resvg/resvg-js';
+import type { MarketplaceType } from '../src/types.ts';
+
+export type PickupCardVariant = 'ticket' | 'emerald' | 'pass';
+
+export interface PickupCardRenderParams {
+  variant: PickupCardVariant;
+  recipientNick: string;
+  marketplace: MarketplaceType | null;
+  pvzAddress: string;
+  pickupHours?: string;
+  dayLabel?: string | null;
+  codeText?: string | null;
+  qrImageDataUrl?: string | null;
+  waveLabel?: string | null;
+  hideQrIfEmpty?: boolean;
+}
+
+const FONT = 'Noto Sans, DejaVu Sans, Liberation Sans, Arial, sans-serif';
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function truncateText(text: string, maxLen: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+function formatCodeDisplay(code: string | null | undefined): string {
+  const clean = (code || '').trim();
+  if (!clean) return 'QR-код';
+  if (/^\d{5,6}$/.test(clean)) {
+    return clean.length === 5 ? `${clean.slice(0, 3)} ${clean.slice(3)}` : `${clean.slice(0, 3)} ${clean.slice(3)}`;
+  }
+  return truncateText(clean, 14);
+}
+
+/** Deterministic decorative QR pattern for sample previews or when no QR screenshot was uploaded */
+function buildSampleQrMatrix(seedText: string, sizePx: number, x0: number, y0: number, darkColor = '#181412'): string {
+  const cells = 21;
+  const cell = sizePx / cells;
+  let seed = 2166136261;
+  for (let i = 0; i < seedText.length; i++) {
+    seed ^= seedText.charCodeAt(i);
+    seed = Math.imul(seed, 16777619);
+  }
+  const rects: string[] = [];
+
+  const isFinder = (r: number, c: number) =>
+    (r < 7 && c < 7) || (r < 7 && c >= cells - 7) || (r >= cells - 7 && c < 7);
+
+  const isFinderDark = (r: number, c: number, fr: number, fc: number) => {
+    const lr = r - fr;
+    const lc = c - fc;
+    if (lr === 0 || lr === 6 || lc === 0 || lc === 6) return true;
+    if (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4) return true;
+    return false;
+  };
+
+  for (let r = 0; r < cells; r++) {
+    for (let c = 0; c < cells; c++) {
+      let fill = false;
+      if (r < 7 && c < 7) fill = isFinderDark(r, c, 0, 0);
+      else if (r < 7 && c >= cells - 7) fill = isFinderDark(r, c, 0, cells - 7);
+      else if (r >= cells - 7 && c < 7) fill = isFinderDark(r, c, cells - 7, 0);
+      else if (
+        (r === 7 && (c <= 7 || c >= cells - 8)) ||
+        (c === 7 && (r <= 7 || r >= cells - 8)) ||
+        (r === cells - 8 && c <= 7) ||
+        (c === cells - 8 && r <= 7)
+      ) {
+        fill = false;
+      } else if (!isFinder(r, c)) {
+        seed ^= (r * 31 + c * 17) & 0xff;
+        seed = Math.imul(seed, 16777619);
+        fill = (seed >>> 28) % 2 === 0;
+      }
+      if (fill) {
+        rects.push(
+          `<rect x="${(x0 + c * cell).toFixed(2)}" y="${(y0 + r * cell).toFixed(2)}" width="${(cell + 0.15).toFixed(2)}" height="${(cell + 0.15).toFixed(2)}" fill="${darkColor}" />`,
+        );
+      }
+    }
+  }
+  return rects.join('');
+}
+
+function buildQrBlock(params: {
+  x: number;
+  y: number;
+  size: number;
+  qrImageDataUrl?: string | null;
+  seedText: string;
+}): string {
+  const { x, y, size, qrImageDataUrl, seedText } = params;
+  const pad = 8;
+  const inner = size - pad * 2;
+  const safeHref =
+    qrImageDataUrl && /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(qrImageDataUrl)
+      ? qrImageDataUrl
+      : null;
+
+  return `
+    <rect x="${x}" y="${y}" width="${size}" height="${size}" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2" />
+    ${
+      safeHref
+        ? `<image x="${x + pad}" y="${y + pad}" width="${inner}" height="${inner}" href="${safeHref}" preserveAspectRatio="xMidYMid meet" />`
+        : buildSampleQrMatrix(seedText, inner, x + pad, y + pad, '#181412')
+    }
+  `;
+}
+
+function buildPinIcon(x: number, y: number, color: string): string {
+  return `<g transform="translate(${x}, ${y})">
+    <path d="M7 0C3.69 0 1 2.69 1 6c0 4.25 6 10 6 10s6-5.75 6-10c0-3.31-2.69-6-6-6zm0 8.2A2.2 2.2 0 1 1 7 3.8a2.2 2.2 0 0 1 0 4.4z" fill="${color}" />
+  </g>`;
+}
+
+function buildClockIcon(x: number, y: number, color: string): string {
+  return `<g transform="translate(${x}, ${y})">
+    <circle cx="7" cy="7" r="6" fill="none" stroke="${color}" stroke-width="1.5" />
+    <path d="M7 3.6V7.2L9.4 8.6" fill="none" stroke="${color}" stroke-width="1.5" stroke-linecap="round" />
+  </g>`;
+}
+
+export function buildPickupCardSvg(params: PickupCardRenderParams): string {
+  const mpName = params.marketplace === 'ozon' ? 'Ozon' : 'Wildberries';
+  const mpShort = params.marketplace === 'ozon' ? 'OZON' : 'WB';
+  const mpBg = params.marketplace === 'ozon' ? '#005BFF' : '#8B1FA9';
+  const mpSoftBg = params.marketplace === 'ozon' ? '#EFF6FF' : '#FAF5FF';
+  const mpSoftText = params.marketplace === 'ozon' ? '#1D4ED8' : '#7E22CE';
+  const hours = params.pickupHours || '09:00–21:00';
+  const dayStr = truncateText(params.dayLabel || 'Сегодня', 22);
+  const pvzLine = truncateText(params.pvzAddress || 'ПВЗ по заказу', 38);
+  const codeDisplay = formatCodeDisplay(params.codeText);
+  const showQr = Boolean(params.qrImageDataUrl) || !params.hideQrIfEmpty;
+  const nick = truncateText(params.recipientNick || '@sosed', 22);
+  const waveTag = truncateText(params.waveLabel || 'Тайный Санта', 20);
+
+  if (params.variant === 'ticket') {
+    const W = 440;
+    const H = 490;
+    const badgeText = `ТАЛОН ВЫДАЧИ · ${dayStr.toUpperCase()}`;
+    const badgeWidth = Math.min(350, Math.max(160, Math.round(badgeText.length * 6.3 + 30)));
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
+  <rect x="0" y="0" width="${W}" height="${H}" fill="#F6F3EC" />
+  <rect x="17" y="19" width="406" height="454" rx="22" fill="#181412" opacity="0.06" />
+  <rect x="16" y="16" width="408" height="454" rx="22" fill="#FFFFFF" stroke="#E7E2D8" stroke-width="1.2" />
+
+  <!-- Coral Festive Header -->
+  <path d="M 16 38 Q 16 16 38 16 L 402 16 Q 424 16 424 38 L 424 102 L 16 102 Z" fill="#D92638" />
+  <circle cx="386" cy="40" r="2.2" fill="#FFE4E6" opacity="0.7" />
+  <circle cx="404" cy="58" r="3" fill="#FDE68A" opacity="0.65" />
+  <circle cx="372" cy="68" r="1.8" fill="#FFFFFF" opacity="0.55" />
+
+  <rect x="34" y="28" width="${badgeWidth}" height="22" rx="11" fill="#FFFFFF" opacity="0.2" />
+  <text x="${34 + badgeWidth / 2}" y="42.5" text-anchor="middle" font-family="${FONT}" font-size="9.5" font-weight="700" fill="#FFFFFF">${escapeXml(badgeText)}</text>
+
+  <text x="34" y="72" font-family="${FONT}" font-size="19" font-weight="800" fill="#FFFFFF">Сегодня за подарком!</text>
+  <text x="34" y="90" font-family="${FONT}" font-size="10.5" font-weight="500" fill="#FFE4E6">Для ${escapeXml(nick)} · ${escapeXml(waveTag)} — все коды открыты</text>
+
+  <!-- Code & QR Main Area -->
+  <rect x="34" y="120" width="222" height="136" rx="16" fill="#FAF8F4" stroke="#E7E2D8" stroke-width="1" />
+  <text x="48" y="142" font-family="${FONT}" font-size="10" font-weight="700" fill="#64748B">КОД ПОЛУЧЕНИЯ В ПВЗ</text>
+  <text x="48" y="186" font-family="${FONT}" font-size="34" font-weight="800" fill="#181412" letter-spacing="1.5">${escapeXml(codeDisplay)}</text>
+  <rect x="48" y="206" width="194" height="28" rx="9" fill="${mpSoftBg}" />
+  <text x="145" y="223.5" text-anchor="middle" font-family="${FONT}" font-size="10" font-weight="800" fill="${mpSoftText}">${escapeXml(mpName)} · покажите на кассе</text>
+
+  ${buildQrBlock({
+    x: 270,
+    y: 120,
+    size: 136,
+    qrImageDataUrl: params.qrImageDataUrl,
+    seedText: `${nick}:${codeDisplay}`,
+  })}
+
+  <!-- Perforation line with ticket notches -->
+  <circle cx="16" cy="278" r="11" fill="#F6F3EC" />
+  <circle cx="424" cy="278" r="11" fill="#F6F3EC" />
+  <line x1="34" y1="278" x2="406" y2="278" stroke="#CBD5E1" stroke-width="1.4" stroke-dasharray="6 5" />
+
+  <!-- Address Block -->
+  <text x="34" y="306" font-family="${FONT}" font-size="10" font-weight="700" fill="#64748B">КУДА ИДТИ (АДРЕС ПВЗ)</text>
+  <rect x="34" y="315" width="372" height="58" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+  <rect x="48" y="328" width="44" height="22" rx="7" fill="${mpBg}" />
+  <text x="70" y="342.5" text-anchor="middle" font-family="${FONT}" font-size="10" font-weight="800" fill="#FFFFFF">${escapeXml(mpShort)}</text>
+  <text x="102" y="343" font-family="${FONT}" font-size="13" font-weight="800" fill="#181412">${escapeXml(pvzLine)}</text>
+  ${buildClockIcon(48, 355, '#64748B')}
+  <text x="66" y="365.5" font-family="${FONT}" font-size="10" font-weight="600" fill="#475569">Режим работы ПВЗ: ${escapeXml(hours)}</text>
+
+  <!-- Only Today Warning -->
+  <rect x="34" y="388" width="372" height="58" rx="14" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.1" />
+  <text x="50" y="408" font-family="${FONT}" font-size="11" font-weight="800" fill="#92400E">Важно: код действует только сегодня!</text>
+  <text x="50" y="424" font-family="${FONT}" font-size="9.8" font-weight="500" fill="#78350F">На WB и Ozon код меняется каждые сутки. Если пойдёте завтра —</text>
+  <text x="50" y="437" font-family="${FONT}" font-size="9.8" font-weight="500" fill="#78350F">спокойно дома нажмите «Нужен свежий код».</text>
+
+  <text x="${W / 2}" y="462" text-anchor="middle" font-family="${FONT}" font-size="9" font-weight="600" fill="#94A3B8">После получения нажмите в боте или на сайте «Я забрал подарок!»</text>
+</svg>`;
+  }
+
+  if (params.variant === 'emerald') {
+    const W = 440;
+    const qrOffset = showQr ? 0 : -154;
+    const H = 516 + qrOffset;
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
+  <defs>
+    <linearGradient id="emeraldTop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#145339" />
+      <stop offset="100%" stop-color="#0F766E" />
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="${W}" height="${H}" fill="#ECFDF5" />
+  <rect x="17" y="19" width="406" height="${480 + qrOffset}" rx="24" fill="#064E3B" opacity="0.08" />
+  <rect x="16" y="16" width="408" height="${480 + qrOffset}" rx="24" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.2" />
+
+  <!-- Emerald Banner -->
+  <path d="M 16 40 Q 16 16 40 16 L 400 16 Q 424 16 424 40 L 424 112 L 16 112 Z" fill="url(#emeraldTop)" />
+  <rect x="140" y="28" width="160" height="21" rx="10.5" fill="#ECFDF5" opacity="0.2" />
+  <text x="${W / 2}" y="42" text-anchor="middle" font-family="${FONT}" font-size="9.5" font-weight="700" fill="#D1FAE5">ПОДАРОК ЖДЁТ В ПВЗ</text>
+  <text x="${W / 2}" y="74" text-anchor="middle" font-family="${FONT}" font-size="19" font-weight="800" fill="#FFFFFF">Вам сегодня за подарком!</text>
+  <text x="${W / 2}" y="94" text-anchor="middle" font-family="${FONT}" font-size="10.5" font-weight="500" fill="#A7F3D0">${escapeXml(nick)} · ${escapeXml(dayStr)} · круг выдачи открыт</text>
+
+  <!-- Centered QR + Giant Code Pill -->
+  ${
+    showQr
+      ? buildQrBlock({
+          x: 145,
+          y: 126,
+          size: 150,
+          qrImageDataUrl: params.qrImageDataUrl,
+          seedText: `${nick}:${codeDisplay}`,
+        })
+      : ''
+  }
+
+  <rect x="90" y="${288 + qrOffset}" width="260" height="54" rx="16" fill="#F0FDF4" stroke="#86EFAC" stroke-width="1.3" />
+  <text x="${W / 2}" y="${304 + qrOffset}" text-anchor="middle" font-family="${FONT}" font-size="9.5" font-weight="700" fill="#15803D">КОД ВЫДАЧИ ${escapeXml(mpShort)}</text>
+  <text x="${W / 2}" y="${332 + qrOffset}" text-anchor="middle" font-family="${FONT}" font-size="27" font-weight="800" fill="#145339" letter-spacing="2.2">${escapeXml(codeDisplay)}</text>
+
+  <!-- Address Row -->
+  <rect x="34" y="${356 + qrOffset}" width="372" height="56" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+  ${buildPinIcon(48, 368 + qrOffset, '#145339')}
+  <text x="68" y="${380 + qrOffset}" font-family="${FONT}" font-size="12.5" font-weight="800" fill="#181412">${escapeXml(mpName)} · ${escapeXml(pvzLine)}</text>
+  <text x="68" y="${398 + qrOffset}" font-family="${FONT}" font-size="10" font-weight="600" fill="#64748B">Время работы ПВЗ: ${escapeXml(hours)} · заберите сегодня</text>
+
+  <!-- Daily expiry notice -->
+  <rect x="34" y="${422 + qrOffset}" width="372" height="44" rx="12" fill="#FFF7ED" stroke="#FED7AA" stroke-width="1" />
+  <text x="${W / 2}" y="${440 + qrOffset}" text-anchor="middle" font-family="${FONT}" font-size="10.2" font-weight="700" fill="#9A3412">Код действует только сегодня (меняется каждые 24 часа)</text>
+  <text x="${W / 2}" y="${455 + qrOffset}" text-anchor="middle" font-family="${FONT}" font-size="9.3" font-weight="500" fill="#9A3412">Не успели сегодня? Утром дома нажмите «Нужен свежий код»</text>
+
+  <text x="${W / 2}" y="${484 + qrOffset}" text-anchor="middle" font-family="${FONT}" font-size="9" font-weight="600" fill="#64748B">После получения не забудьте нажать «Я забрал подарок!»</text>
+</svg>`;
+  }
+
+  // variant === 'pass' — High-contrast Mobile Pass for PVZ counter
+  const W = 440;
+  const H = 486;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
+  <rect x="0" y="0" width="${W}" height="${H}" fill="#EFECE6" />
+  <rect x="17" y="19" width="406" height="450" rx="22" fill="#0F172A" opacity="0.07" />
+  <rect x="16" y="16" width="408" height="450" rx="22" fill="#FFFFFF" stroke="#D6D3CD" stroke-width="1.2" />
+
+  <!-- Top Minimal Header -->
+  <rect x="34" y="34" width="144" height="24" rx="8" fill="#181412" />
+  <text x="106" y="49.5" text-anchor="middle" font-family="${FONT}" font-size="10" font-weight="800" fill="#FFFFFF">СЕГОДНЯ В ПВЗ</text>
+  <rect x="310" y="34" width="96" height="24" rx="8" fill="${mpBg}" />
+  <text x="358" y="49.5" text-anchor="middle" font-family="${FONT}" font-size="10.5" font-weight="800" fill="#FFFFFF">${escapeXml(mpName)}</text>
+
+  <text x="34" y="84" font-family="${FONT}" font-size="18.5" font-weight="800" fill="#181412">Ваш подарок готов к выдаче</text>
+  <text x="34" y="102" font-family="${FONT}" font-size="10.5" font-weight="500" fill="#64748B">Получатель: ${escapeXml(nick)} · покажите экран сотруднику ПВЗ</text>
+
+  <line x1="34" y1="116" x2="406" y2="116" stroke="#ECEAE4" stroke-width="1.1" />
+
+  <!-- Large Contrast Code + QR side-by-side -->
+  ${buildQrBlock({
+    x: 34,
+    y: 132,
+    size: 144,
+    qrImageDataUrl: params.qrImageDataUrl,
+    seedText: `${nick}:${codeDisplay}`,
+  })}
+
+  <rect x="192" y="132" width="214" height="144" rx="16" fill="#181412" />
+  <text x="299" y="160" text-anchor="middle" font-family="${FONT}" font-size="10" font-weight="700" fill="#94A3B8">ЦИФРОВОЙ КОД</text>
+  <text x="299" y="210" text-anchor="middle" font-family="${FONT}" font-size="33" font-weight="800" fill="#FFFFFF" letter-spacing="1.5">${escapeXml(codeDisplay)}</text>
+  <rect x="216" y="232" width="166" height="26" rx="8" fill="#D92638" />
+  <text x="299" y="248.5" text-anchor="middle" font-family="${FONT}" font-size="9.5" font-weight="700" fill="#FFFFFF">ДЕЙСТВУЕТ ТОЛЬКО СЕГОДНЯ</text>
+
+  <!-- Address Box -->
+  <rect x="34" y="294" width="372" height="66" rx="16" fill="#F8F7F4" stroke="#E5E2DC" stroke-width="1.1" />
+  ${buildPinIcon(50, 309, '#D92638')}
+  <text x="72" y="321" font-family="${FONT}" font-size="10" font-weight="700" fill="#64748B">ПУНКТ ВЫДАЧИ (${escapeXml(mpShort)})</text>
+  <text x="72" y="340" font-family="${FONT}" font-size="13.5" font-weight="800" fill="#181412">${escapeXml(pvzLine)}</text>
+  <text x="72" y="354" font-family="${FONT}" font-size="9.3" font-weight="600" fill="#64748B">Часы работы: ${escapeXml(hours)} · заберите сегодня до закрытия</text>
+
+  <!-- Checklist strip -->
+  <rect x="34" y="374" width="372" height="60" rx="14" fill="#FFF1F2" stroke="#FECDD3" stroke-width="1" />
+  <text x="50" y="394" font-family="${FONT}" font-size="10.2" font-weight="800" fill="#9F1239">Памятка на сегодня:</text>
+  <text x="50" y="410" font-family="${FONT}" font-size="9.5" font-weight="500" fill="#881337">• Этот код или QR действуют только до закрытия ПВЗ (${escapeXml(hours)})</text>
+  <text x="50" y="424" font-family="${FONT}" font-size="9.5" font-weight="500" fill="#881337">• Если заберёте завтра — утром дома нажмите «Нужен свежий код»</text>
+
+  <text x="${W / 2}" y="454" text-anchor="middle" font-family="${FONT}" font-size="9" font-weight="600" fill="#94A3B8">После получения нажмите «Я забрал подарок!» — Санте будет приятно</text>
+</svg>`;
+}
+
+export function renderPickupCardPngBuffer(params: PickupCardRenderParams): Buffer {
+  const svg = buildPickupCardSvg(params);
+  const resvg = new Resvg(svg, {
+    fitTo: { mode: 'width', value: 880 },
+    font: {
+      loadSystemFonts: true,
+      defaultFontFamily: 'Noto Sans',
+    },
+  });
+  return Buffer.from(resvg.render().asPng());
+}
+
+export function renderPickupCardPngDataUrl(params: PickupCardRenderParams): string {
+  const buf = renderPickupCardPngBuffer(params);
+  return `data:image/png;base64,${buf.toString('base64')}`;
+}
