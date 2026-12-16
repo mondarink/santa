@@ -4647,29 +4647,70 @@ export async function runWaveSchedulerTick(options?: {
     }
   }
 
-  // 5. 2-hour fresh code SLA escalation
+  // 5. Fresh code SLA escalation (2h same-day + next-day 09:00 & 14:00 follow-ups until Santa sends fresh QR)
   const doFresh2h = sim === 'tick_fresh2h' || !sim;
   if (doFresh2h) {
     for (const r of freshActive) {
       if (!r.fresh_code_requested_at || r.gift_status === 'picked_up' || r.gift_status === 'code_sent') continue;
       const reqMs = Date.parse(r.fresh_code_requested_at);
-      const past2h = sim === 'tick_fresh2h' || (Number.isFinite(reqMs) && nowMs - reqMs >= 2 * 3600_000);
+      const reqDayIso = toKrasnoyarskIsoDate(r.fresh_code_requested_at);
+      const santa = await getActiveSantaForRecipient(r);
+      const mask = parseRemindedMask(r.wave_reminded_mask);
+
+      // Next-day 09:00 & 14:00 daytime follow-ups if recipient waited until tomorrow
+      if (!sim && reqDayIso < todayIso && hour >= 9 && hour < 21) {
+        const morningToken = `fresh_morning:${todayIso}`;
+        const dayToken = `fresh_day:${todayIso}`;
+        if (!mask.has(morningToken)) {
+          await appendWaveRemindedToken(r.id, morningToken);
+          if (santa) {
+            await notifyParticipant({
+              participantId: santa.id,
+              title: `☀️ Доброе утро! ${r.nick} ждёт свежий скрин QR на сегодня`,
+              body:
+                `Ваш получатель ${r.nick} ещё не смог забрать подарок (вчерашний код не подошёл/устарел) и ждёт новый сегодняшний скриншот QR / штрих-кода.\n\n` +
+                `Пожалуйста, откройте приложение и отправьте свежий скриншот картинкой кнопкой ниже (просто цифры не принимаются):`,
+              buttons: [[{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }]],
+            });
+          }
+          actionsTriggered += 1;
+          summary.push(`Утреннее напоминание свежего кода для ${santa?.nick || r.nick}`);
+          continue;
+        } else if (hour >= 14 && !mask.has(dayToken)) {
+          await appendWaveRemindedToken(r.id, dayToken);
+          if (santa) {
+            await notifyParticipant({
+              participantId: santa.id,
+              title: `🔔 Напоминание: ${r.nick} всё ещё ждёт свежий скрин QR`,
+              body:
+                `Получатель ${r.nick} ждёт новый код выдачи для получения подарка в ПВЗ. Пожалуйста, откройте приложение и отправьте свежий сегодняшний скриншот QR / штрих-кода кнопкой ниже:`,
+              buttons: [[{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }]],
+            });
+          }
+          await notifyAdminTelegram(
+            `⏰ Санта ${santa?.nick || '—'} до 14:00 так и не прислал свежий QR-код для ${r.nick} (можно связаться в админке).`,
+          );
+          actionsTriggered += 1;
+          summary.push(`Дневное напоминание свежего кода для ${santa?.nick || r.nick}`);
+          continue;
+        }
+      }
+
+      const past2h = sim === 'tick_fresh2h' || (Number.isFinite(reqMs) && nowMs - reqMs >= 2 * 3600_000 && hour >= 9 && hour < 22);
       if (!past2h) continue;
       const token = `fresh2h:${r.fresh_code_requested_at}`;
-      const mask = parseRemindedMask(r.wave_reminded_mask);
       if (mask.has(token)) continue;
       await appendWaveRemindedToken(r.id, token);
-      const santa = await getActiveSantaForRecipient(r);
       if (santa) {
         await notifyParticipant({
           participantId: santa.id,
           title: `⏰ ${r.nick} уже 2 часа ждёт свежий код!`,
-          body: `Сосед запросил свежий код из дома перед выходом в ПВЗ. Пожалуйста, отправьте свежий скриншот QR / штрих-кода (в приоритете) или цифры как можно скорее кнопкой ниже:`,
+          body: `Сосед запросил свежий код перед выходом в ПВЗ. Пожалуйста, отправьте свежий сегодняшний скриншот QR / штрих-кода картинкой кнопкой ниже (просто цифры не принимаются):`,
           buttons: [[{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }]],
         });
       }
       await notifyAdminTelegram(
-        `⏰ Санта ${santa?.nick || '—'} уже >2 часов не отправляет свежий код для ${r.nick} (запрос из дома).`,
+        `⏰ Санта ${santa?.nick || '—'} уже >2 часов не отправляет свежий QR-код для ${r.nick} (запрос из дома).`,
       );
       actionsTriggered += 1;
       summary.push(`Эскалация свежего кода (2ч) для ${r.nick}`);

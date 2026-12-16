@@ -2356,6 +2356,29 @@ async function startServer() {
     });
   });
 
+  app.post('/api/admin/participants/:id/request-fresh-code', requireAdmin, async (req, res) => {
+    const row = await getParticipantRowById(req.params.id);
+    if (!row) {
+      res.status(404).json({ error: 'Участник не найден.' });
+      return;
+    }
+    if (row.gift_status === 'picked_up') {
+      res.status(400).json({ error: 'Подарок уже отмечен как полученный.' });
+      return;
+    }
+    const result = await processRecipientBadCode(row.id);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось запросить свежий код.' });
+      return;
+    }
+    await notifyParticipant({
+      participantId: row.id,
+      title: '🔄 Организатор запросил свежий код у вашего Санты',
+      body: 'Мы отправили вашему Тайному Санте кнопку для загрузки нового скриншота QR / штрих-кода. Как только он отправит свежий скрин — новый талон сразу придёт сюда (если ждёте до завтра, утром бот напомнит Санте).',
+    });
+    res.json(await buildAdminState());
+  });
+
   app.post('/api/admin/sync-messenger-profiles', requireAdmin, async (_req, res) => {
     const result = await syncConnectedTelegramUsernames(true);
     res.json({

@@ -123,6 +123,7 @@ export function PairingView({
   const [waveActionBusy, setWaveActionBusy] = useState<string | null>(null);
   const [rescuingId, setRescuingId] = useState<string | null>(null);
   const [revertingId, setRevertingId] = useState<string | null>(null);
+  const [requestingFreshId, setRequestingFreshId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [waveNotice, setWaveNotice] = useState<string | null>(null);
   const [selectedSantaId, setSelectedSantaId] = useState<string | null>(null);
@@ -216,6 +217,9 @@ export function PairingView({
       const day3Date = ordered.find((m) => m.waveDay3Date)?.waveDay3Date ?? null;
       const agreedDate = ordered.find((m) => m.waveAgreedDate)?.waveAgreedDate ?? null;
       const voteStartedAt = ordered.find((m) => m.waveVoteStartedAt)?.waveVoteStartedAt ?? null;
+      const freshRequestCount = ordered.filter(
+        (m) => Boolean(m.freshCodeRequestedAt) && m.giftStatus !== 'picked_up' && m.giftStatus !== 'code_sent',
+      ).length;
 
       let stageLabel = 'Ожидаем заказы';
       if (pickedUpCount === ordered.length) {
@@ -307,6 +311,7 @@ export function PairingView({
         day3Date,
         agreedDate,
         voteStartedAt,
+        freshRequestCount,
         stageLabel,
         minPvzDeadline,
         maxOrderedEta,
@@ -466,6 +471,34 @@ export function PairingView({
       setError('Ошибка соединения при сбросе статуса получения.');
     } finally {
       setRevertingId(null);
+    }
+  };
+
+  const handleRequestFreshCode = async (recipient: Participant, santa?: Participant) => {
+    setRequestingFreshId(recipient.id);
+    setError(null);
+    setWaveNotice(null);
+    try {
+      const res = await fetch(
+        `/api/admin/participants/${encodeURIComponent(recipient.id)}/request-fresh-code`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Не удалось запросить свежий код у Санты.');
+        return;
+      }
+      onStateUpdated(data as AdminStateResponse);
+      setWaveNotice(
+        `Запрос свежего скриншота QR отправлен Санте ${santa?.nick || ''} (для ${recipient.nick}). Если Санта не ответит сегодня — завтра в 09:00 и 14:00 бот напомнит повторно.`,
+      );
+    } catch {
+      setError('Ошибка соединения при запросе свежего кода.');
+    } finally {
+      setRequestingFreshId(null);
     }
   };
 
@@ -701,6 +734,11 @@ export function PairingView({
                         >
                           · {wave.stageLabel}
                         </span>
+                        {wave.freshRequestCount > 0 && (
+                          <span className="px-2 py-0.5 text-[11px] font-bold text-amber-800 bg-amber-100 border border-amber-300 rounded-md tabular-nums">
+                            Нужен свежий код: {wave.freshRequestCount}
+                          </span>
+                        )}
                       </div>
 
                       {wave.day1Date && wave.day2Date && (
@@ -975,6 +1013,24 @@ export function PairingView({
                                     {revertingId === rec.id ? 'Возврат...' : 'Вернуть в ПВЗ'}
                                   </button>
                                 )}
+
+                                {(rec.giftStatus === 'code_sent' ||
+                                  Boolean(rec.freshCodeRequestedAt)) &&
+                                  rec.giftStatus !== 'picked_up' && (
+                                    <button
+                                      type="button"
+                                      disabled={requestingFreshId === rec.id}
+                                      onClick={() => void handleRequestFreshCode(rec, santa)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                                    >
+                                      <RefreshCw className="w-3.5 h-3.5" />
+                                      {requestingFreshId === rec.id
+                                        ? 'Запрос...'
+                                        : rec.freshCodeRequestedAt
+                                          ? 'Повторить запрос кода'
+                                          : 'Запросить свежий код'}
+                                    </button>
+                                  )}
 
                                 {canEarlyRescue && (
                                   <button

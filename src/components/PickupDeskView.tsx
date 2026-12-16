@@ -128,6 +128,7 @@ export function PickupDeskView({
   const [deadlineDraft, setDeadlineDraft] = useState('');
   const [savingDeadlineId, setSavingDeadlineId] = useState<string | null>(null);
   const [rescuingId, setRescuingId] = useState<string | null>(null);
+  const [requestingFreshId, setRequestingFreshId] = useState<string | null>(null);
   const [deskError, setDeskError] = useState<string | null>(null);
   const [deskNotice, setDeskNotice] = useState<string | null>(null);
 
@@ -347,6 +348,34 @@ export function PickupDeskView({
       setDeskError('Ошибка соединения при запуске досрочной выдачи.');
     } finally {
       setRescuingId(null);
+    }
+  };
+
+  const handleRequestFreshCode = async (recipient: Participant, santa?: Participant | null) => {
+    setRequestingFreshId(recipient.id);
+    setDeskError(null);
+    setDeskNotice(null);
+    try {
+      const res = await fetch(
+        `/api/admin/participants/${encodeURIComponent(recipient.id)}/request-fresh-code`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setDeskError(data.error || 'Не удалось запросить свежий код у Санты.');
+        return;
+      }
+      onStateUpdated(data as AdminStateResponse);
+      setDeskNotice(
+        `Свежий скриншот QR запрошен у ${santa?.nick || 'Санты'} для ${recipient.nick}. Бот также напомнит завтра в 09:00 и 14:00, если код не обновят сегодня.`,
+      );
+    } catch {
+      setDeskError('Ошибка соединения при запросе свежего кода.');
+    } finally {
+      setRequestingFreshId(null);
     }
   };
 
@@ -774,6 +803,13 @@ export function PickupDeskView({
                       Досрочная выдача: {EARLY_RESCUE_LABELS[recipient.earlyRescueState]}
                     </div>
                   )}
+                  {recipient.freshCodeRequestedAt &&
+                    recipient.giftStatus !== 'picked_up' &&
+                    recipient.giftStatus !== 'code_sent' && (
+                      <div className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold text-amber-900 bg-amber-100 border border-amber-300 rounded-md">
+                        🔄 Запрошен свежий код у Санты
+                      </div>
+                    )}
                   {(recipient.pickupDayLabel ||
                     recipient.pickupCodeText ||
                     recipient.hasPickupQrImage) && (
@@ -832,6 +868,21 @@ export function PickupDeskView({
                       {rescuingId === recipient.id ? 'Запуск...' : 'Выдать досрочно'}
                     </button>
                   )}
+                  {(recipient.giftStatus === 'code_sent' || Boolean(recipient.freshCodeRequestedAt)) &&
+                    recipient.giftStatus !== 'picked_up' && (
+                      <button
+                        type="button"
+                        disabled={requestingFreshId === recipient.id}
+                        onClick={() => void handleRequestFreshCode(recipient, santa)}
+                        className="px-2.5 py-1.5 font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg disabled:opacity-50"
+                      >
+                        {requestingFreshId === recipient.id
+                          ? 'Запрос...'
+                          : recipient.freshCodeRequestedAt
+                            ? 'Повторить запрос кода'
+                            : 'Свежий код'}
+                      </button>
+                    )}
                   {santa && !santa.isExcluded && recipient.giftStatus !== 'picked_up' && (
                     <button
                       type="button"
@@ -1157,6 +1208,13 @@ export function PickupDeskView({
                               {EARLY_RESCUE_LABELS[recipient.earlyRescueState]}
                             </div>
                           )}
+                          {recipient.freshCodeRequestedAt &&
+                            recipient.giftStatus !== 'picked_up' &&
+                            recipient.giftStatus !== 'code_sent' && (
+                              <div className="inline-block px-1.5 py-0.5 text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-300 rounded">
+                                Запрошен свежий код
+                              </div>
+                            )}
                         </div>
                       )}
                     </td>
@@ -1173,6 +1231,22 @@ export function PickupDeskView({
                             {rescuingId === recipient.id ? 'Запуск...' : 'Выдать досрочно'}
                           </button>
                         )}
+                        {(recipient.giftStatus === 'code_sent' ||
+                          Boolean(recipient.freshCodeRequestedAt)) &&
+                          recipient.giftStatus !== 'picked_up' && (
+                            <button
+                              type="button"
+                              disabled={requestingFreshId === recipient.id}
+                              onClick={() => void handleRequestFreshCode(recipient, santa)}
+                              className="px-2.5 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors disabled:opacity-50"
+                            >
+                              {requestingFreshId === recipient.id
+                                ? 'Запрос...'
+                                : recipient.freshCodeRequestedAt
+                                  ? 'Повторить код'
+                                  : 'Свежий код'}
+                            </button>
+                          )}
                         {recipient.giftStatus === 'issue' ? (
                           <button
                             onClick={() =>
