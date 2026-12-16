@@ -460,7 +460,7 @@ async function compressQrImageFile(file: File): Promise<string> {
       const img = new Image();
       img.onerror = () => reject(new Error('Файл не похож на изображение.'));
       img.onload = () => {
-        const maxWidth = 960;
+        const maxWidth = 1080;
         const scale = img.width > maxWidth ? maxWidth / img.width : 1;
         const canvas = document.createElement('canvas');
         canvas.width = Math.round(img.width * scale);
@@ -471,7 +471,7 @@ async function compressQrImageFile(file: File): Promise<string> {
           return;
         }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.84));
+        resolve(canvas.toDataURL('image/jpeg', 0.92));
       };
       img.src = String(reader.result);
     };
@@ -3647,18 +3647,18 @@ export function PublicResidentSite({
                                                 </div>
                                               ) : (
                                                 <div className="text-xs font-bold text-[#181412]">
-                                                  День выдачи ({rec.pickupDayLabel}) наступил! Откройте {formatMarketplace(rec.orderMarketplace)} прямо сейчас и отправьте свежий сегодняшний код:
+                                                  День выдачи ({rec.pickupDayLabel}) наступил! Откройте {formatMarketplace(rec.orderMarketplace)} прямо сейчас и отправьте свежий скриншот QR / штрих-кода (в приоритете):
                                                 </div>
                                               )}
                                               <div className="text-[11px] text-amber-950 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-2">
-                                                Не загружайте вчерашний скриншот QR — на WB/Ozon коды обновляются каждый день, и старый код на ПВЗ не примут.
+                                                В приоритете — свежий сегодняшний скриншот (WB QR или штрих-код Ozon целиком, можно весь экран телефона — мы аккуратно впишем его в талон без обрезки). Не берите вчерашний скрин: коды меняются каждый день.
                                               </div>
 
                                               {rec.freshCodeRequestedAt && (
                                                 <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 font-medium">
                                                   Ваш получатель запросил свежий код из дома —
-                                                  пожалуйста, отправьте актуальные цифры или новый
-                                                  скриншот QR!
+                                                  пожалуйста, отправьте свежий скриншот QR / штрих-кода
+                                                  (в приоритете) или актуальные цифры!
                                                 </div>
                                               )}
 
@@ -3689,47 +3689,49 @@ export function PublicResidentSite({
                                                   </div>
                                                 )}
 
+                                              <div className="space-y-2">
+                                                <div className="flex flex-wrap items-center gap-3">
+                                                  <label className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-3 text-xs font-bold text-[#181412] bg-[#FFF1F2] border border-[#FECDD3] rounded-xl cursor-pointer hover:bg-rose-100/70 transition-colors">
+                                                    <ImagePlus className="w-4 h-4 text-[#D63348] shrink-0" />
+                                                    <span>
+                                                      {qrPreview
+                                                        ? 'Скриншот QR / штрих-кода прикреплён'
+                                                        : 'Прикрепить скрин QR / штрих-кода (в приоритете)'}
+                                                    </span>
+                                                    <input
+                                                      type="file"
+                                                      accept="image/*"
+                                                      onChange={handleQrFileSelect}
+                                                      className="hidden"
+                                                    />
+                                                  </label>
+                                                  {qrPreview && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => setQrPreview(null)}
+                                                      className="text-xs text-red-700 hover:underline"
+                                                    >
+                                                      Убрать фото
+                                                    </button>
+                                                  )}
+                                                </div>
+
+                                                {qrPreview && (
+                                                  <img
+                                                    src={qrPreview}
+                                                    alt="Предпросмотр QR или штрих-кода"
+                                                    className="max-h-72 w-auto max-w-full rounded-xl border border-stone-200 object-contain bg-white"
+                                                  />
+                                                )}
+                                              </div>
+
                                               <input
                                                 type="text"
                                                 value={codeInput}
                                                 onChange={(e) => setCodeInput(e.target.value)}
-                                                placeholder="Цифры кода выдачи (например, 48192)"
+                                                placeholder="Цифры кода — запасной вариант или дополнение (если нужно)"
                                                 className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#F8F6F1] border border-stone-200 rounded-xl"
                                               />
-
-                                              <div className="flex flex-wrap items-center gap-3">
-                                                <label className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-[#181412] bg-[#F8F6F1] border border-stone-200 rounded-xl cursor-pointer hover:bg-stone-100">
-                                                  <ImagePlus className="w-4 h-4 text-[#D63348]" />
-                                                  <span>
-                                                    {qrPreview
-                                                      ? 'Скриншот QR прикреплён'
-                                                      : 'Прикрепить фото QR'}
-                                                  </span>
-                                                  <input
-                                                    type="file"
-                                                    accept="image/*"
-                                                    onChange={handleQrFileSelect}
-                                                    className="hidden"
-                                                  />
-                                                </label>
-                                                {qrPreview && (
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => setQrPreview(null)}
-                                                    className="text-xs text-red-700 hover:underline"
-                                                  >
-                                                    Убрать фото
-                                                  </button>
-                                                )}
-                                              </div>
-
-                                              {qrPreview && (
-                                                <img
-                                                  src={qrPreview}
-                                                  alt="Предпросмотр QR-кода"
-                                                  className="max-h-40 rounded-xl border border-stone-200"
-                                                />
-                                              )}
 
                                               <motion.button
                                                 type="button"
@@ -3793,18 +3795,11 @@ export function PublicResidentSite({
 
                                           {showResendForm && (
                                             <div className="p-3 bg-[#F8F6F1] border border-stone-200 rounded-xl space-y-2.5">
-                                              <input
-                                                type="text"
-                                                value={codeInput}
-                                                onChange={(e) => setCodeInput(e.target.value)}
-                                                placeholder="Новый код выдачи..."
-                                                className="w-full px-3 py-2 text-sm font-mono bg-white border border-stone-200 rounded-xl"
-                                              />
                                               <div className="flex flex-wrap items-center gap-2">
-                                                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white border border-stone-200 rounded-lg cursor-pointer">
+                                                <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[#FFF1F2] border border-[#FECDD3] text-[#181412] rounded-lg cursor-pointer">
                                                   <ImagePlus className="w-3.5 h-3.5 text-[#D63348]" />
                                                   <span>
-                                                    {qrPreview ? 'Фото QR выбрано' : 'Фото QR'}
+                                                    {qrPreview ? 'Скрин QR / штрих-кода выбран' : 'Прикрепить скрин QR / штрих-кода (в приоритете)'}
                                                   </span>
                                                   <input
                                                     type="file"
@@ -3813,6 +3808,15 @@ export function PublicResidentSite({
                                                     className="hidden"
                                                   />
                                                 </label>
+                                              </div>
+                                              <input
+                                                type="text"
+                                                value={codeInput}
+                                                onChange={(e) => setCodeInput(e.target.value)}
+                                                placeholder="Цифры кода (запасной вариант)..."
+                                                className="w-full px-3 py-2 text-sm font-mono bg-white border border-stone-200 rounded-xl"
+                                              />
+                                              <div>
                                                 <button
                                                   type="button"
                                                   disabled={
@@ -4423,52 +4427,124 @@ export function PublicResidentSite({
                                     </div>
                                   ) : myStatus === 'code_sent' ? (
                                     <div className="space-y-3">
-                                      <div className="p-4 bg-[#F2FBF6] border border-[#CBEBD9] rounded-xl space-y-3">
-                                        <div className="text-xs font-bold text-[#145339]">
-                                          Пора за подарком! ПВЗ:{' '}
-                                          {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
-                                          · {cabinet.participant.orderPvzAddress}
+                                      <div className="bg-white border border-stone-200 rounded-2xl overflow-hidden shadow-xs">
+                                        {/* Coral Festive Header */}
+                                        <div className="bg-[#D92638] px-4 py-3.5 text-white space-y-1">
+                                          <span className="inline-block px-2.5 py-0.5 rounded-full bg-white/20 text-[10px] font-bold tracking-wide uppercase">
+                                            ТАЛОН ВЫДАЧИ ·{' '}
+                                            {cabinet.participant.pickupDayLabel || 'СЕГОДНЯ'}
+                                          </span>
+                                          <div className="text-lg font-extrabold leading-tight">
+                                            Сегодня за подарком!
+                                          </div>
+                                          <div className="text-[11px] text-rose-100">
+                                            Для {cabinet.participant.nick} · покажите на кассе ПВЗ
+                                          </div>
                                         </div>
 
-                                        {cabinet.participant.pickupCodeText && (
-                                          <div className="flex items-center justify-between gap-2 p-3 bg-white border border-stone-200/80 rounded-xl">
-                                            <span className="text-2xl font-mono font-extrabold text-[#181412] tabular-nums">
-                                              {cabinet.participant.pickupCodeText}
-                                            </span>
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                copyValue(
-                                                  cabinet.participant.pickupCodeText || '',
-                                                  'reccode',
-                                                )
-                                              }
-                                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#181412] bg-[#F8F6F1] border border-stone-200 rounded-lg"
-                                            >
-                                              {copiedKey === 'reccode' ? (
-                                                <Check className="w-3.5 h-3.5 text-[#166544]" />
-                                              ) : (
-                                                <Copy className="w-3.5 h-3.5" />
-                                              )}
-                                              {copiedKey === 'reccode'
-                                                ? 'Скопировано'
-                                                : 'Копировать'}
-                                            </button>
-                                          </div>
-                                        )}
+                                        <div className="p-4 space-y-3.5">
+                                          {/* Code & QR/Barcode Main Block (Full-width uncropped for Ozon barcodes & full phone screenshots) */}
+                                          <div className="space-y-2.5">
+                                            {cabinet.participant.pickupQrImage && (
+                                              <div className="p-2.5 bg-white border border-slate-200 rounded-2xl flex flex-col items-center justify-center gap-1.5">
+                                                <img
+                                                  src={cabinet.participant.pickupQrImage}
+                                                  alt="QR или штрих-код выдачи подарка"
+                                                  className="w-full max-h-[540px] rounded-xl object-contain"
+                                                />
+                                                <span className="text-[10px] text-slate-500">
+                                                  Покажите этот QR / штрих-код на сканере ПВЗ
+                                                </span>
+                                              </div>
+                                            )}
 
-                                        {cabinet.participant.pickupQrImage && (
-                                          <div className="space-y-1">
-                                            <div className="text-[11px] text-[#5E554F]">
-                                              Покажите этот QR-код сотруднику ПВЗ:
-                                            </div>
-                                            <img
-                                              src={cabinet.participant.pickupQrImage}
-                                              alt="QR-код выдачи подарка"
-                                              className="max-h-64 rounded-xl border border-stone-200"
-                                            />
+                                            {cabinet.participant.pickupCodeText && (
+                                              <div className="p-3.5 rounded-2xl bg-[#FAF8F4] border border-[#E7E2D8] flex flex-col justify-between gap-2">
+                                                <div className="flex items-center justify-between gap-2">
+                                                  <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                                                    Цифровой код в ПВЗ
+                                                  </div>
+                                                  <div
+                                                    className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-[10px] font-bold ${
+                                                      cabinet.participant.orderMarketplace === 'ozon'
+                                                        ? 'bg-blue-50 text-blue-700'
+                                                        : 'bg-purple-50 text-purple-700'
+                                                    }`}
+                                                  >
+                                                    {formatMarketplace(
+                                                      cabinet.participant.orderMarketplace,
+                                                    )}{' '}
+                                                    · на кассе
+                                                  </div>
+                                                </div>
+                                                <div className="flex items-center justify-between gap-2">
+                                                  <span className="text-2xl sm:text-3xl font-mono font-extrabold text-[#181412] tracking-wider tabular-nums break-all">
+                                                    {cabinet.participant.pickupCodeText}
+                                                  </span>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      copyValue(
+                                                        cabinet.participant.pickupCodeText || '',
+                                                        'reccode',
+                                                      )
+                                                    }
+                                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#181412] bg-white hover:bg-stone-50 border border-stone-200 rounded-xl shrink-0"
+                                                  >
+                                                    {copiedKey === 'reccode' ? (
+                                                      <Check className="w-3.5 h-3.5 text-[#166544]" />
+                                                    ) : (
+                                                      <Copy className="w-3.5 h-3.5" />
+                                                    )}
+                                                    {copiedKey === 'reccode'
+                                                      ? 'Скопировано'
+                                                      : 'Копировать'}
+                                                  </button>
+                                                </div>
+                                              </div>
+                                            )}
                                           </div>
-                                        )}
+
+                                          {/* Perforation Divider */}
+                                          <div className="border-t-2 border-dashed border-stone-200" />
+
+                                          {/* Address Block */}
+                                          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                                            <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                                              Куда идти (адрес ПВЗ)
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                              <span
+                                                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold text-white ${
+                                                  cabinet.participant.orderMarketplace === 'ozon'
+                                                    ? 'bg-[#005BFF]'
+                                                    : 'bg-[#8B1FA9]'
+                                                }`}
+                                              >
+                                                {cabinet.participant.orderMarketplace === 'ozon'
+                                                  ? 'OZON'
+                                                  : 'WB'}
+                                              </span>
+                                              <span className="text-xs sm:text-sm font-extrabold text-[#181412]">
+                                                {cabinet.participant.orderPvzAddress ||
+                                                  'ПВЗ по заказу'}
+                                              </span>
+                                            </div>
+                                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                                              <Clock className="w-3.5 h-3.5 text-slate-400" />
+                                              Режим работы ПВЗ: 09:00–21:00
+                                            </div>
+                                          </div>
+
+                                          {/* Only Today Warning */}
+                                          <div className="p-3 rounded-xl bg-[#FFFBEB] border border-[#FCD34D] text-[11px] text-[#78350F] leading-relaxed">
+                                            <div className="font-extrabold text-[#92400E]">
+                                              Важно: код действует только сегодня!
+                                            </div>
+                                            На WB и Ozon код меняется каждые сутки. Если пойдёте
+                                            завтра — спокойно дома нажмите «Нужен свежий код».
+                                          </div>
+                                        </div>
                                       </div>
 
                                       <div className="flex flex-wrap gap-2">
@@ -4609,6 +4685,33 @@ export function PublicResidentSite({
                                               Отправить Санте
                                             </button>
                                           </div>
+                                        </div>
+                                      )}
+
+                                      {!cabinet.participant.issueNote && (
+                                        <div className="p-3.5 rounded-xl bg-[#FAF8F4] border border-stone-200 space-y-2">
+                                          <div className="font-extrabold text-[#181412] flex items-center gap-1.5">
+                                            <Sparkles className="w-3.5 h-3.5 text-[#D92638] shrink-0" />
+                                            Понравился сюрприз в ПВЗ? Попробуйте Cuddle — открытки, которые обнимают 💛
+                                          </div>
+                                          <p className="text-[11px] text-[#5E554F] leading-relaxed">
+                                            Мой второй сервис: напишем тёплую открытку от руки,
+                                            запечатаем сургучом и отправим через <strong>Ozon</strong>{' '}
+                                            в любой город РФ (можно анонимно, цены от 79 ₽) — у близкого
+                                            человека неожиданно появится оплаченный заказ в ПВЗ! По
+                                            Красноярску — курьером на следующий день, или цифровая
+                                            открытка в TG/MAX за 5 минут.
+                                          </p>
+                                          <a
+                                            href="https://cuddle.su"
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold text-[#181412] bg-white hover:bg-[#181412] hover:text-white border border-stone-300 rounded-lg transition-colors"
+                                          >
+                                            <Mail className="w-3.5 h-3.5" />
+                                            Посмотреть открытки на cuddle.su
+                                            <ExternalLink className="w-3 h-3" />
+                                          </a>
                                         </div>
                                       )}
                                     </div>

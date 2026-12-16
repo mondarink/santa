@@ -95,6 +95,7 @@ import {
   buildOfferOutboundUrl,
   buildOrderEtaKeyboard,
   buildPvzStorageDeadlineKeyboard,
+  buildTicketPickupCardForRecipient,
   buildWavePartitions,
   buildWaveSummaryForParticipant,
   formatGiftStatusRussian,
@@ -2389,22 +2390,13 @@ async function startServer() {
     });
     for (const member of unlockable) {
       if (member.gift_status === 'picked_up') continue;
-      const recDistrict = normalizeDistrictId(member.district, Number(member.building));
-      const mpLabel = formatMarketplaceLabel(member.order_marketplace);
-      const pvz = member.order_pvz_address || 'ПВЗ по заказу';
+      const ticket = buildTicketPickupCardForRecipient(member);
       await notifyParticipant({
         participantId: member.id,
-        title: '🔓 Организатор открыл готовые коды вашей волны!',
-        body:
-          `• ПВЗ: ${mpLabel} · ${getShortPvzLabel(pvz, recDistrict)}\n` +
-          (member.pickup_code_text ? `• Код выдачи: ${member.pickup_code_text}\n` : '') +
-          `\nПокажите код или QR-код сотруднику ПВЗ и нажмите «✅ Я забрал подарок!» после получения.`,
-        qrImageDataUrl: member.pickup_qr_image,
-        buttons: [
-          [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
-          [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
-          [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
-        ],
+        title: '🔓 Организатор открыл готовые коды вашей волны — забирайте подарки!',
+        body: ticket.caption,
+        qrImageDataUrl: ticket.cardImageDataUrl,
+        buttons: ticket.buttons,
       });
     }
     res.json(await buildAdminState());

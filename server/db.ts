@@ -81,6 +81,8 @@ export interface ParticipantRow {
   pvz_storage_deadline_date: string | null;
   pvz_storage_deadline_source: string | null;
   early_rescue_state: string | null;
+  code_sent_at: string | null;
+  picked_up_at: string | null;
   is_test: number | boolean;
   registered_at: string;
   is_demo: number | boolean;
@@ -415,6 +417,8 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS pvz_storage_deadline_date TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS pvz_storage_deadline_source TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS early_rescue_state TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS code_sent_at TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS picked_up_at TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS is_test INTEGER NOT NULL DEFAULT 0;
       UPDATE participants SET building = 8, district = 'svetly' WHERE building = 108;
       UPDATE participants SET district = 'svetly' WHERE building BETWEEN 1 AND 12 AND district <> 'svetly';
@@ -546,6 +550,8 @@ export async function initDatabase(): Promise<void> {
         pvz_storage_deadline_date TEXT,
         pvz_storage_deadline_source TEXT,
         early_rescue_state TEXT,
+        code_sent_at TEXT,
+        picked_up_at TEXT,
         is_test INTEGER NOT NULL DEFAULT 0,
         registered_at TEXT NOT NULL,
         is_demo INTEGER NOT NULL DEFAULT 0
@@ -645,6 +651,8 @@ export async function initDatabase(): Promise<void> {
       'pvz_storage_deadline_date TEXT',
       'pvz_storage_deadline_source TEXT',
       'early_rescue_state TEXT',
+      'code_sent_at TEXT',
+      'picked_up_at TEXT',
       'is_test INTEGER NOT NULL DEFAULT 0',
     ];
     for (const colDef of extraCols) {
@@ -1288,17 +1296,30 @@ export async function updateParticipantGiftStatus(
   issueNote: string | null,
   coveredByReserveId: string | null,
 ): Promise<void> {
+  const nowIso = new Date().toISOString();
   if (DB_ENGINE === 'postgres') {
     await getPg().query(
-      'UPDATE participants SET gift_status = $1, issue_note = $2, covered_by_reserve_id = $3 WHERE id = $4',
-      [giftStatus, issueNote, coveredByReserveId, id],
+      `UPDATE participants
+       SET gift_status = $1,
+           issue_note = $2,
+           covered_by_reserve_id = $3,
+           code_sent_at = CASE WHEN $1 = 'code_sent' THEN COALESCE(code_sent_at, $4) ELSE code_sent_at END,
+           picked_up_at = CASE WHEN $1 = 'picked_up' THEN COALESCE(picked_up_at, $4) ELSE picked_up_at END
+       WHERE id = $5`,
+      [giftStatus, issueNote, coveredByReserveId, nowIso, id],
     );
   } else {
     getSqlite()
       .prepare(
-        'UPDATE participants SET gift_status = ?, issue_note = ?, covered_by_reserve_id = ? WHERE id = ?',
+        `UPDATE participants
+         SET gift_status = ?,
+             issue_note = ?,
+             covered_by_reserve_id = ?,
+             code_sent_at = CASE WHEN ? = 'code_sent' THEN COALESCE(code_sent_at, ?) ELSE code_sent_at END,
+             picked_up_at = CASE WHEN ? = 'picked_up' THEN COALESCE(picked_up_at, ?) ELSE picked_up_at END
+         WHERE id = ?`,
       )
-      .run(giftStatus, issueNote, coveredByReserveId, id);
+      .run(giftStatus, issueNote, coveredByReserveId, giftStatus, nowIso, giftStatus, nowIso, id);
   }
 }
 
@@ -1839,6 +1860,7 @@ export async function releaseSingleRescueMember(params: {
     await getPg().query(
       `UPDATE participants
        SET wave_unlocked_at = COALESCE(wave_unlocked_at, $1),
+           code_sent_at = CASE WHEN gift_status = 'picked_up' THEN code_sent_at ELSE $1 END,
            gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'code_sent' END,
            fresh_code_requested_at = NULL
        WHERE id = $2`,
@@ -1849,11 +1871,12 @@ export async function releaseSingleRescueMember(params: {
       .prepare(
         `UPDATE participants
          SET wave_unlocked_at = COALESCE(wave_unlocked_at, ?),
+             code_sent_at = CASE WHEN gift_status = 'picked_up' THEN code_sent_at ELSE ? END,
              gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'code_sent' END,
              fresh_code_requested_at = NULL
          WHERE id = ?`,
       )
-      .run(params.unlockedAt, params.recipientId);
+      .run(params.unlockedAt, params.unlockedAt, params.recipientId);
   }
 }
 
@@ -1891,33 +1914,37 @@ export async function saveGiftPickupCode(params: {
   codeText: string | null;
   qrImage: string | null;
 }): Promise<void> {
+  const nowIso = new Date().toISOString();
   if (DB_ENGINE === 'postgres') {
     await getPg().query(
       `UPDATE participants
        SET gift_status = 'code_sent',
+           code_sent_at = $4,
            pickup_code_text = COALESCE($1, pickup_code_text),
            pickup_qr_image = COALESCE($2, pickup_qr_image)
        WHERE id = $3`,
-      [params.codeText, params.qrImage, params.recipientId],
+      [params.codeText, params.qrImage, params.recipientId, nowIso],
     );
   } else {
     getSqlite()
       .prepare(
         `UPDATE participants
          SET gift_status = 'code_sent',
+             code_sent_at = ?,
              pickup_code_text = COALESCE(?, pickup_code_text),
              pickup_qr_image = COALESCE(?, pickup_qr_image)
          WHERE id = ?`,
       )
-      .run(params.codeText, params.qrImage, params.recipientId);
+      .run(nowIso, params.codeText, params.qrImage, params.recipientId);
   }
 }
 
 export async function markGiftPickedUp(recipientId: string): Promise<void> {
+  const nowIso = new Date().toISOString();
   if (DB_ENGINE === 'postgres') {
     await getPg().query(
-      `UPDATE participants SET gift_status = 'picked_up', issue_note = NULL WHERE id = $1`,
-      [recipientId],
+      `UPDATE participants SET gift_status = 'picked_up', picked_up_at = COALESCE(picked_up_at, $2), issue_note = NULL WHERE id = $1`,
+      [recipientId, nowIso],
     );
     await getPg().query(
       `UPDATE participants
@@ -1928,8 +1955,10 @@ export async function markGiftPickedUp(recipientId: string): Promise<void> {
     );
   } else {
     getSqlite()
-      .prepare(`UPDATE participants SET gift_status = 'picked_up', issue_note = NULL WHERE id = ?`)
-      .run(recipientId);
+      .prepare(
+        `UPDATE participants SET gift_status = 'picked_up', picked_up_at = COALESCE(picked_up_at, ?), issue_note = NULL WHERE id = ?`,
+      )
+      .run(nowIso, recipientId);
     getSqlite()
       .prepare(
         `UPDATE participants
@@ -1944,12 +1973,12 @@ export async function markGiftPickedUp(recipientId: string): Promise<void> {
 export async function markCodeInvalidByRecipient(recipientId: string): Promise<void> {
   if (DB_ENGINE === 'postgres') {
     await getPg().query(
-      `UPDATE participants SET gift_status = 'pickup_day_chosen' WHERE id = $1`,
+      `UPDATE participants SET gift_status = 'pickup_day_chosen', code_sent_at = NULL WHERE id = $1`,
       [recipientId],
     );
   } else {
     getSqlite()
-      .prepare(`UPDATE participants SET gift_status = 'pickup_day_chosen' WHERE id = ?`)
+      .prepare(`UPDATE participants SET gift_status = 'pickup_day_chosen', code_sent_at = NULL WHERE id = ?`)
       .run(recipientId);
   }
 }
@@ -2226,6 +2255,7 @@ export async function unlockWaveMembers(params: {
     await getPg().query(
       `UPDATE participants
        SET wave_unlocked_at = COALESCE(wave_unlocked_at, $1),
+           code_sent_at = CASE WHEN gift_status = 'picked_up' THEN code_sent_at ELSE $1 END,
            gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'code_sent' END,
            fresh_code_requested_at = NULL
        WHERE id = ANY($2)`,
@@ -2235,12 +2265,13 @@ export async function unlockWaveMembers(params: {
     const stmt = getSqlite().prepare(
       `UPDATE participants
        SET wave_unlocked_at = COALESCE(wave_unlocked_at, ?),
+           code_sent_at = CASE WHEN gift_status = 'picked_up' THEN code_sent_at ELSE ? END,
            gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'code_sent' END,
            fresh_code_requested_at = NULL
        WHERE id = ?`,
     );
     for (const id of params.memberIds) {
-      stmt.run(params.unlockedAt, id);
+      stmt.run(params.unlockedAt, params.unlockedAt, id);
     }
   }
 }
@@ -2258,6 +2289,7 @@ export async function resetWaveEscrowForTomorrow(params: {
            pickup_qr_image = NULL,
            wave_code_submitted_at = NULL,
            wave_unlocked_at = NULL,
+           code_sent_at = NULL,
            fresh_code_requested_at = NULL,
            wave_agreed_date = $1,
            pickup_target_date = $1,
@@ -2274,6 +2306,7 @@ export async function resetWaveEscrowForTomorrow(params: {
            pickup_qr_image = NULL,
            wave_code_submitted_at = NULL,
            wave_unlocked_at = NULL,
+           code_sent_at = NULL,
            fresh_code_requested_at = NULL,
            wave_agreed_date = ?,
            pickup_target_date = ?,
@@ -2296,6 +2329,7 @@ export async function clearWaveEscrowOnly(waveGroupId: string): Promise<void> {
            pickup_qr_image = NULL,
            wave_code_submitted_at = NULL,
            wave_unlocked_at = NULL,
+           code_sent_at = NULL,
            fresh_code_requested_at = NULL,
            gift_status = CASE WHEN gift_status IN ('code_sent') THEN 'pickup_day_chosen' ELSE gift_status END
        WHERE wave_group_id = $1 AND is_excluded = 0`,
@@ -2309,6 +2343,7 @@ export async function clearWaveEscrowOnly(waveGroupId: string): Promise<void> {
              pickup_qr_image = NULL,
              wave_code_submitted_at = NULL,
              wave_unlocked_at = NULL,
+             code_sent_at = NULL,
              fresh_code_requested_at = NULL,
              gift_status = CASE WHEN gift_status IN ('code_sent') THEN 'pickup_day_chosen' ELSE gift_status END
          WHERE wave_group_id = ? AND is_excluded = 0`,
@@ -2326,6 +2361,7 @@ export async function markFreshCodeRequested(
       `UPDATE participants
        SET gift_status = 'pickup_day_chosen',
            fresh_code_requested_at = $1,
+           code_sent_at = NULL,
            pickup_code_text = NULL,
            pickup_qr_image = NULL
        WHERE id = $2`,
@@ -2337,6 +2373,7 @@ export async function markFreshCodeRequested(
         `UPDATE participants
          SET gift_status = 'pickup_day_chosen',
              fresh_code_requested_at = ?,
+             code_sent_at = NULL,
              pickup_code_text = NULL,
              pickup_qr_image = NULL
          WHERE id = ?`,
@@ -2359,6 +2396,7 @@ export async function clearFreshCodeRequestedAndSave(params: {
            pickup_qr_image = COALESCE($2, pickup_qr_image),
            wave_code_submitted_at = COALESCE(wave_code_submitted_at, $3),
            wave_unlocked_at = COALESCE(wave_unlocked_at, $3),
+           code_sent_at = $3,
            fresh_code_requested_at = NULL,
            issue_note = NULL
        WHERE id = $4`,
@@ -2373,11 +2411,12 @@ export async function clearFreshCodeRequestedAndSave(params: {
              pickup_qr_image = COALESCE(?, pickup_qr_image),
              wave_code_submitted_at = COALESCE(wave_code_submitted_at, ?),
              wave_unlocked_at = COALESCE(wave_unlocked_at, ?),
+             code_sent_at = ?,
              fresh_code_requested_at = NULL,
              issue_note = NULL
          WHERE id = ?`,
       )
-      .run(params.codeText, params.qrImage, nowIso, nowIso, params.recipientId);
+      .run(params.codeText, params.qrImage, nowIso, nowIso, nowIso, params.recipientId);
   }
 }
 

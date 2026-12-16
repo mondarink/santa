@@ -39,7 +39,7 @@ function formatCodeDisplay(code: string | null | undefined): string {
   if (/^\d{5,6}$/.test(clean)) {
     return clean.length === 5 ? `${clean.slice(0, 3)} ${clean.slice(3)}` : `${clean.slice(0, 3)} ${clean.slice(3)}`;
   }
-  return truncateText(clean, 14);
+  return truncateText(clean, 24);
 }
 
 /** Deterministic decorative QR pattern for sample previews or when no QR screenshot was uploaded */
@@ -92,6 +92,89 @@ function buildSampleQrMatrix(seedText: string, sizePx: number, x0: number, y0: n
   return rects.join('');
 }
 
+function parseDataUrlImageDimensions(
+  dataUrl: string | null | undefined,
+): { width: number; height: number } | null {
+  if (!dataUrl) return null;
+  const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl.trim());
+  if (!m) return null;
+  const buf = Buffer.from(m[2], 'base64');
+
+  // PNG
+  if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    const w = buf.readUInt32BE(16);
+    const h = buf.readUInt32BE(20);
+    if (w > 0 && h > 0) return { width: w, height: h };
+  }
+
+  // WebP
+  if (
+    buf.length >= 30 &&
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    const chunk = buf.toString('ascii', 12, 16);
+    if (chunk === 'VP8 ' && buf.length >= 30) {
+      const w = buf.readUInt16LE(26) & 0x3fff;
+      const h = buf.readUInt16LE(28) & 0x3fff;
+      if (w > 0 && h > 0) return { width: w, height: h };
+    }
+    if (chunk === 'VP8L' && buf.length >= 25) {
+      const bits = buf.readUInt32LE(21);
+      const w = (bits & 0x3fff) + 1;
+      const h = ((bits >> 14) & 0x3fff) + 1;
+      if (w > 0 && h > 0) return { width: w, height: h };
+    }
+    if (chunk === 'VP8X' && buf.length >= 30) {
+      const w = (buf[24] | (buf[25] << 8) | (buf[26] << 16)) + 1;
+      const h = (buf[27] | (buf[28] << 8) | (buf[29] << 16)) + 1;
+      if (w > 0 && h > 0) return { width: w, height: h };
+    }
+  }
+
+  // JPEG SOF markers
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i + 4 < buf.length) {
+      if (buf[i] !== 0xff) {
+        i++;
+        continue;
+      }
+      while (i < buf.length && buf[i] === 0xff) i++;
+      if (i >= buf.length) break;
+      const marker = buf[i];
+      i++;
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (i + 1 >= buf.length) break;
+      const segLen = buf.readUInt16BE(i);
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        if (i + 7 < buf.length) {
+          const h = buf.readUInt16BE(i + 3);
+          const w = buf.readUInt16BE(i + 5);
+          if (w > 0 && h > 0) return { width: w, height: h };
+        }
+        break;
+      }
+      if (segLen < 2) break;
+      i += segLen;
+    }
+  }
+
+  return null;
+}
+
+function getSafeImageDataUrl(qrImageDataUrl: string | null | undefined): string | null {
+  return qrImageDataUrl && /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(qrImageDataUrl.trim())
+    ? qrImageDataUrl.trim()
+    : null;
+}
+
 function buildQrBlock(params: {
   x: number;
   y: number;
@@ -102,10 +185,7 @@ function buildQrBlock(params: {
   const { x, y, size, qrImageDataUrl, seedText } = params;
   const pad = 8;
   const inner = size - pad * 2;
-  const safeHref =
-    qrImageDataUrl && /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(qrImageDataUrl)
-      ? qrImageDataUrl
-      : null;
+  const safeHref = getSafeImageDataUrl(qrImageDataUrl);
 
   return `
     <rect x="${x}" y="${y}" width="${size}" height="${size}" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2" />
@@ -146,14 +226,80 @@ export function buildPickupCardSvg(params: PickupCardRenderParams): string {
 
   if (params.variant === 'ticket') {
     const W = 440;
-    const H = 490;
     const badgeText = `ТАЛОН ВЫДАЧИ · ${dayStr.toUpperCase()}`;
     const badgeWidth = Math.min(350, Math.max(160, Math.round(badgeText.length * 6.3 + 30)));
+    const safeImgHref = getSafeImageDataUrl(params.qrImageDataUrl);
+    const hasNumericCode = Boolean(params.codeText && params.codeText.trim());
+
+    let mainAreaSvg = '';
+    let dy = 0;
+
+    if (safeImgHref) {
+      // Real uploaded screenshot (Ozon wide barcode, WB square QR, or tall full-phone screenshot):
+      // Render FULL WIDTH (372 SVG = 744 PNG px) with height adapted to its real aspect ratio!
+      const dims = parseDataUrlImageDimensions(safeImgHref);
+      const aspect = dims ? dims.height / dims.width : 0.72;
+      const boxW = 372;
+      const pad = 10;
+      const innerW = boxW - pad * 2;
+      const innerH =
+        aspect >= 1.25
+          ? Math.min(640, Math.max(250, Math.round(innerW * aspect)))
+          : aspect >= 0.88
+            ? 230
+            : Math.max(150, Math.round(innerW * aspect));
+      const boxH = innerH + pad * 2;
+      const stripCodeFontSize =
+        codeDisplay.length <= 10 ? 19 : codeDisplay.length <= 18 ? 15.5 : 13;
+      const stripLetterSpacing = codeDisplay.length <= 10 ? '1.2' : '0.4';
+
+      const optionalCodeStrip = hasNumericCode
+        ? `
+  <rect x="34" y="${120 + boxH + 10}" width="372" height="50" rx="14" fill="#FAF8F4" stroke="#E7E2D8" stroke-width="1" />
+  <text x="50" y="${120 + boxH + 29}" font-family="${FONT}" font-size="9.5" font-weight="700" fill="#64748B">ЦИФРОВОЙ КОД</text>
+  <text x="50" y="${120 + boxH + 49}" font-family="${FONT}" font-size="${stripCodeFontSize}" font-weight="800" fill="#181412" letter-spacing="${stripLetterSpacing}">${escapeXml(codeDisplay)}</text>
+  <rect x="266" y="${120 + boxH + 21}" width="126" height="28" rx="9" fill="${mpSoftBg}" />
+  <text x="329" y="${120 + boxH + 38.5}" text-anchor="middle" font-family="${FONT}" font-size="10" font-weight="800" fill="${mpSoftText}">${escapeXml(mpShort)} · на кассе</text>`
+        : '';
+
+      const extraCodeH = hasNumericCode ? 60 : 0;
+      dy = 120 + boxH + extraCodeH - 256;
+
+      mainAreaSvg = `
+  <rect x="34" y="120" width="${boxW}" height="${boxH}" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2" />
+  <image x="${34 + pad}" y="${120 + pad}" width="${innerW}" height="${innerH}" href="${safeImgHref}" preserveAspectRatio="xMidYMid meet" />${optionalCodeStrip}`;
+    } else if (showQr) {
+      // Sample preview mode (when no real screenshot is supplied)
+      mainAreaSvg = `
+  <rect x="34" y="120" width="222" height="136" rx="16" fill="#FAF8F4" stroke="#E7E2D8" stroke-width="1" />
+  <text x="48" y="142" font-family="${FONT}" font-size="10" font-weight="700" fill="#64748B">КОД ПОЛУЧЕНИЯ В ПВЗ</text>
+  <text x="48" y="186" font-family="${FONT}" font-size="34" font-weight="800" fill="#181412" letter-spacing="1.5">${escapeXml(codeDisplay)}</text>
+  <rect x="48" y="206" width="194" height="28" rx="9" fill="${mpSoftBg}" />
+  <text x="145" y="223.5" text-anchor="middle" font-family="${FONT}" font-size="10" font-weight="800" fill="${mpSoftText}">${escapeXml(mpName)} · покажите на кассе</text>
+
+  ${buildQrBlock({
+    x: 270,
+    y: 120,
+    size: 136,
+    qrImageDataUrl: null,
+    seedText: `${nick}:${codeDisplay}`,
+  })}`;
+    } else {
+      // Digits-only mode (hideQrIfEmpty: true and no screenshot uploaded)
+      mainAreaSvg = `
+  <rect x="34" y="120" width="372" height="136" rx="16" fill="#FAF8F4" stroke="#E7E2D8" stroke-width="1" />
+  <text x="${W / 2}" y="144" text-anchor="middle" font-family="${FONT}" font-size="10" font-weight="700" fill="#64748B">ЦИФРОВОЙ КОД ПОЛУЧЕНИЯ В ПВЗ</text>
+  <text x="${W / 2}" y="190" text-anchor="middle" font-family="${FONT}" font-size="40" font-weight="800" fill="#181412" letter-spacing="2.4">${escapeXml(codeDisplay)}</text>
+  <rect x="110" y="210" width="220" height="28" rx="9" fill="${mpSoftBg}" />
+  <text x="${W / 2}" y="227.5" text-anchor="middle" font-family="${FONT}" font-size="10.5" font-weight="800" fill="${mpSoftText}">${escapeXml(mpName)} · назовите код на кассе</text>`;
+    }
+
+    const H = 490 + dy;
     return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
   <rect x="0" y="0" width="${W}" height="${H}" fill="#F6F3EC" />
-  <rect x="17" y="19" width="406" height="454" rx="22" fill="#181412" opacity="0.06" />
-  <rect x="16" y="16" width="408" height="454" rx="22" fill="#FFFFFF" stroke="#E7E2D8" stroke-width="1.2" />
+  <rect x="17" y="19" width="406" height="${454 + dy}" rx="22" fill="#181412" opacity="0.06" />
+  <rect x="16" y="16" width="408" height="${454 + dy}" rx="22" fill="#FFFFFF" stroke="#E7E2D8" stroke-width="1.2" />
 
   <!-- Coral Festive Header -->
   <path d="M 16 38 Q 16 16 38 16 L 402 16 Q 424 16 424 38 L 424 102 L 16 102 Z" fill="#D92638" />
@@ -167,42 +313,30 @@ export function buildPickupCardSvg(params: PickupCardRenderParams): string {
   <text x="34" y="72" font-family="${FONT}" font-size="19" font-weight="800" fill="#FFFFFF">Сегодня за подарком!</text>
   <text x="34" y="90" font-family="${FONT}" font-size="10.5" font-weight="500" fill="#FFE4E6">Для ${escapeXml(nick)} · ${escapeXml(waveTag)} — все коды открыты</text>
 
-  <!-- Code & QR Main Area -->
-  <rect x="34" y="120" width="222" height="136" rx="16" fill="#FAF8F4" stroke="#E7E2D8" stroke-width="1" />
-  <text x="48" y="142" font-family="${FONT}" font-size="10" font-weight="700" fill="#64748B">КОД ПОЛУЧЕНИЯ В ПВЗ</text>
-  <text x="48" y="186" font-family="${FONT}" font-size="34" font-weight="800" fill="#181412" letter-spacing="1.5">${escapeXml(codeDisplay)}</text>
-  <rect x="48" y="206" width="194" height="28" rx="9" fill="${mpSoftBg}" />
-  <text x="145" y="223.5" text-anchor="middle" font-family="${FONT}" font-size="10" font-weight="800" fill="${mpSoftText}">${escapeXml(mpName)} · покажите на кассе</text>
-
-  ${buildQrBlock({
-    x: 270,
-    y: 120,
-    size: 136,
-    qrImageDataUrl: params.qrImageDataUrl,
-    seedText: `${nick}:${codeDisplay}`,
-  })}
+  <!-- Code & QR/Barcode Main Area -->
+  ${mainAreaSvg}
 
   <!-- Perforation line with ticket notches -->
-  <circle cx="16" cy="278" r="11" fill="#F6F3EC" />
-  <circle cx="424" cy="278" r="11" fill="#F6F3EC" />
-  <line x1="34" y1="278" x2="406" y2="278" stroke="#CBD5E1" stroke-width="1.4" stroke-dasharray="6 5" />
+  <circle cx="16" cy="${278 + dy}" r="11" fill="#F6F3EC" />
+  <circle cx="424" cy="${278 + dy}" r="11" fill="#F6F3EC" />
+  <line x1="34" y1="${278 + dy}" x2="406" y2="${278 + dy}" stroke="#CBD5E1" stroke-width="1.4" stroke-dasharray="6 5" />
 
   <!-- Address Block -->
-  <text x="34" y="306" font-family="${FONT}" font-size="10" font-weight="700" fill="#64748B">КУДА ИДТИ (АДРЕС ПВЗ)</text>
-  <rect x="34" y="315" width="372" height="58" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
-  <rect x="48" y="328" width="44" height="22" rx="7" fill="${mpBg}" />
-  <text x="70" y="342.5" text-anchor="middle" font-family="${FONT}" font-size="10" font-weight="800" fill="#FFFFFF">${escapeXml(mpShort)}</text>
-  <text x="102" y="343" font-family="${FONT}" font-size="13" font-weight="800" fill="#181412">${escapeXml(pvzLine)}</text>
-  ${buildClockIcon(48, 355, '#64748B')}
-  <text x="66" y="365.5" font-family="${FONT}" font-size="10" font-weight="600" fill="#475569">Режим работы ПВЗ: ${escapeXml(hours)}</text>
+  <text x="34" y="${306 + dy}" font-family="${FONT}" font-size="10" font-weight="700" fill="#64748B">КУДА ИДТИ (АДРЕС ПВЗ)</text>
+  <rect x="34" y="${315 + dy}" width="372" height="58" rx="14" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+  <rect x="48" y="${328 + dy}" width="44" height="22" rx="7" fill="${mpBg}" />
+  <text x="70" y="${342.5 + dy}" text-anchor="middle" font-family="${FONT}" font-size="10" font-weight="800" fill="#FFFFFF">${escapeXml(mpShort)}</text>
+  <text x="102" y="${343 + dy}" font-family="${FONT}" font-size="13" font-weight="800" fill="#181412">${escapeXml(pvzLine)}</text>
+  ${buildClockIcon(48, 355 + dy, '#64748B')}
+  <text x="66" y="${365.5 + dy}" font-family="${FONT}" font-size="10" font-weight="600" fill="#475569">Режим работы ПВЗ: ${escapeXml(hours)}</text>
 
   <!-- Only Today Warning -->
-  <rect x="34" y="388" width="372" height="58" rx="14" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.1" />
-  <text x="50" y="408" font-family="${FONT}" font-size="11" font-weight="800" fill="#92400E">Важно: код действует только сегодня!</text>
-  <text x="50" y="424" font-family="${FONT}" font-size="9.8" font-weight="500" fill="#78350F">На WB и Ozon код меняется каждые сутки. Если пойдёте завтра —</text>
-  <text x="50" y="437" font-family="${FONT}" font-size="9.8" font-weight="500" fill="#78350F">спокойно дома нажмите «Нужен свежий код».</text>
+  <rect x="34" y="${388 + dy}" width="372" height="58" rx="14" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.1" />
+  <text x="50" y="${408 + dy}" font-family="${FONT}" font-size="11" font-weight="800" fill="#92400E">Важно: код действует только сегодня!</text>
+  <text x="50" y="${424 + dy}" font-family="${FONT}" font-size="9.8" font-weight="500" fill="#78350F">На WB и Ozon код меняется каждые сутки. Если пойдёте завтра —</text>
+  <text x="50" y="${437 + dy}" font-family="${FONT}" font-size="9.8" font-weight="500" fill="#78350F">спокойно дома нажмите «Нужен свежий код».</text>
 
-  <text x="${W / 2}" y="462" text-anchor="middle" font-family="${FONT}" font-size="9" font-weight="600" fill="#94A3B8">После получения нажмите в боте или на сайте «Я забрал подарок!»</text>
+  <text x="${W / 2}" y="${462 + dy}" text-anchor="middle" font-family="${FONT}" font-size="9" font-weight="600" fill="#94A3B8">После получения нажмите в боте или на сайте «Я забрал подарок!»</text>
 </svg>`;
   }
 

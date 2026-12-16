@@ -107,6 +107,7 @@ import type {
   WaveVoteChoice,
 } from '../src/types.ts';
 import { renderAnonymizedWaveCirclePngDataUrl } from './waveCirclePng.ts';
+import { renderPickupCardPngDataUrl } from './pickupCardPng.ts';
 
 const TG_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
 export const TELEGRAM_BOT_USERNAME = process.env.TELEGRAM_BOT_USERNAME?.trim() || null;
@@ -2403,7 +2404,7 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
           `Все выбрали день выдачи: ${agreedLabel}!\n\n` +
           `📌 Что делать сейчас (чем раньше — тем быстрее откроются подарки, ПВЗ до 21:00):\n` +
           `1. Проверьте, что на этом ПВЗ нет ваших личных заказов.\n` +
-          `2. Откройте приложение WB/Ozon ПРЯМО СЕЙЧАС (не берите старый скриншот, код меняется каждый день!) и отправьте свежий сегодняшний код кнопкой ниже.\n` +
+          `2. Откройте приложение WB/Ozon ПРЯМО СЕЙЧАС (не берите старый скриншот, код меняется каждый день!) и отправьте свежий скриншот QR-кода / штрих-кода (в приоритете — так удобнее на кассе) или цифры кнопкой ниже.\n` +
           `3. Как только все в группе сдадут коды — подарки откроются всем одновременно!`,
         buttons: [
           [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
@@ -3025,7 +3026,7 @@ export async function processSantaArrivedPvz(params: {
       participantId: santa.id,
       title: `🔑 Оба подарка в ПВЗ — отправьте код для ${freshRec.nick}!`,
       body:
-        `Вы отметили прибытие подарка для ${freshRec.nick}. Теперь, чтобы открылся ваш срочный подарок, отправьте свежий код выдачи для ${freshRec.nick}:`,
+        `Вы отметили прибытие подарка для ${freshRec.nick}. Теперь, чтобы открылся ваш срочный подарок, отправьте для ${freshRec.nick} свежий скриншот QR-кода / штрих-кода (в приоритете) или цифры:`,
       buttons: [[{ text: `🔑 Отправить код для ${freshRec.nick}`, action: 'santa_send_code' }]],
     });
   } else if (santaHasOwedEarlyRescue) {
@@ -3312,7 +3313,7 @@ export async function processRecipientChooseDay(params: {
         title: `Получатель ${rec.nick} заберёт подарок СЕГОДНЯ!`,
         body:
           `Сосед выбрал день: ${chosen.label} (${mpLabel}, ${pvz}).\n\n` +
-          `Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС (не используйте вчерашний скриншот — код обновляется каждый день!) и отправьте свежий код выдачи (цифры или скриншот QR) кнопкой ниже:`,
+          `Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС (не используйте вчерашний скриншот — код обновляется каждый день!) и пришлите свежий скриншот QR-кода / штрих-кода (в приоритете) или цифры кнопкой ниже:`,
         buttons: [
           [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
           [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
@@ -3342,6 +3343,108 @@ export async function processRecipientChooseDay(params: {
   }
 
   return { ok: true, dayLabel: chosen.label };
+}
+
+function toKrasnoyarskIsoDate(utcIso: string): string {
+  const ms = Date.parse(utcIso);
+  if (!Number.isFinite(ms)) return getKrasnoyarskTodayIso();
+  return new Date(ms + 7 * 3600_000).toISOString().slice(0, 10);
+}
+
+export function buildTicketPickupCardForRecipient(
+  member: ParticipantRow,
+  overrides?: {
+    codeText?: string | null;
+    qrImageDataUrl?: string | null;
+    extraCaption?: string | null;
+  },
+): {
+  cardImageDataUrl: string;
+  caption: string;
+  buttons: ButtonRows;
+} {
+  const recDistrict = normalizeDistrictId(member.district, Number(member.building));
+  const mp: MarketplaceType | null =
+    member.order_marketplace === 'ozon'
+      ? 'ozon'
+      : member.order_marketplace === 'wb'
+        ? 'wb'
+        : null;
+  const mpLabel = formatMarketplaceLabel(member.order_marketplace);
+  const pvz = member.order_pvz_address || 'ПВЗ по заказу';
+  const shortPvz = getShortPvzLabel(pvz, recDistrict);
+  const codeText =
+    overrides?.codeText !== undefined ? overrides.codeText : member.pickup_code_text;
+  const qrImage =
+    overrides?.qrImageDataUrl !== undefined
+      ? overrides.qrImageDataUrl
+      : member.pickup_qr_image;
+
+  const todayIso = getKrasnoyarskTodayIso();
+  const dayLabel =
+    member.pickup_day_label ||
+    (member.wave_agreed_date === todayIso
+      ? `Сегодня, ${formatShortRuDate(todayIso)}`
+      : formatShortRuDate(todayIso));
+
+  const waveLabel = member.wave_group_id
+    ? `${getDistrictMeta(recDistrict).shortName} · ${formatWaveLabelForAdmin(member.wave_group_id)}`
+    : getDistrictMeta(recDistrict).shortName;
+
+  const cardImageDataUrl = renderPickupCardPngDataUrl({
+    variant: 'ticket',
+    recipientNick: member.nick,
+    marketplace: mp,
+    pvzAddress: shortPvz,
+    pickupHours: '09:00–21:00',
+    dayLabel,
+    codeText,
+    qrImageDataUrl: qrImage,
+    waveLabel,
+    hideQrIfEmpty: true,
+  });
+
+  const caption =
+    `• ПВЗ: ${mpLabel} · ${shortPvz} (09:00–21:00)\n` +
+    (codeText ? `• Код выдачи: ${codeText}\n` : '') +
+    `\n⏳ Код действует ТОЛЬКО сегодня! Если пойдёте завтра — утром дома нажмите «Нужен свежий код».\n` +
+    `После получения нажмите «✅ Я забрал подарок!»` +
+    (overrides?.extraCaption || '');
+
+  const buttons: ButtonRows = [
+    [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+    [{ text: '🔁 Нужен свежий код (на другой день)', action: 'rec_bad_code' }],
+    [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
+  ];
+
+  return { cardImageDataUrl, caption, buttons };
+}
+
+export async function sendCuddlePromoIfEligible(participantId: string): Promise<boolean> {
+  const row = await getParticipantRowById(participantId);
+  if (!row || row.is_excluded || row.is_reserve_santa || row.issue_note) return false;
+  if (row.gift_status !== 'picked_up') return false;
+  if (!row.telegram_chat_id && !row.max_chat_id) return false;
+
+  const mask = parseRemindedMask(row.wave_reminded_mask);
+  if (mask.has('cuddle_promo_sent')) return false;
+  await appendWaveRemindedToken(row.id, 'cuddle_promo_sent');
+
+  await notifyParticipant({
+    participantId: row.id,
+    title: '💌 Понравился сюрприз в ПВЗ? Попробуйте Cuddle!',
+    body:
+      `Рады, что подарок дошёл и всё прошло отлично! Если вам понравилась сама идея неожиданного сюрприза через ПВЗ — загляните в мой второй сервис Cuddle (cuddle.su): «Открытки, которые обнимают» 💛\n\n` +
+      `• Напишем тёплую открытку от руки, запечатаем сургучом и отправим через Ozon в любой город РФ — у близкого человека неожиданно появится оплаченный заказ в ПВЗ (можно анонимно)\n` +
+      `• По Красноярску доставим курьером на следующий день, или мгновенно в TG/MAX за 5 минут\n` +
+      `• Текст составляем по вашим подсказкам о человеке (без шаблонов), цены — от 79 ₽\n\n` +
+      `Порадуйте близких или друзей тёплым приветом без повода:`,
+    buttons: [
+      [{ text: '💌 Посмотреть открытки на cuddle.su', url: 'https://cuddle.su' }],
+      ...MAIN_MENU_BUTTONS,
+    ],
+  });
+  return true;
 }
 
 export async function processSantaSendCode(params: {
@@ -3415,12 +3518,12 @@ export async function processSantaSendCode(params: {
   const cleanCode = params.codeText?.trim().slice(0, 60) || null;
   const cleanQr = params.qrImage?.trim() || null;
   if (!cleanCode && !cleanQr) {
-    return { ok: false, error: 'Укажите цифры кода выдачи или прикрепите скриншот QR-кода.' };
+    return { ok: false, error: 'Прикрепите скриншот QR-кода / штрих-кода (в приоритете) или укажите цифры кода выдачи.' };
   }
   if (!cleanQr && cleanCode && (cleanCode.match(/\d/g) ?? []).length < 4) {
     return {
       ok: false,
-      error: 'Введите корректный цифровой код выдачи (минимум 4 цифры из приложения WB/Ozon) или прикрепите скриншот QR-кода.',
+      error: 'Прикрепите скриншот QR-кода / штрих-кода (в приоритете) или введите корректные цифры кода выдачи (минимум 4 цифры из WB/Ozon).',
     };
   }
 
@@ -3442,41 +3545,24 @@ export async function processSantaSendCode(params: {
       await releaseSingleRescueMember({ recipientId: freshRec.id, unlockedAt: nowIso });
       await setParticipantEarlyRescueState(freshSanta.id, 'completed');
 
-      const santaDistrict = normalizeDistrictId(freshSanta.district, Number(freshSanta.building));
-      const santaMp = formatMarketplaceLabel(freshSanta.order_marketplace);
-      const santaPvz = freshSanta.order_pvz_address || 'ПВЗ';
+      const santaTicket = buildTicketPickupCardForRecipient(freshSanta, {
+        extraCaption: `\n\nВы сдали код для ${freshRec.nick}, а ваш Санта загрузил код для вас — оба подарка открыты одновременно!`,
+      });
       await notifyParticipant({
         participantId: freshSanta.id,
         title: '🔓 Взаимный обмен кодами выполнен — ваш срочный подарок открыт!',
-        body:
-          `Вы сдали код для ${freshRec.nick}, а ваш Санта уже загрузил код для вас — оба подарка открыты одновременно!\n\n` +
-          `• ПВЗ: ${santaMp} · ${getShortPvzLabel(santaPvz, santaDistrict)}\n` +
-          (freshSanta.pickup_code_text ? `• Ваш код выдачи: ${freshSanta.pickup_code_text}\n` : '') +
-          `\nПосле получения нажмите «✅ Я забрал подарок!»`,
-        qrImageDataUrl: freshSanta.pickup_qr_image,
-        buttons: [
-          [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
-          [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
-          [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
-        ],
+        body: santaTicket.caption,
+        qrImageDataUrl: santaTicket.cardImageDataUrl,
+        buttons: santaTicket.buttons,
       });
 
-      const recDist = normalizeDistrictId(freshRec.district, Number(freshRec.building));
-      const recMp = formatMarketplaceLabel(freshRec.order_marketplace);
-      const recPvz = freshRec.order_pvz_address || 'ПВЗ';
+      const recTicket = buildTicketPickupCardForRecipient(freshRec);
       await notifyParticipant({
         participantId: freshRec.id,
         title: '🔑 Код выдачи вашего подарка (досрочный обмен)!',
-        body:
-          `• ПВЗ: ${recMp} · ${getShortPvzLabel(recPvz, recDist)}\n` +
-          (freshRec.pickup_code_text ? `• Код выдачи: ${freshRec.pickup_code_text}\n` : '') +
-          `\nПосле получения нажмите «✅ Я забрал подарок!»`,
-        qrImageDataUrl: freshRec.pickup_qr_image,
-        buttons: [
-          [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
-          [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
-          [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
-        ],
+        body: recTicket.caption,
+        qrImageDataUrl: recTicket.cardImageDataUrl,
+        buttons: recTicket.buttons,
       });
 
       if (!freshSanta.is_test && !freshRec.is_test) {
@@ -3494,7 +3580,7 @@ export async function processSantaSendCode(params: {
         participantId: santaOfRescued.id,
         title: `⚡ ${freshSanta.nick} уже сдал код в сейф — отправьте код для него!`,
         body:
-          `${freshSanta.nick} честно загрузил свой код для ${freshRec.nick}. Чтобы срочный подарок для ${freshSanta.nick} не уехал обратно из ПВЗ, отправьте свежий код кнопкой ниже:`,
+          `${freshSanta.nick} честно загрузил свой код для ${freshRec.nick}. Чтобы срочный подарок для ${freshSanta.nick} не уехал обратно из ПВЗ, отправьте свежий скриншот QR-кода / штрих-кода (в приоритете) или цифры кнопкой ниже:`,
         buttons: [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
       });
     }
@@ -3524,38 +3610,27 @@ export async function processSantaSendCode(params: {
         await releaseSingleRescueMember({ recipientId: rec.id, unlockedAt: nowIso });
         if (!recOutgoing.wave_unlocked_at && recOutgoing.gift_status !== 'code_sent' && recOutgoing.gift_status !== 'picked_up') {
           await releaseSingleRescueMember({ recipientId: recOutgoing.id, unlockedAt: nowIso });
-          const outDist = normalizeDistrictId(recOutgoing.district, Number(recOutgoing.building));
+          const outTicket = buildTicketPickupCardForRecipient(recOutgoing);
           await notifyParticipant({
             participantId: recOutgoing.id,
             title: '🔑 Код выдачи вашего подарка!',
-            body:
-              `• ПВЗ: ${formatMarketplaceLabel(recOutgoing.order_marketplace)} · ${getShortPvzLabel(recOutgoing.order_pvz_address || 'ПВЗ', outDist)}\n` +
-              (recOutgoing.pickup_code_text ? `• Код выдачи: ${recOutgoing.pickup_code_text}\n` : '') +
-              `\nПосле получения нажмите «✅ Я забрал подарок!»`,
-            qrImageDataUrl: recOutgoing.pickup_qr_image,
-            buttons: [
-              [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
-              [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
-              [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
-            ],
+            body: outTicket.caption,
+            qrImageDataUrl: outTicket.cardImageDataUrl,
+            buttons: outTicket.buttons,
           });
         }
         await setParticipantEarlyRescueState(rec.id, 'completed');
-        const recDist = normalizeDistrictId(rec.district, Number(rec.building));
+        const recTicket = buildTicketPickupCardForRecipient(rec, {
+          codeText: cleanCode,
+          qrImageDataUrl: cleanQr,
+          extraCaption: `\n\nВы уже сдали код для ${recOutgoing.nick}, а ваш Санта загрузил код для вас — забирайте подарок!`,
+        });
         await notifyParticipant({
           participantId: rec.id,
           title: '🔓 Взаимный обмен — ваш срочный подарок открыт!',
-          body:
-            `Вы уже сдали код для ${recOutgoing.nick}, а ваш Санта загрузил код для вас — забирайте подарок!\n\n` +
-            `• ПВЗ: ${formatMarketplaceLabel(rec.order_marketplace)} · ${getShortPvzLabel(rec.order_pvz_address || 'ПВЗ', recDist)}\n` +
-            (cleanCode ? `• Код выдачи: ${cleanCode}\n` : '') +
-            `\nПосле получения нажмите «✅ Я забрал подарок!»`,
-          qrImageDataUrl: cleanQr,
-          buttons: [
-            [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
-            [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
-            [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
-          ],
+          body: recTicket.caption,
+          qrImageDataUrl: recTicket.cardImageDataUrl,
+          buttons: recTicket.buttons,
         });
         return { ok: true, mode: 'direct_sent' };
       }
@@ -3565,7 +3640,7 @@ export async function processSantaSendCode(params: {
         title: `🔐 Ваш Санта уже загрузил код от вашего срочного подарка!`,
         body:
           `Срок хранения вашего подарка скоро закончится, и ваш Санта уже сдал код в сейф.\n\n` +
-          `🛡️ Правило честного обмена: ваш подарок для ${recOutgoing?.nick || 'соседа'} тоже уже лежит в ПВЗ — отправьте сначала код для ${recOutgoing?.nick || 'него'}, и сразу после этого оба подарка откроются одновременно!`,
+          `🛡️ Правило честного обмена: ваш подарок для ${recOutgoing?.nick || 'соседа'} тоже уже лежит в ПВЗ — отправьте сначала свежий скриншот QR / штрих-кода (в приоритете) или код для ${recOutgoing?.nick || 'него'}, и сразу после этого оба подарка откроются одновременно!`,
         buttons: [
           [{ text: `🔑 Отправить код для ${recOutgoing?.nick || 'соседа'}`, action: 'santa_send_code' }],
         ],
@@ -3604,23 +3679,17 @@ export async function processSantaSendCode(params: {
       codeText: cleanCode,
       qrImage: cleanQr,
     });
-    const recDist = normalizeDistrictId(rec.district, Number(rec.building));
-    const mpLabel = formatMarketplaceLabel(rec.order_marketplace);
-    const pvz = rec.order_pvz_address || 'ПВЗ по заказу';
+    const rescueTicket = buildTicketPickupCardForRecipient(rec, {
+      codeText: cleanCode,
+      qrImageDataUrl: cleanQr,
+      extraCaption: '\n\n(Открыт досрочно вне волны, чтобы посылка не уехала обратно; не забудьте потом выдать код вашему получателю!)',
+    });
     await notifyParticipant({
       participantId: rec.id,
       title: '🚨 Досрочная выдача: срочно заберите подарок из ПВЗ!',
-      body:
-        `Срок хранения в ПВЗ подходит к концу, поэтому ваш код открыт досрочно вне волны!\n\n` +
-        `• ПВЗ: ${mpLabel} · ${getShortPvzLabel(pvz, recDist)}\n` +
-        (cleanCode ? `• Код выдачи: ${cleanCode}\n` : '') +
-        `\nПосле получения нажмите «✅ Я забрал подарок!» (и не забудьте потом выдать код вашему получателю!).`,
-      qrImageDataUrl: cleanQr,
-      buttons: [
-        [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
-        [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
-        [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
-      ],
+      body: rescueTicket.caption,
+      qrImageDataUrl: rescueTicket.cardImageDataUrl,
+      buttons: rescueTicket.buttons,
     });
     if (!santa.is_test && !rec.is_test) {
       void notifyAdminTelegram(
@@ -3685,7 +3754,7 @@ export async function processSantaSendCode(params: {
           title: `🔐 В вашей волне уже сдано кодов: ${submittedCount} из ${totalCount}`,
           body:
             `Один из участников уже загрузил код выдачи в сейф!\n` +
-            `Отправьте код для вашего получателя кнопкой ниже — и как только сдадут все ${totalCount} человек, подарки откроются одновременно!`,
+            `Отправьте для вашего получателя свежий скриншот QR-кода / штрих-кода (в приоритете) или цифры кнопкой ниже — и как только сдадут все ${totalCount} человек, подарки откроются одновременно!`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
             [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
@@ -3714,9 +3783,6 @@ export async function processSantaSendCode(params: {
     );
     for (const member of unlockedMembers) {
       if (member.gift_status === 'picked_up' || alreadyUnlockedIds.has(member.id)) continue;
-      const recDistrict = normalizeDistrictId(member.district, Number(member.building));
-      const mpLabel = formatMarketplaceLabel(member.order_marketplace);
-      const pvz = member.order_pvz_address || 'ПВЗ по заказу';
       const minorityNote =
         member.wave_vote &&
         ((member.wave_agreed_date === member.wave_day1_date && member.wave_vote === 'day2') ||
@@ -3724,20 +3790,16 @@ export async function processSantaSendCode(params: {
           ? '\n\n(Если вы голосуете за завтра и пойдёте завтра — завтра утром спокойно дома нажмите «Нужен свежий код», дожидаться на ПВЗ не нужно.)'
           : '';
 
+      const ticket = buildTicketPickupCardForRecipient(member, {
+        extraCaption: minorityNote || null,
+      });
+
       await notifyParticipant({
         participantId: member.id,
-        title: '🎉 Все участники волны сдали коды — забирайте подарки!',
-        body:
-          `• ПВЗ: ${mpLabel} · ${getShortPvzLabel(pvz, recDistrict)}\n` +
-          (member.pickup_code_text ? `• Код выдачи: ${member.pickup_code_text}\n` : '') +
-          `\nПокажите код или QR-код сотруднику ПВЗ и нажмите «✅ Я забрал подарок!» после получения.` +
-          minorityNote,
-        qrImageDataUrl: member.pickup_qr_image,
-        buttons: [
-          [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
-          [{ text: '🔁 Нужен свежий код (на другой день)', action: 'rec_bad_code' }],
-          [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
-        ],
+        title: '🎉 Все участники волны сдали коды — сегодня за подарком!',
+        body: ticket.caption,
+        qrImageDataUrl: ticket.cardImageDataUrl,
+        buttons: ticket.buttons,
       });
     }
 
@@ -3763,21 +3825,17 @@ export async function processSantaSendCode(params: {
   const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
   const mpLabel = formatMarketplaceLabel(rec.order_marketplace);
   const pvz = rec.order_pvz_address || 'ПВЗ по заказу';
+  const freshTicket = buildTicketPickupCardForRecipient(rec, {
+    codeText: cleanCode,
+    qrImageDataUrl: cleanQr,
+  });
 
   await notifyParticipant({
     participantId: rec.id,
     title: '🔑 Свежий код выдачи вашего подарка!',
-    body:
-      `• ПВЗ: ${mpLabel} · ${getShortPvzLabel(pvz, recDistrict)}\n` +
-      (cleanCode ? `• Код выдачи: ${cleanCode}\n` : '') +
-      `\nПокажите код или QR-код сотруднику ПВЗ и заберите подарок.\n` +
-      `После получения нажмите кнопку «✅ Я забрал подарок!» ниже:`,
-    qrImageDataUrl: cleanQr,
-    buttons: [
-      [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
-      [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
-      [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
-    ],
+    body: freshTicket.caption,
+    qrImageDataUrl: freshTicket.cardImageDataUrl,
+    buttons: freshTicket.buttons,
   });
 
   if (!santa.is_test && !rec.is_test) {
@@ -3933,6 +3991,14 @@ export async function processRecipientThankYou(params: {
     ).catch(() => {});
   }
 
+  if (!rec.is_test && !rec.issue_note) {
+    setTimeout(() => {
+      void sendCuddlePromoIfEligible(rec.id).catch((err) => {
+        console.warn('[Cuddle promo] Delayed send error:', err);
+      });
+    }, 2500);
+  }
+
   return { ok: true };
 }
 
@@ -3965,7 +4031,7 @@ export async function processRecipientBadCode(recipientId: string): Promise<{ ok
       title: `🔄 Сосед ${rec.nick} сегодня идёт в ПВЗ — нужен свежий код`,
       body:
         `Получатель ${rec.nick} запросил свежий код из дома перед походом в ПВЗ (${mpLabel}, ${pvz}).\n` +
-        `Откройте приложение ${mpLabel} и пришлите актуальный код выдачи (или скриншот QR) кнопкой ниже:`,
+        `Откройте приложение ${mpLabel} и пришлите свежий скриншот QR-кода / штрих-кода (в приоритете — его удобнее сканировать на кассе) или актуальные цифры кнопкой ниже:`,
       buttons: [
         [{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }],
         [{ text: '✅ Подарок уже забрали', action: 'santa_confirm_picked' }],
@@ -4224,7 +4290,7 @@ export async function runWaveSchedulerTick(options?: {
           title: '🔥 Срочно: до закрытия ПВЗ (21:00) осталось 2 часа!',
           body:
             `Вся ваша группа до сих пор не может забрать подарки, потому что не хватает только вашего кода для ${target.nick} (${mpLabel}, ${pvz})!\n\n` +
-            `Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС и отправьте свежий код — до закрытия ПВЗ (21:00) ещё успеете все!\n` +
+            `Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС и отправьте свежий скриншот QR / штрих-кода (в приоритете) или цифры — до закрытия ПВЗ (21:00) ещё успеете все!\n` +
             `(В 22:00 сегодняшние коды обнулятся на ночь, и вся группа потеряет день до завтра.)`,
           buttons: [
             [{ text: '🔑 Отправить код прямо сейчас', action: 'santa_send_code' }],
@@ -4239,7 +4305,7 @@ export async function runWaveSchedulerTick(options?: {
           title: '🚨 17:00 — вся группа ждёт только ваш код!',
           body:
             `Соседи из вашей группы уже отправили свои коды и ждут, пока приедет последний — ваш для ${target.nick} (${mpLabel}, ${pvz}).\n\n` +
-            `Рабочий день заканчивается, ПВЗ открыты до 21:00 — пожалуйста, откройте ${mpLabel} и скиньте свежий сегодняшний код прямо сейчас, чтобы все успели забрать подарки вечером!`,
+            `Рабочий день заканчивается, ПВЗ открыты до 21:00 — пожалуйста, откройте ${mpLabel} и скиньте свежий сегодняшний скриншот QR / штрих-кода (в приоритете) или цифры прямо сейчас, чтобы все успели забрать подарки вечером!`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
           ],
@@ -4253,7 +4319,7 @@ export async function runWaveSchedulerTick(options?: {
           title: '⏰ Уже почти 14:00 — не задерживайте всю группу!',
           body:
             `Остальные участники уже сдают коды, а вы ещё не отправили код для ${target.nick} (ПВЗ: ${pvz}).\n\n` +
-            `Откройте ${mpLabel} ПРЯМО СЕЙЧАС и отправьте свежий сегодняшний код — чем быстрее сдадите, тем скорее вся группа сможет забрать подарки сегодня днём!`,
+            `Откройте ${mpLabel} ПРЯМО СЕЙЧАС и отправьте свежий сегодняшний скриншот QR / штрих-кода (в приоритете) или цифры — чем быстрее сдадите, тем скорее вся группа сможет забрать подарки сегодня днём!`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
           ],
@@ -4266,7 +4332,7 @@ export async function runWaveSchedulerTick(options?: {
           participantId: santaForRec.id,
           title: '🔔 Полдень — вся группа ждёт ваш код выдачи!',
           body:
-            `Другие участники уже отправляют коды. Пожалуйста, откройте ${mpLabel} ПРЯМО СЕЙЧАС (не используйте старый скриншот — нужен сегодняшний код!) и отправьте для ${target.nick} (${pvz}). Чем быстрее сдадите, тем раньше откроются подарки!`,
+            `Другие участники уже отправляют коды. Пожалуйста, откройте ${mpLabel} ПРЯМО СЕЙЧАС (не используйте старый скриншот — нужен сегодняшний!) и отправьте свежий скриншот QR / штрих-кода (в приоритете) или цифры для ${target.nick} (${pvz}). Чем быстрее сдадите, тем раньше откроются подарки!`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
           ],
@@ -4280,7 +4346,7 @@ export async function runWaveSchedulerTick(options?: {
           title: `☀️ Доброе утро! Сегодня день выдачи вашей группы (${target.pickup_day_label || todayIso})`,
           body:
             `⚠️ Важно: на ПВЗ ${mpLabel} (${pvz}) не должно быть ваших личных заказов!\n\n` +
-            `Откройте приложение ${mpLabel} и отправьте свежий сегодняшний код (не берите вчерашний скриншот — коды меняются каждый день!).\n` +
+            `Откройте приложение ${mpLabel} и отправьте свежий сегодняшний скриншот QR-кода / штрих-кода (в приоритете — так быстрее и надёжнее на кассе) или цифры (не берите вчерашний скриншот — коды меняются каждый день!).\n` +
             `Чем раньше все сдадут коды, тем быстрее откроются подарки (ПВЗ работают до 21:00).`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
@@ -4419,7 +4485,7 @@ export async function runWaveSchedulerTick(options?: {
         await notifyParticipant({
           participantId: santa.id,
           title: `⏰ ${r.nick} уже 2 часа ждёт свежий код!`,
-          body: `Сосед запросил свежий код из дома перед выходом в ПВЗ. Пожалуйста, отправьте код как можно скорее кнопкой ниже:`,
+          body: `Сосед запросил свежий код из дома перед выходом в ПВЗ. Пожалуйста, отправьте свежий скриншот QR / штрих-кода (в приоритете) или цифры как можно скорее кнопкой ниже:`,
           buttons: [[{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }]],
         });
       }
@@ -4688,7 +4754,7 @@ export async function triggerPvzEarlyRescue(
         title: `🚨 Срочно: до конца хранения подарка для ${rec.nick} осталось ${daysLeftText} (до ${deadlineShort})`,
         body:
           `Волна ещё ждёт другие заказы, поэтому система автоматически включила безопасную досрочную выдачу для ${rec.nick} (${mpLabel} · ${shortPvz}).\n\n` +
-          `🛡️ Защита от обмана: мы НЕ покажем ваш код ${rec.nick}, пока ${rec.nick} сам не загрузит код от подарка для своего соседа (${recOutgoing.nick}). Отправьте свежий код кнопкой ниже:`,
+          `🛡️ Защита от обмана: мы НЕ покажем ваш код ${rec.nick}, пока ${rec.nick} сам не загрузит код от подарка для своего соседа (${recOutgoing.nick}). Отправьте свежий скриншот QR / штрих-кода (в приоритете) или цифры кнопкой ниже:`,
         buttons: [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
       });
     }
@@ -4709,7 +4775,7 @@ export async function triggerPvzEarlyRescue(
         title: `🚨 До возврата подарка для ${rec.nick} осталось ${daysLeftText} (до ${deadlineShort})`,
         body:
           `Чтобы подарок (${mpLabel} · ${shortPvz}) не уехал обратно на склад, система включила досрочную выдачу вне волны.\n\n` +
-          `Подарок, который дарит ${rec.nick}, ещё в пути, поэтому мы попросим его подтвердить обязательство выдать код по приезду. Отправьте свежий код кнопкой ниже:`,
+          `Подарок, который дарит ${rec.nick}, ещё в пути, поэтому мы попросим его подтвердить обязательство выдать код по приезду. Отправьте свежий скриншот QR / штрих-кода (в приоритете) или цифры кнопкой ниже:`,
         buttons: [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
       });
     }
@@ -4729,7 +4795,7 @@ export async function triggerPvzEarlyRescue(
         participantId: santaC.id,
         title: `🚨 Срочно: до конца хранения для ${rec.nick} осталось ${daysLeftText} (до ${deadlineShort})`,
         body:
-          `${rec.nick} свою часть уже выполнил(а). Чтобы подарок (${mpLabel} · ${shortPvz}) не уехал обратно, отправьте свежий код выдачи прямо сейчас кнопкой ниже — код сразу откроется получателю!`,
+          `${rec.nick} свою часть уже выполнил(а). Чтобы подарок (${mpLabel} · ${shortPvz}) не уехал обратно, отправьте свежий скриншот QR / штрих-кода (в приоритете) или цифры прямо сейчас кнопкой ниже — код сразу откроется получателю!`,
         buttons: [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
       });
     }
@@ -4804,7 +4870,7 @@ export async function runPvzStorageMonitorTick(): Promise<void> {
               title: `🔔 Подарок для ${recOutgoing.nick} уже в ПВЗ — отправьте код выдачи!`,
               body:
                 `Напоминаем: вы уже забрали свой подарок досрочно.\n` +
-                `Подарок для вашего получателя ${recOutgoing.nick} уже ждёт в ПВЗ — пожалуйста, откройте приложение и отправьте код выдачи кнопкой ниже:`,
+                `Подарок для вашего получателя ${recOutgoing.nick} уже ждёт в ПВЗ — пожалуйста, откройте приложение и отправьте свежий скриншот QR / штрих-кода (в приоритете) или цифры кнопкой ниже:`,
               buttons: [[{ text: `🔑 Отправить код для ${recOutgoing.nick}`, action: 'santa_send_code' }]],
             });
           }
@@ -4839,20 +4905,15 @@ export async function runPvzStorageMonitorTick(): Promise<void> {
         await appendWaveRemindedToken(rec.id, safetyToken);
         await setParticipantEarlyRescueState(rec.id, 'active_owed');
         await releaseSingleRescueMember({ recipientId: rec.id, unlockedAt: new Date().toISOString() });
-        const recDist = normalizeDistrictId(rec.district, Number(rec.building));
+        const safetyTicket = buildTicketPickupCardForRecipient(rec, {
+          extraCaption: `\n\nСегодня истекает срок хранения в ПВЗ (${formatShortRuDate(deadlineDate)}), поэтому код выдачи открыт автоматически — не забудьте потом отправить код вашему получателю!`,
+        });
         await notifyParticipant({
           participantId: rec.id,
           title: '🚨 ПОСЛЕДНИЙ ДЕНЬ ХРАНЕНИЯ В ПВЗ — забирайте подарок сегодня!',
-          body:
-            `Сегодня истекает срок хранения в ПВЗ (${formatShortRuDate(deadlineDate)}), поэтому код выдачи открыт автоматически!\n\n` +
-            `• ПВЗ: ${formatMarketplaceLabel(rec.order_marketplace)} · ${getShortPvzLabel(rec.order_pvz_address || 'ПВЗ', recDist)}\n` +
-            (rec.pickup_code_text ? `• Код выдачи: ${rec.pickup_code_text}\n` : '') +
-            `\nПосле получения нажмите «✅ Я забрал подарок!» и не забудьте потом отправить код своему получателю!`,
-          qrImageDataUrl: rec.pickup_qr_image,
-          buttons: [
-            [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
-            [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
-          ],
+          body: safetyTicket.caption,
+          qrImageDataUrl: safetyTicket.cardImageDataUrl,
+          buttons: safetyTicket.buttons,
         });
         void notifyAdminTelegram(
           `🚨 АВТО-СБРОС СЕЙФА В ПОСЛЕДНИЙ ДЕНЬ: ${rec.nick} (код открыт, чтобы посылка не уехала, обязательство на контроле).`,
@@ -4906,6 +4967,82 @@ export async function runPvzStorageMonitorTick(): Promise<void> {
   }
 }
 
+async function runPostPickupFollowupsTick(): Promise<void> {
+  const { hour } = getKrasnoyarskHourMinute();
+  // Send gentle reminders & promos only in Krasnoyarsk daytime (10:00–20:59)
+  if (hour < 10 || hour >= 21) return;
+
+  const allRows = await getAllParticipantRows();
+  const todayIso = getKrasnoyarskTodayIso();
+  const nowMs = Date.now();
+
+  for (const p of allRows) {
+    if (p.is_test || p.is_excluded || p.is_reserve_santa) continue;
+
+    // 1. Participant got their code, did NOT request fresh code for tomorrow, and hasn't tapped "Я забрал подарок!"
+    if (p.gift_status === 'code_sent' && !p.fresh_code_requested_at) {
+      const sentIso = p.code_sent_at || p.wave_unlocked_at;
+      const sentMs = sentIso ? Date.parse(sentIso) : NaN;
+      if (sentIso && Number.isFinite(sentMs)) {
+        const elapsedHours = (nowMs - sentMs) / 3600_000;
+        const sentDayIso = toKrasnoyarskIsoDate(sentIso);
+        const day2Iso = addDaysToIso(sentDayIso, 2);
+        const mask = parseRemindedMask(p.wave_reminded_mask);
+        const recDist = normalizeDistrictId(p.district, Number(p.building));
+        const mpLabel = formatMarketplaceLabel(p.order_marketplace);
+        const shortPvz = getShortPvzLabel(p.order_pvz_address || 'ПВЗ по заказу', recDist);
+
+        if (elapsedHours >= 48 && todayIso >= day2Iso) {
+          const token2 = `pickup_confirm_r2:${sentDayIso}`;
+          if (!mask.has(token2)) {
+            await appendWaveRemindedToken(p.id, token2);
+            await notifyParticipant({
+              participantId: p.id,
+              title: '🔔 Напоминание: вы уже забрали подарок из ПВЗ?',
+              body:
+                `Код выдачи приходил ${formatShortRuDate(sentDayIso)} (уже 2 дня назад), и вы не запрашивали свежий код.\n\n` +
+                `Если уже забрали посылку в ${mpLabel} (${shortPvz}) и просто забыли нажать кнопку — отметьте это прямо сейчас (Санте сразу придёт радостная отметка).\n` +
+                `А если ещё собираетесь зайти в ПВЗ — нажмите «Нужен свежий код», чтобы получить актуальный код на сегодня:`,
+              buttons: [
+                [{ text: '✅ Да, я забрал подарок!', action: 'rec_picked_up' }],
+                [{ text: '🔁 Нужен свежий код на сегодня', action: 'rec_bad_code' }],
+              ],
+            });
+          }
+        } else if (elapsedHours >= 24 && todayIso > sentDayIso) {
+          const token1 = `pickup_confirm_r1:${sentDayIso}`;
+          if (!mask.has(token1)) {
+            await appendWaveRemindedToken(p.id, token1);
+            await notifyParticipant({
+              participantId: p.id,
+              title: '🎁 Вы уже забрали свой подарок?',
+              body:
+                `Вчера (${formatShortRuDate(sentDayIso)}) открылся ваш код выдачи в ${mpLabel} (${shortPvz}), и вы не запрашивали замену.\n\n` +
+                `Если подарок уже у вас, но вы забыли отметить — нажмите «✅ Да, я забрал подарок!» ниже.\n` +
+                `А если забираете сегодня — нажмите «🔁 Нужен свежий код» (старый вчерашний код уже не подойдёт):`,
+              buttons: [
+                [{ text: '✅ Да, я забрал подарок!', action: 'rec_picked_up' }],
+                [{ text: '🔁 Нужен свежий код на сегодня', action: 'rec_bad_code' }],
+              ],
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    // 2. Participant picked up gift cleanly (no issue): send gentle cuddle.su promo once (~20 min after pickup if not sent after thank-you)
+    if (p.gift_status === 'picked_up' && !p.issue_note && p.picked_up_at) {
+      const pickedMs = Date.parse(p.picked_up_at);
+      if (!Number.isFinite(pickedMs) || nowMs - pickedMs < 20 * 60_000) continue;
+      const mask = parseRemindedMask(p.wave_reminded_mask);
+      if (!mask.has('cuddle_promo_sent')) {
+        await sendCuddlePromoIfEligible(p.id);
+      }
+    }
+  }
+}
+
 // Background scheduler for wave voting timeouts, 09:00/12:00/13:45/17:00/19:00 nudges & 22:00 reset, 19:30 evening, 4d delivery & 2h SLA
 let reminderLoopStarted = false;
 export function startPickupDayReminderLoop(): void {
@@ -4918,6 +5055,7 @@ export function startPickupDayReminderLoop(): void {
       await runPvzStorageMonitorTick();
       await runUnorderedOrderEscalationTick();
       await runWaitingRecipientReassuranceTick();
+      await runPostPickupFollowupsTick();
 
       // Legacy fallback for non-wave / Reserve Santa recipients
       const hour = getKrasnoyarskHour();
@@ -4939,7 +5077,7 @@ export function startPickupDayReminderLoop(): void {
           title: `Доброе утро! Сегодня ${rec.nick} идёт за подарком`,
           body:
             `Выбранный день получения (${rec.pickup_day_label || todayIso}) наступил! ПВЗ: ${mpLabel}, ${pvz}.\n\n` +
-            `Пожалуйста, откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС (не берите старый скриншот — нужен сегодняшний актуальный код!) и отправьте получателю свежий код выдачи:`,
+            `Пожалуйста, откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС (не берите старый скриншот — нужен сегодняшний актуальный!) и отправьте получателю свежий скриншот QR-кода / штрих-кода (в приоритете) или цифры:`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
             [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
@@ -5500,7 +5638,7 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         baseCard +
         `🔑 Пора отправить код выдачи (${rec.pickup_day_label || 'сегодня'} · ${mpLabel}, ${pvz})!\n` +
         storageLine +
-        `\n⚠️ Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС и возьмите СВЕЖИЙ сегодняшний код (если скриншотили раньше — он уже устарел!):`,
+        `\n⚠️ Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС: в приоритете пришлите свежий сегодняшний скриншот QR-кода / штрих-кода (если скриншотили раньше — он уже устарел!), либо цифры:`,
       buttons: [
         [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
         [{ text: '📆 Указать / продлить «Забрать до»', action: 'santa_edit_storage' }],
@@ -5637,7 +5775,7 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
       return {
         text:
           `🚨 Срок хранения вашего подарка в ПВЗ (${mpLabel} · ${pvz}) скоро заканчивается!\n\n` +
-          `Подарок, который дарите вы, уже тоже приехал в ПВЗ. Отправьте сначала код выдачи для вашего получателя — и ваш подарок сразу откроется вне волны:`,
+          `Подарок, который дарите вы, уже тоже приехал в ПВЗ. Отправьте сначала свежий скриншот QR / штрих-кода (в приоритете) или код выдачи для вашего получателя — и ваш подарок сразу откроется вне волны:`,
         buttons: [
           [{ text: '🔑 Отправить код получателю', action: 'santa_send_code' }],
           ...MAIN_MENU_BUTTONS,
@@ -5770,18 +5908,11 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
         buttons: MAIN_MENU_BUTTONS,
       };
     }
+    const ticket = buildTicketPickupCardForRecipient(me);
     return {
-      text:
-        `🔑 Пора за подарком!\n` +
-        `• ПВЗ: ${mpLabel} · ${pvz}\n` +
-        (me.pickup_code_text ? `• Код выдачи: ${me.pickup_code_text}\n` : '') +
-        `\nПосле получения нажмите «✅ Я забрал подарок!» (если забираете в другой день — утром дома нажмите «Нужен свежий код»):`,
-      buttons: [
-        [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
-        [{ text: '🔁 Нужен свежий код (на другой день)', action: 'rec_bad_code' }],
-        [{ text: '⚠️ Код не подошёл / фейк', action: 'rec_fake_code' }],
-      ],
-      qrImage: me.pickup_qr_image,
+      text: `🔑 Пора за подарком!\n\n${ticket.caption}`,
+      buttons: ticket.buttons,
+      qrImage: ticket.cardImageDataUrl,
     };
   }
 
@@ -6578,25 +6709,34 @@ async function handleBotAction(
     if (freshMe.wave_code_submitted_at) {
       const nowIso = new Date().toISOString();
       await releaseSingleRescueMember({ recipientId: freshMe.id, unlockedAt: nowIso });
-      const myDist = normalizeDistrictId(freshMe.district, Number(freshMe.building));
-      const mpLbl = formatMarketplaceLabel(freshMe.order_marketplace);
-      const pvzShort = getShortPvzLabel(freshMe.order_pvz_address || 'ПВЗ', myDist);
-      await sendForMe(
-        `✅ Обязательство принято — вот ваш код выдачи (досрочное получение)!\n\n` +
-          `• ПВЗ: ${mpLbl} · ${pvzShort}\n` +
-          (freshMe.pickup_code_text ? `• Код выдачи: ${freshMe.pickup_code_text}\n` : '') +
-          `\nПосле получения нажмите «✅ Я забрал подарок!». Пожалуйста, не забудьте выдать код вашему получателю, как только его посылка доедет!`,
-        [
-          [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
-          [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
-          [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
-        ],
-      );
-      if (freshMe.pickup_qr_image) {
-        if (channel === 'telegram') {
-          await sendTelegramPhotoDataUrl(chatId, freshMe.pickup_qr_image, 'QR-код вашего подарка:');
-        } else {
-          await sendMaxPhotoDataUrl(chatId, freshMe.pickup_qr_image, 'QR-код вашего подарка:');
+      const pledgeTicket = buildTicketPickupCardForRecipient(freshMe, {
+        extraCaption: '\n\n(Досрочное получение по обязательству: не забудьте потом выдать код вашему получателю, как только его посылка доедет!)',
+      });
+      if (channel === 'telegram') {
+        const sentPhoto = await sendTelegramPhotoDataUrl(
+          chatId,
+          pledgeTicket.cardImageDataUrl,
+          `✅ Обязательство принято — вот ваш талон выдачи!\n\n${pledgeTicket.caption}`,
+          toTgKeyboard(pledgeTicket.buttons),
+        );
+        if (!sentPhoto) {
+          await sendForMe(
+            `✅ Обязательство принято!\n\n${pledgeTicket.caption}`,
+            pledgeTicket.buttons,
+          );
+        }
+      } else {
+        const sentPhoto = await sendMaxPhotoDataUrl(
+          chatId,
+          pledgeTicket.cardImageDataUrl,
+          `✅ Обязательство принято — вот ваш талон выдачи!\n\n${pledgeTicket.caption}`,
+          pledgeTicket.buttons,
+        );
+        if (!sentPhoto) {
+          await sendForMe(
+            `✅ Обязательство принято!\n\n${pledgeTicket.caption}`,
+            pledgeTicket.buttons,
+          );
         }
       }
     } else {
@@ -6791,8 +6931,11 @@ async function handleBotAction(
     await setAwaitingBotInput(me.id, 'awaiting_wb_code');
     const mpLbl = formatMarketplaceLabel(rec.order_marketplace);
     await sendForMe(
-      `🔑 Откройте приложение ${mpLbl} ПРЯМО СЕЙЧАС и пришлите следующим сообщением цифровой код выдачи или свежий скриншот QR-кода для ${rec.nick}.\n\n` +
-        `⚠️ Не присылайте старый вчерашний скриншот — код на WB/Ozon обновляется каждый день, и просроченный код на ПВЗ не примут!`,
+      `📸 Откройте приложение ${mpLbl} ПРЯМО СЕЙЧАС и пришлите следующим сообщением:\n\n` +
+        `• В ПРИОРИТЕТЕ — свежий скриншот QR-кода (WB) или штрих-кода (Ozon) целиком: на кассе ПВЗ удобнее и надёжнее сканировать экран (цифры часто не подходят или их неудобно диктовать).\n` +
+        `• Запасной вариант — цифровой код текстом (можно и скриншот с подписью цифр).\n\n` +
+        `Получатель: ${rec.nick}.\n` +
+        `⚠️ Не присылайте вчерашний скриншот — на WB/Ozon код обновляется каждый день, и старый скриншот на ПВЗ не примут!`,
       [[{ text: '❌ Отмена', action: 'santa_cancel_input' }]],
     );
     return;
