@@ -27,6 +27,7 @@ import {
   Menu,
   MessageCircle,
   Package,
+  PackageCheck,
   Plus,
   RefreshCw,
   Send,
@@ -2704,6 +2705,22 @@ export function PublicResidentSite({
                     {step4Visible &&
                       (() => {
                         const open = isStepExpanded('step4');
+                        const recCircleWave = rec
+                          ? (cabinet?.recipientWave ??
+                            (rec.waveGroupId && cabinet?.wave?.waveGroupId === rec.waveGroupId
+                              ? cabinet.wave
+                              : null))
+                          : null;
+                        const isRecWaveWaitingArrivals = Boolean(
+                          recCircleWave &&
+                            (!recCircleWave.day1Date || !recCircleWave.day2Date),
+                        );
+                        const isRecWaveVotingOpen = Boolean(
+                          recCircleWave &&
+                            recCircleWave.day1Date &&
+                            recCircleWave.day2Date &&
+                            !recCircleWave.agreedDate,
+                        );
                         const subStepHint = !cabinet || !isAnyMessengerLinked
                           ? 'Откроется после жеребьёвки 11 декабря'
                           : !rec
@@ -2715,7 +2732,13 @@ export function PublicResidentSite({
                                 : rec.giftStatus === 'arrived_pvz'
                                   ? isRescueOutgoingAllowed
                                     ? 'Досрочная выдача — отправьте код'
-                                    : 'Ждём выбор дня от соседа'
+                                    : isRecWaveWaitingArrivals && recCircleWave
+                                      ? `В ПВЗ ${recCircleWave.arrivedCount} из ${recCircleWave.totalMembers} · ждём круг`
+                                      : isRecWaveVotingOpen && recCircleWave
+                                        ? rec.waveVote
+                                          ? `Сосед проголосовал (${recCircleWave.votedCount}/${recCircleWave.totalMembers})`
+                                          : `Выбор дня круга (${recCircleWave.votedCount}/${recCircleWave.totalMembers})`
+                                        : 'Ждём выбор дня от соседа'
                                   : rec.giftStatus === 'pickup_day_chosen'
                                     ? isSendCodeDayReached
                                       ? isRescueOutgoingAllowed
@@ -3581,37 +3604,221 @@ export function PublicResidentSite({
 
                                           {rec.giftStatus === 'arrived_pvz' &&
                                           !isRescueOutgoingAllowed ? (
-                                            <div className="space-y-3">
-                                              <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
-                                                <Clock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
-                                                <div className="space-y-1.5">
-                                                  <div className="font-semibold text-[#181412]">
-                                                    Подарок в ПВЗ ({formatMarketplace(rec.orderMarketplace)} · {rec.orderPvzAddress})
+                                            isRecWaveWaitingArrivals && recCircleWave ? (
+                                              (() => {
+                                                const remainingCount = Math.max(
+                                                  0,
+                                                  recCircleWave.totalMembers -
+                                                    recCircleWave.arrivedCount,
+                                                );
+                                                const arrivedPct =
+                                                  recCircleWave.totalMembers > 0
+                                                    ? Math.min(
+                                                        100,
+                                                        Math.round(
+                                                          (recCircleWave.arrivedCount /
+                                                            recCircleWave.totalMembers) *
+                                                            100,
+                                                        ),
+                                                      )
+                                                    : 0;
+                                                return (
+                                                  <div className="space-y-3">
+                                                    <div className="p-3.5 rounded-2xl bg-[#F8F6F1] border border-stone-200/90 space-y-3">
+                                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                                        <div className="flex items-center gap-2 text-xs font-bold text-[#181412]">
+                                                          <PackageCheck className="w-4 h-4 text-[#166544] shrink-0" />
+                                                          <span>
+                                                            Ваш подарок для {rec.nick} уже в ПВЗ!
+                                                          </span>
+                                                        </div>
+                                                        <span className="text-[11px] font-bold text-[#166544] bg-[#ECFDF5] border border-[#A7F3D0] px-2.5 py-0.5 rounded-full tabular-nums">
+                                                          В ПВЗ {recCircleWave.arrivedCount} из{' '}
+                                                          {recCircleWave.totalMembers}
+                                                        </span>
+                                                      </div>
+
+                                                      <div className="space-y-1.5">
+                                                        <div className="h-2 w-full rounded-full bg-stone-200/80 overflow-hidden">
+                                                          <div
+                                                            className="h-full rounded-full bg-[#166544] transition-all duration-300"
+                                                            style={{ width: `${arrivedPct}%` }}
+                                                          />
+                                                        </div>
+                                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                                                          <div className="p-2.5 rounded-xl bg-white border border-stone-200/80">
+                                                            <div className="text-[10.5px] font-semibold text-[#5E554F]">
+                                                              Статус круга выдачи
+                                                            </div>
+                                                            <div className="font-bold text-[#181412] mt-0.5 tabular-nums">
+                                                              {remainingCount === 1 &&
+                                                              recCircleWave.totalMembers >= 3 ? (
+                                                                <>
+                                                                  Пришло{' '}
+                                                                  {recCircleWave.arrivedCount} ·
+                                                                  остался 1 подарок!
+                                                                </>
+                                                              ) : (
+                                                                <>
+                                                                  Пришло{' '}
+                                                                  {recCircleWave.arrivedCount} ·
+                                                                  осталось {remainingCount}
+                                                                </>
+                                                              )}
+                                                            </div>
+                                                          </div>
+                                                          <div className="p-2.5 rounded-xl bg-white border border-stone-200/80">
+                                                            <div className="text-[10.5px] font-semibold text-[#5E554F]">
+                                                              Примерно ждём до
+                                                            </div>
+                                                            <div className="font-bold text-[#181412] mt-0.5">
+                                                              {recCircleWave.latestEtaLabel ? (
+                                                                <>
+                                                                  до {recCircleWave.latestEtaLabel}
+                                                                  {recCircleWave.unknownEtaCount &&
+                                                                  recCircleWave.unknownEtaCount > 0 ? (
+                                                                    <span className="font-medium text-[#5E554F]">
+                                                                      {' '}
+                                                                      (+
+                                                                      {
+                                                                        recCircleWave.unknownEtaCount
+                                                                      }{' '}
+                                                                      без даты)
+                                                                    </span>
+                                                                  ) : null}
+                                                                </>
+                                                              ) : recCircleWave.unknownEtaCount &&
+                                                                recCircleWave.unknownEtaCount > 0 ? (
+                                                                <span className="font-semibold text-[#5E554F]">
+                                                                  Уточняем сроки доставки
+                                                                </span>
+                                                              ) : (
+                                                                <span className="font-semibold text-[#5E554F]">
+                                                                  Скоро приедут остальные
+                                                                </span>
+                                                              )}
+                                                            </div>
+                                                          </div>
+                                                        </div>
+                                                      </div>
+
+                                                      <p className="text-xs text-[#5E554F] leading-relaxed">
+                                                        <strong>Что дальше:</strong> сейчас ничего
+                                                        отправлять и выбирать не нужно. Как только
+                                                        все {recCircleWave.totalMembers} подарков
+                                                        круга приедут в ПВЗ, откроется голосование
+                                                        за общий день выдачи, и бот пришлёт
+                                                        уведомление.
+                                                      </p>
+                                                    </div>
+
+                                                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-xs text-amber-950 leading-relaxed">
+                                                      <strong>
+                                                        Важно: не делайте скриншот QR / штрих-кода и
+                                                        не переписывайте цифры заранее!
+                                                      </strong>{' '}
+                                                      На WB и Ozon коды меняются каждые сутки —
+                                                      старый скрин не сработает. Откроете приложение
+                                                      и пришлёте свежий скриншот утром в день
+                                                      выдачи.
+                                                    </div>
                                                   </div>
-                                                  <p className="leading-relaxed">
-                                                    <strong>Что дальше:</strong> ждём прибытия всех подарков вашего круга (или выбора дня) — сразу после этого откроется голосование на 2 дня и бот пришлёт уведомление.
+                                                );
+                                              })()
+                                            ) : isRecWaveVotingOpen && recCircleWave ? (
+                                              <div className="space-y-3">
+                                                <div className="p-3.5 rounded-2xl bg-[#F8F6F1] border border-stone-200/90 space-y-2.5 text-xs">
+                                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <div className="flex items-center gap-2 font-bold text-[#181412]">
+                                                      <CalendarClock className="w-4 h-4 text-[#D63348] shrink-0" />
+                                                      <span>
+                                                        Все подарки в ПВЗ — круг выбирает общий день
+                                                      </span>
+                                                    </div>
+                                                    <span className="text-[11px] font-bold text-[#181412] bg-white border border-stone-200 px-2.5 py-0.5 rounded-full tabular-nums">
+                                                      Проголосовали {recCircleWave.votedCount} из{' '}
+                                                      {recCircleWave.totalMembers}
+                                                    </span>
+                                                  </div>
+                                                  <p className="text-[#5E554F] leading-relaxed">
+                                                    {rec.waveVote
+                                                      ? `Ваш получатель (${rec.nick}) уже выбрал день! Ждём голоса остальных участников круга — сразу после этого бот зафиксирует общий день выдачи.`
+                                                      : `Голосование за общий день уже открыто (${formatWaveDayLabel(
+                                                          recCircleWave.day1Date ?? '',
+                                                        )} или ${formatWaveDayLabel(
+                                                          recCircleWave.day2Date ?? '',
+                                                        )}), но ${rec.nick} ещё не проголосовал(а).`}
                                                   </p>
-                                                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-950 leading-relaxed">
-                                                    <strong>Важно: не делайте скриншот QR-кода и не переписывайте цифры заранее!</strong> На WB и Ozon коды меняются каждые сутки — старый скриншот протухнет. Откроете приложение в сам день выдачи после утреннего напоминания!
+                                                </div>
+
+                                                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-xs text-amber-950 leading-relaxed">
+                                                  <strong>
+                                                    Важно: не делайте скриншот QR / штрих-кода
+                                                    заранее!
+                                                  </strong>{' '}
+                                                  Код меняется каждые сутки — свежий скрин нужно
+                                                  будет прислать в выбранный день выдачи.
+                                                </div>
+
+                                                {!rec.waveVote && (
+                                                  <button
+                                                    type="button"
+                                                    disabled={actionBusy}
+                                                    onClick={() =>
+                                                      callGiftApi(
+                                                        '/api/public/gift/nudge-day',
+                                                        {},
+                                                        'Отправили вашему получателю напоминание проголосовать за день волны!',
+                                                      )
+                                                    }
+                                                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#181412] bg-[#F8F6F1] hover:bg-stone-100 border border-stone-200 rounded-xl disabled:opacity-50"
+                                                  >
+                                                    <Bell className="w-3.5 h-3.5 text-[#D63348]" />
+                                                    Напомнить соседу проголосовать за день
+                                                  </button>
+                                                )}
+                                              </div>
+                                            ) : (
+                                              <div className="space-y-3">
+                                                <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
+                                                  <Clock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
+                                                  <div className="space-y-1.5">
+                                                    <div className="font-semibold text-[#181412]">
+                                                      Подарок в ПВЗ ({formatMarketplace(rec.orderMarketplace)} · {rec.orderPvzAddress})
+                                                    </div>
+                                                    <p className="leading-relaxed">
+                                                      <strong>Что дальше:</strong> ждём, пока сосед
+                                                      выберет удобный день получения — сразу после
+                                                      этого бот пришлёт уведомление.
+                                                    </p>
+                                                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-950 leading-relaxed">
+                                                      <strong>
+                                                        Важно: не делайте скриншот QR-кода и не
+                                                        переписывайте цифры заранее!
+                                                      </strong>{' '}
+                                                      На WB и Ozon коды меняются каждые сутки — старый
+                                                      скриншот протухнет. Откроете приложение в сам
+                                                      день выдачи после утреннего напоминания!
+                                                    </div>
                                                   </div>
                                                 </div>
+                                                <button
+                                                  type="button"
+                                                  disabled={actionBusy}
+                                                  onClick={() =>
+                                                    callGiftApi(
+                                                      '/api/public/gift/nudge-day',
+                                                      {},
+                                                      'Отправили вашему получателю напоминание выбрать день!',
+                                                    )
+                                                  }
+                                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#181412] bg-[#F8F6F1] hover:bg-stone-100 border border-stone-200 rounded-xl disabled:opacity-50"
+                                                >
+                                                  <Bell className="w-3.5 h-3.5 text-[#D63348]" />
+                                                  Напомнить соседу выбрать день
+                                                </button>
                                               </div>
-                                              <button
-                                                type="button"
-                                                disabled={actionBusy}
-                                                onClick={() =>
-                                                  callGiftApi(
-                                                    '/api/public/gift/nudge-day',
-                                                    {},
-                                                    'Отправили вашему получателю напоминание проголосовать за день волны!',
-                                                  )
-                                                }
-                                                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#181412] bg-[#F8F6F1] hover:bg-stone-100 border border-stone-200 rounded-xl disabled:opacity-50"
-                                              >
-                                                <Bell className="w-3.5 h-3.5 text-[#D63348]" />
-                                                Напомнить соседу выбрать день
-                                              </button>
-                                            </div>
+                                            )
                                           ) : rec.giftStatus === 'pickup_day_chosen' &&
                                             !isSendCodeDayReached ? (
                                             <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
@@ -3871,7 +4078,10 @@ export function PublicResidentSite({
                                   : myStatus === 'ordered'
                                     ? `Заказан на ${formatMarketplace(cabinet.participant.orderMarketplace)} · ждём ПВЗ`
                                     : myStatus === 'arrived_pvz'
-                                      ? 'Подарок в ПВЗ — выберите день'
+                                      ? cabinet.wave &&
+                                        (!cabinet.wave.day1Date || !cabinet.wave.day2Date)
+                                        ? `В ПВЗ ${cabinet.wave.arrivedCount} из ${cabinet.wave.totalMembers} · ждём круг`
+                                        : 'Подарок в ПВЗ — выберите день'
                                       : myStatus === 'pickup_day_chosen'
                                         ? `Код придёт утром: ${cabinet.participant.pickupDayLabel}`
                                         : myStatus === 'code_sent'
@@ -4082,6 +4292,21 @@ export function PublicResidentSite({
                                         cabinet.wave &&
                                         (!cabinet.wave.day1Date || !cabinet.wave.day2Date)
                                       ) {
+                                        const myWaveRemaining = Math.max(
+                                          0,
+                                          cabinet.wave.totalMembers - cabinet.wave.arrivedCount,
+                                        );
+                                        const myWavePct =
+                                          cabinet.wave.totalMembers > 0
+                                            ? Math.min(
+                                                100,
+                                                Math.round(
+                                                  (cabinet.wave.arrivedCount /
+                                                    cabinet.wave.totalMembers) *
+                                                    100,
+                                                ),
+                                              )
+                                            : 0;
                                         return (
                                           <div className="space-y-2.5 text-xs text-[#5E554F]">
                                             {cabinet.participant.earlyRescueState === 'active_owed' && (
@@ -4090,11 +4315,17 @@ export function PublicResidentSite({
                                                 отправит свежий код, он сразу откроется здесь и в боте.
                                               </div>
                                             )}
-                                            <div className="p-3.5 rounded-xl bg-[#F8F6F1] border border-stone-200/80 space-y-1.5">
-                                              <div className="font-bold text-[#181412]">
-                                                Ваш подарок уже в ПВЗ{' '}
-                                                {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
-                                                · {cabinet.participant.orderPvzAddress}!
+                                            <div className="p-3.5 rounded-2xl bg-[#F8F6F1] border border-stone-200/90 space-y-2.5">
+                                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <div className="font-bold text-[#181412]">
+                                                  Ваш подарок уже в ПВЗ{' '}
+                                                  {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
+                                                  · {cabinet.participant.orderPvzAddress}!
+                                                </div>
+                                                <span className="text-[11px] font-bold text-[#166544] bg-[#ECFDF5] border border-[#A7F3D0] px-2.5 py-0.5 rounded-full tabular-nums">
+                                                  В ПВЗ {cabinet.wave.arrivedCount} из{' '}
+                                                  {cabinet.wave.totalMembers}
+                                                </span>
                                               </div>
                                               {(() => {
                                                 const myEffIso =
@@ -4114,12 +4345,69 @@ export function PublicResidentSite({
                                                   </div>
                                                 );
                                               })()}
+                                              <div className="space-y-1.5">
+                                                <div className="h-2 w-full rounded-full bg-stone-200/80 overflow-hidden">
+                                                  <div
+                                                    className="h-full rounded-full bg-[#166544] transition-all duration-300"
+                                                    style={{ width: `${myWavePct}%` }}
+                                                  />
+                                                </div>
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                                                  <div className="p-2.5 rounded-xl bg-white border border-stone-200/80">
+                                                    <div className="text-[10.5px] font-semibold text-[#5E554F]">
+                                                      Статус круга выдачи
+                                                    </div>
+                                                    <div className="font-bold text-[#181412] mt-0.5 tabular-nums">
+                                                      {myWaveRemaining === 1 &&
+                                                      cabinet.wave.totalMembers >= 3 ? (
+                                                        <>
+                                                          Пришло {cabinet.wave.arrivedCount} · остался
+                                                          1 подарок!
+                                                        </>
+                                                      ) : (
+                                                        <>
+                                                          Пришло {cabinet.wave.arrivedCount} · осталось{' '}
+                                                          {myWaveRemaining}
+                                                        </>
+                                                      )}
+                                                    </div>
+                                                  </div>
+                                                  <div className="p-2.5 rounded-xl bg-white border border-stone-200/80">
+                                                    <div className="text-[10.5px] font-semibold text-[#5E554F]">
+                                                      Примерно ждём до
+                                                    </div>
+                                                    <div className="font-bold text-[#181412] mt-0.5">
+                                                      {cabinet.wave.latestEtaLabel ? (
+                                                        <>
+                                                          до {cabinet.wave.latestEtaLabel}
+                                                          {cabinet.wave.unknownEtaCount &&
+                                                          cabinet.wave.unknownEtaCount > 0 ? (
+                                                            <span className="font-medium text-[#5E554F]">
+                                                              {' '}
+                                                              (+{cabinet.wave.unknownEtaCount} без
+                                                              даты)
+                                                            </span>
+                                                          ) : null}
+                                                        </>
+                                                      ) : cabinet.wave.unknownEtaCount &&
+                                                        cabinet.wave.unknownEtaCount > 0 ? (
+                                                        <span className="font-semibold text-[#5E554F]">
+                                                          Уточняем сроки доставки
+                                                        </span>
+                                                      ) : (
+                                                        <span className="font-semibold text-[#5E554F]">
+                                                          Скоро приедут остальные
+                                                        </span>
+                                                      )}
+                                                    </div>
+                                                  </div>
+                                                </div>
+                                              </div>
                                               <p className="leading-relaxed">
-                                                <strong>Что дальше:</strong> ждём прибытия оставшихся подарков вашей волны выдачи (сейчас в ПВЗ{' '}
-                                                <strong className="tabular-nums text-[#181412]">
-                                                  {cabinet.wave.arrivedCount} из {cabinet.wave.totalMembers}
-                                                </strong>
-                                                ). Как только все доедут, здесь и в боте откроется голосование на 2 дня, а в выбранный день все обменяются свежими кодами одновременно. Заранее ничего делать не нужно!
+                                                <strong>Что дальше:</strong> как только все{' '}
+                                                {cabinet.wave.totalMembers} подарков круга доедут,
+                                                здесь и в боте откроется голосование за общий день
+                                                выдачи. Заранее ничего делать не нужно!
                                               </p>
                                             </div>
                                           </div>

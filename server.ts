@@ -732,6 +732,11 @@ async function startServer() {
     const myDistrict = normalizeDistrictId(row.district, Number(row.building));
     const dSettings = settings.districts?.[myDistrict];
     const waveSummary = await buildWaveSummaryForParticipant(row, allRows);
+    const recipientWaveSummary = !recRow
+      ? null
+      : recRow.wave_group_id && recRow.wave_group_id === row.wave_group_id && waveSummary
+        ? waveSummary
+        : await buildWaveSummaryForParticipant(recRow, allRows);
 
     // STRICT ESCROW MASKING: never expose incoming pickup code/QR until wave unlocks simultaneously
     const waveLocked = Boolean(
@@ -857,9 +862,14 @@ async function startServer() {
             waveCodeSubmittedAt: recRow.wave_code_submitted_at ?? null,
             waveUnlockedAt: recRow.wave_unlocked_at ?? null,
             freshCodeRequestedAt: recRow.fresh_code_requested_at ?? null,
+            waveVote:
+              recRow.wave_vote === 'day1' || recRow.wave_vote === 'day2' || recRow.wave_vote === 'any'
+                ? recRow.wave_vote
+                : null,
           }
         : null,
       wave: waveSummary,
+      recipientWave: recipientWaveSummary,
       isDayReached:
         Boolean(recRow?.fresh_code_requested_at) ||
         !recRow?.pickup_target_date ||

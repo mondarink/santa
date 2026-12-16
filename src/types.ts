@@ -343,8 +343,10 @@ export interface NeighborLookupResponse {
     pvzStorageDeadlineDate?: string | null;
     pvzStorageDeadlineSource?: 'exact' | 'estimated' | null;
     earlyRescueState?: string | null;
+    waveVote?: WaveVoteChoice | null;
   } | null;
   wave: WaveStatusSummary | null;
+  recipientWave?: WaveStatusSummary | null;
   isDayReached: boolean;
   recommendedGifts?: RecommendedGiftItem[];
   affiliateDisclosure?: string;

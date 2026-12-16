@@ -5539,11 +5539,25 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         ['mutual_escrow', 'pledge_required', 'active_owed', 'completed'].includes(rec.early_rescue_state));
     const recWave = await buildWaveSummaryForParticipant(rec);
     if (recWave) {
+      const remainingCount = Math.max(0, recWave.totalMembers - recWave.arrivedCount);
+      const etaHint = recWave.latestEtaLabel
+        ? ` · примерно ждём до ${recWave.latestEtaLabel}${
+            recWave.unknownEtaCount && recWave.unknownEtaCount > 0
+              ? ` (ещё ${recWave.unknownEtaCount} без точной даты)`
+              : ''
+          }`
+        : recWave.unknownEtaCount && recWave.unknownEtaCount > 0
+          ? ' · примерные даты доставки уточняются'
+          : '';
       const waitNote = isUrgentRescueSend
-        ? `🚨 Включена досрочная выдача — можете отправить свежий код выдачи прямо сейчас!\n`
+        ? `🚨 Включена досрочная выдача — можете отправить свежий скриншот QR / штрих-кода (в приоритете) или цифры прямо сейчас!\n`
         : !recWave.day1Date || !recWave.day2Date
-          ? `1. Сейчас в вашей волне в ПВЗ ${recWave.arrivedCount} из ${recWave.totalMembers} посылок — ждём остальные, и сразу откроется голосование за общий день.\n`
-          : `1. Голосование за день уже идёт (${recWave.votedCount} из ${recWave.totalMembers} проголосовали) — как только определят день, бот напишет вам.\n`;
+          ? `1. Ждём прибытия всех подарков круга: в ПВЗ уже ${recWave.arrivedCount} из ${recWave.totalMembers}, осталось ${remainingCount}${
+              remainingCount === 1 && recWave.totalMembers >= 3 ? ' (последний подарок!)' : ''
+            }${etaHint}. Как только все приедут — сразу откроется голосование за общий день!\n`
+          : `1. Голосование за день уже идёт (${recWave.votedCount} из ${recWave.totalMembers} проголосовали${
+              rec.wave_vote ? ', ваш получатель уже проголосовал' : ''
+            }) — как только определят день, бот напишет вам.\n`;
       return {
         text:
           baseCard +
@@ -5552,11 +5566,11 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
           `\n📌 Что делать дальше:\n` +
           waitNote +
           `2. ⚠️ НЕ делайте скриншот QR и НЕ запоминайте цифры заранее! На WB/Ozon код меняется каждые сутки (старый скриншот протухнет).\n` +
-          `3. Утром дня выдачи бот сам пришлёт напоминание: тогда откроете ${mpLabel} и отправите свежий сегодняшний код!`,
+          `3. Утром дня выдачи бот сам пришлёт напоминание: тогда откроете ${mpLabel} и отправите свежий сегодняшний скриншот!`,
         buttons: [
           ...(isUrgentRescueSend
             ? [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]]
-            : recWave.day1Date && recWave.day2Date
+            : recWave.day1Date && recWave.day2Date && !rec.wave_vote
               ? [[{ text: '🔔 Напомнить проголосовать за день', action: 'santa_nudge_day' }]]
               : []),
           [
