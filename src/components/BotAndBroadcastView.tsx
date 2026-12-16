@@ -64,51 +64,58 @@ interface BotAndBroadcastViewProps {
   }) => Promise<void>;
 }
 
-const TEMPLATES: Array<{
+interface TemplateDef {
   id: string;
   title: string;
   audience: BroadcastAudience;
+  attachCircle?: boolean;
   text: string;
-}> = [
+}
+
+const ACTIVE_TEMPLATES: TemplateDef[] = [
   {
-    id: 'remind-order',
-    title: 'Напоминание: оформи заказ на WB / Ozon (11–15 дек)',
-    audience: 'not_ordered',
-    text: 'Напоминание от «Тайного Санты»: до 15 декабря (23:59) закажите подарок (800–1000 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров!) на ПВЗ вашего района, где нет ваших личных покупок. Обязательно нажмите «Я заказал» в боте или на santa.cuddle.su — иначе 15 декабря (23:59) вы будете автоматически исключены из игры и НЕ получите свой подарок, а уже купленный для вас подарок передадим другому соседу.',
-  },
-  {
-    id: 'remind-code',
-    title: 'День выдачи: отправьте код побыстрее (ПВЗ до 21:00)',
-    audience: 'main',
-    text: 'Если сегодня день выдачи вашей группы — пожалуйста, откройте бота («Кому я дарю» → «Отправить код») или кабинет на santa.cuddle.su и отправьте цифры кода или скриншот QR как можно раньше (ПВЗ работают до 21:00). Как только все в группе сдадут коды, они откроются одновременно!',
+    id: 'wave-circle-progress',
+    title: 'Прогресс круга + картинка',
+    audience: 'wave_waiting',
+    attachCircle: true,
+    text: 'Привет! Делимся текущим прогрессом вашей волны «Тайного Санты». На схеме выше — ваш круг (для сохранения интриги показан только ваш ник, остальные участники скрыты). Как только все посылки круга приедут в ПВЗ, бот сразу пришлёт кнопки выбора общего дня выдачи!',
   },
   {
     id: 'ordered-no-eta',
-    title: 'Сроки доставки: кто заказал, но не указал дату',
+    title: 'Уточнить дату доставки',
     audience: 'ordered_no_eta',
     text: 'Привет! Чтобы подарки в вашем кругу не пролежали в ПВЗ до возврата, пока другие посылки ещё в пути, укажите, пожалуйста, примерную дату доставки вашего заказа. Выберите подходящий интервал кнопкой под этим сообщением — это поможет волне вовремя договориться о дне выдачи или безопасно спасти подарки, если чей-то заказ задержится.',
   },
   {
     id: 'arrived-no-storage',
-    title: 'ПВЗ: уточнить крайний срок «Забрать до ...»',
+    title: 'Уточнить «Забрать до ...» в ПВЗ',
     audience: 'arrived_no_storage_date',
     text: 'Ваш отправленный подарок уже в ПВЗ! Подскажите крайний срок хранения — дату из строки «Забрать до ...» в приложении WB/Ozon (после неё товар уедет обратно на склад). ⚠️ Это НЕ желаемый день выдачи, не ставьте ближайшие числа «чтобы быстрее» — просто выберите реальную дату из заказа ниже или напишите её в чат (например, 26.12).',
   },
   {
     id: 'clarify-storage',
-    title: 'Спокойно: разъяснение про дату хранения «Забрать до ...»',
+    title: 'Разъяснение про «Забрать до ...»',
     audience: 'arrived_no_storage_date',
     text: 'Друзья, небольшое уточнение, чтобы не было путаницы: когда бот спрашивает дату «Забрать до ...», это НЕ дата выдачи подарков, а крайний срок хранения в WB/Ozon перед возвратом на склад (обычно 12–14 дней от приезда). Не нужно выбирать ближайшие дни «чем быстрее, тем лучше» — если указали слишком раннюю дату по ошибке, поправьте её кнопкой ниже или в «Кому я дарю» → «Указать „Забрать до“»!',
   },
   {
-    id: 'wave-circle-progress',
-    title: 'Прогресс круга + персональная схема (только свой ник)',
-    audience: 'wave_waiting',
-    text: 'Привет! Делимся текущим прогрессом вашей волны «Тайного Санты». На схеме выше — ваш круг (для сохранения интриги показан только ваш ник, остальные участники скрыты). Как только все посылки круга приедут в ПВЗ, бот сразу пришлёт кнопки выбора общего дня выдачи!',
+    id: 'remind-code',
+    title: 'День выдачи: отправьте код быстрее',
+    audience: 'main',
+    text: 'Если сегодня день выдачи вашей группы — пожалуйста, откройте бота («Кому я дарю» → «Отправить код») или кабинет на santa.cuddle.su и отправьте цифры кода или скриншот QR как можно раньше (ПВЗ работают до 21:00). Как только все в группе сдадут коды, они откроются одновременно!',
+  },
+];
+
+const ARCHIVED_TEMPLATES: TemplateDef[] = [
+  {
+    id: 'remind-order',
+    title: 'Оформить заказ на WB / Ozon (до 15 дек)',
+    audience: 'not_ordered',
+    text: 'Напоминание от «Тайного Санты»: до 15 декабря (23:59) закажите подарок (800–1000 ₽) с быстрой доставкой по РФ (до 27 дек, без зарубежных товаров!) на ПВЗ вашего района, где нет ваших личных покупок. Обязательно нажмите «Я заказал» в боте или на santa.cuddle.su — иначе 15 декабря (23:59) вы будете автоматически исключены из игры и НЕ получите свой подарок, а уже купленный для вас подарок передадим другому соседу.',
   },
   {
     id: 'remind-link-bot',
-    title: 'Срочно: привяжите бота, иначе не сможете играть (на сайт)',
+    title: 'Привяжите бота (до жеребьёвки)',
     audience: 'unlinked',
     text: 'Вы заполнили анкету «Тайного Санты», но ещё не привязали бота Telegram или MAX. Нажмите «Подключить Telegram» или «Подключить MAX» в вашем кабинете прямо сейчас — без привязанного бота участие в жеребьёвке и выдача подарка невозможны!',
   },
@@ -128,11 +135,13 @@ export function BotAndBroadcastView({
   onPreviewWaveCircle,
   onRegisterViaSimulator,
 }: BotAndBroadcastViewProps) {
-  const [audience, setAudience] = useState<BroadcastAudience>('main');
+  const defaultTemplate = ACTIVE_TEMPLATES[0];
+  const [audience, setAudience] = useState<BroadcastAudience>(defaultTemplate.audience);
   const [broadcastDistrict, setBroadcastDistrict] = useState<DistrictId | 'all'>('all');
-  const [templateTitle, setTemplateTitle] = useState(TEMPLATES[0].title);
-  const [message, setMessage] = useState(TEMPLATES[0].text);
-  const [attachWaveCircle, setAttachWaveCircle] = useState(false);
+  const [templateTitle, setTemplateTitle] = useState(defaultTemplate.title);
+  const [message, setMessage] = useState(defaultTemplate.text);
+  const [attachWaveCircle, setAttachWaveCircle] = useState(Boolean(defaultTemplate.attachCircle));
+  const [showArchivedTemplates, setShowArchivedTemplates] = useState(false);
   const [sending, setSending] = useState(false);
 
   const [previewParticipantId, setPreviewParticipantId] = useState<string>('');
@@ -175,23 +184,29 @@ export function BotAndBroadcastView({
 
   const wavePreviewCandidates = useMemo(
     () =>
-      participants.filter(
-        (p) => !p.isReserveSanta && !p.isExcluded && Boolean(p.waveGroupId),
-      ),
+      participants
+        .filter((p) => !p.isReserveSanta && !p.isExcluded && Boolean(p.waveGroupId))
+        .sort((a, b) => {
+          const w = (a.waveGroupId || '').localeCompare(b.waveGroupId || '', undefined, {
+            numeric: true,
+          });
+          if (w !== 0) return w;
+          return a.nick.localeCompare(b.nick, 'ru');
+        }),
     [participants],
   );
 
-  const templates = useMemo(() => {
+  const archivedTemplates = useMemo(() => {
     const reassurance = buildWaitingRecipientReassuranceMessage(settings.autoExcludeDeadlineIso);
     return [
       {
         id: 'reassure-waiting',
-        title: 'Успокоение: тем, кто ждёт заказ своего Санты',
+        title: 'Успокоение ждущих заказ (до 15 дек)',
         audience: 'waiting_for_order' as BroadcastAudience,
         text: reassurance.body,
         customTitle: reassurance.title,
       },
-      ...TEMPLATES.map((t) => ({ ...t, customTitle: t.title })),
+      ...ARCHIVED_TEMPLATES.map((t) => ({ ...t, customTitle: t.title })),
     ];
   }, [settings.autoExcludeDeadlineIso]);
 
@@ -493,29 +508,68 @@ export function BotAndBroadcastView({
               </p>
             </div>
 
-            <div className="space-y-2">
-              <div className="text-xs font-medium text-slate-600">Быстрые шаблоны:</div>
-              <div className="flex flex-wrap gap-2">
-                {templates.map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() => {
-                      setAudience(tpl.audience);
-                      setTemplateTitle(tpl.customTitle);
-                      setAttachWaveCircle(tpl.id === 'wave-circle-progress');
-                      setMessage(
-                        tpl.id === 'reassure-waiting'
-                          ? buildWaitingRecipientReassuranceMessage(settings.autoExcludeDeadlineIso).body
-                          : tpl.text,
-                      );
-                    }}
-                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors text-left"
-                  >
-                    {tpl.title}
-                  </button>
-                ))}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-600">Готовые шаблоны (текущий этап):</span>
+                <button
+                  type="button"
+                  onClick={() => setShowArchivedTemplates((v) => !v)}
+                  className="text-[11px] font-medium text-slate-500 hover:text-slate-800 underline underline-offset-2"
+                >
+                  {showArchivedTemplates
+                    ? 'Скрыть прошлый этап'
+                    : `На следующий год / прошлый этап (${archivedTemplates.length})`}
+                </button>
               </div>
+              <div className="flex flex-wrap gap-2">
+                {ACTIVE_TEMPLATES.map((tpl) => {
+                  const isActive = templateTitle === tpl.title;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => {
+                        setAudience(tpl.audience);
+                        setTemplateTitle(tpl.title);
+                        setAttachWaveCircle(Boolean(tpl.attachCircle));
+                        setMessage(tpl.text);
+                      }}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors text-left border ${
+                        isActive
+                          ? 'bg-orange-50 text-orange-900 border-orange-300'
+                          : 'text-slate-700 bg-slate-100 hover:bg-slate-200 border-transparent'
+                      }`}
+                    >
+                      {tpl.title}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {showArchivedTemplates && (
+                <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                  <div className="text-[11px] text-slate-500">
+                    Шаблоны начала игры (привязка бота и заказы до 15 дек — пригодятся в следующем году):
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {archivedTemplates.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => {
+                          setAudience(tpl.audience);
+                          setTemplateTitle(tpl.customTitle);
+                          setAttachWaveCircle(false);
+                          setMessage(tpl.text);
+                        }}
+                        className="px-2.5 py-1 text-[11px] font-medium text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors text-left"
+                      >
+                        {tpl.title}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <form onSubmit={handleBroadcastSubmit} className="space-y-3">
@@ -537,22 +591,22 @@ export function BotAndBroadcastView({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1">
-                    Аудитория ({audienceCount} чел.)
+                    Кому отправить ({audienceCount} чел.)
                   </label>
                   <select
                     value={audience}
                     onChange={(e) => setAudience(e.target.value as BroadcastAudience)}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
                   >
-                    <option value="main">Все активные участники</option>
                     <option value="wave_waiting">Участники кругов (ждут доставки в ПВЗ)</option>
-                    <option value="not_ordered">Только кто ещё не отметил заказ (Санта)</option>
-                    <option value="ordered_no_eta">Заказали без даты доставки (Санта · с кнопками)</option>
-                    <option value="arrived_no_storage_date">В ПВЗ без точной даты «Забрать до» (Санта · с кнопками)</option>
-                    <option value="waiting_for_order">Только кто ждёт заказ своего Санты (ещё не заказан)</option>
+                    <option value="main">Все активные участники</option>
+                    <option value="ordered_no_eta">Заказали без даты доставки (с кнопками)</option>
+                    <option value="arrived_no_storage_date">В ПВЗ без точной даты «Забрать до» (с кнопками)</option>
+                    <option value="issues">Обращения с проблемами</option>
                     <option value="all">Все участники в базе</option>
-                    <option value="issues">Только обращения с проблемами</option>
-                    <option value="unlinked">Кто ещё не привязал бота (в кабинет на сайте)</option>
+                    <option value="not_ordered">Архив: кто не отметил заказ (до 15 дек)</option>
+                    <option value="waiting_for_order">Архив: ждущие заказ Санты (до 15 дек)</option>
+                    <option value="unlinked">Архив: кто не привязал бота</option>
                   </select>
                 </div>
               </div>
@@ -569,7 +623,7 @@ export function BotAndBroadcastView({
                 />
               </div>
 
-              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
                 <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -579,27 +633,32 @@ export function BotAndBroadcastView({
                   />
                   <span>
                     <strong className="text-slate-900">
-                      Прикрепить персональную схему круга (картинка)
+                      Прикрепить картинку круга (для каждого свою)
                     </strong>
                     <span className="block text-[11px] text-slate-500 mt-0.5">
-                      Автоматически ничего не рассылается. При отправке для каждого участника волны сгенерируется своя картинка, где виден только его собственный ник (остальные скрыты как Сосед #2, #3...).
+                      Сама рассылка не запустится, пока вы не нажмёте «Отправить» ниже. На картинке каждый увидит только свой ник, остальные скрыты.
                     </span>
                   </span>
                 </label>
 
-                <div className="pt-2 border-t border-slate-200/80 space-y-2">
+                <div className="pt-2.5 border-t border-slate-200/80 space-y-2">
+                  <div className="text-[11px] font-medium text-slate-600">
+                    Проверка перед отправкой (не рассылается участникам):
+                  </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {wavePreviewCandidates.length > 0 && (
                       <select
                         value={previewParticipantId}
                         onChange={(e) => setPreviewParticipantId(e.target.value)}
                         aria-label="Участник для примера схемы"
-                        className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-700 max-w-[200px]"
+                        className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-700 max-w-[230px]"
                       >
-                        <option value="">Первый участник с кругом</option>
-                        {wavePreviewCandidates.slice(0, 40).map((p) => (
+                        <option value="">
+                          Любой участник с кругом (всего {wavePreviewCandidates.length})
+                        </option>
+                        {wavePreviewCandidates.map((p) => (
                           <option key={p.id} value={p.id}>
-                            {p.nick} ({p.waveGroupId})
+                            {p.waveGroupId} · {p.nick}
                           </option>
                         ))}
                       </select>
@@ -611,7 +670,7 @@ export function BotAndBroadcastView({
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors disabled:opacity-50"
                     >
                       <Eye className="w-3.5 h-3.5 text-orange-600" />
-                      {previewBusy ? 'Генерируем...' : 'Посмотреть пример картинки'}
+                      {previewBusy ? 'Рисуем...' : 'Посмотреть здесь'}
                     </button>
                     <button
                       type="button"
@@ -620,7 +679,7 @@ export function BotAndBroadcastView({
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded-lg transition-colors disabled:opacity-50"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      Прислать пример мне в Telegram
+                      Отправить пример мне в Telegram
                     </button>
                   </div>
 
