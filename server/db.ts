@@ -70,6 +70,7 @@ export interface ParticipantRow {
   wave_vote: string | null;
   wave_day1_date: string | null;
   wave_day2_date: string | null;
+  wave_day3_date: string | null;
   wave_agreed_date: string | null;
   wave_vote_started_at: string | null;
   wave_code_submitted_at: string | null;
@@ -181,11 +182,15 @@ function mapParticipant(row: ParticipantRow): Participant {
     isExcluded: Boolean(row.is_excluded),
     waveGroupId: row.wave_group_id ?? null,
     waveVote:
-      row.wave_vote === 'day1' || row.wave_vote === 'day2' || row.wave_vote === 'any'
+      row.wave_vote === 'day1' ||
+      row.wave_vote === 'day2' ||
+      row.wave_vote === 'day3' ||
+      row.wave_vote === 'any'
         ? row.wave_vote
         : null,
     waveDay1Date: row.wave_day1_date ?? null,
     waveDay2Date: row.wave_day2_date ?? null,
+    waveDay3Date: row.wave_day3_date ?? null,
     waveAgreedDate: row.wave_agreed_date ?? null,
     waveVoteStartedAt: row.wave_vote_started_at ?? null,
     waveCodeSubmittedAt: row.wave_code_submitted_at ?? null,
@@ -406,6 +411,7 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_vote TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_day1_date TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_day2_date TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_day3_date TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_agreed_date TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_vote_started_at TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS wave_code_submitted_at TEXT;
@@ -539,6 +545,7 @@ export async function initDatabase(): Promise<void> {
         wave_vote TEXT,
         wave_day1_date TEXT,
         wave_day2_date TEXT,
+        wave_day3_date TEXT,
         wave_agreed_date TEXT,
         wave_vote_started_at TEXT,
         wave_code_submitted_at TEXT,
@@ -640,6 +647,7 @@ export async function initDatabase(): Promise<void> {
       'wave_vote TEXT',
       'wave_day1_date TEXT',
       'wave_day2_date TEXT',
+      'wave_day3_date TEXT',
       'wave_agreed_date TEXT',
       'wave_vote_started_at TEXT',
       'wave_code_submitted_at TEXT',
@@ -1187,7 +1195,7 @@ export async function deleteParticipantById(targetId: string): Promise<void> {
           santa_reminded_day = NULL, awaiting_bot_input = NULL,
           issue_note = NULL, covered_by_reserve_id = NULL,
           wave_group_id = NULL, wave_vote = NULL, wave_day1_date = NULL,
-          wave_day2_date = NULL, wave_agreed_date = NULL, wave_vote_started_at = NULL,
+          wave_day2_date = NULL, wave_day3_date = NULL, wave_agreed_date = NULL, wave_vote_started_at = NULL,
           wave_code_submitted_at = NULL, wave_unlocked_at = NULL, ordered_at = NULL,
           fresh_code_requested_at = NULL, wave_reminded_mask = NULL
          WHERE district = $1 AND is_test = 0`,
@@ -1215,7 +1223,7 @@ export async function deleteParticipantById(targetId: string): Promise<void> {
             santa_reminded_day = NULL, awaiting_bot_input = NULL,
             issue_note = NULL, covered_by_reserve_id = NULL,
             wave_group_id = NULL, wave_vote = NULL, wave_day1_date = NULL,
-            wave_day2_date = NULL, wave_agreed_date = NULL, wave_vote_started_at = NULL,
+            wave_day2_date = NULL, wave_day3_date = NULL, wave_agreed_date = NULL, wave_vote_started_at = NULL,
             wave_code_submitted_at = NULL, wave_unlocked_at = NULL, ordered_at = NULL,
             fresh_code_requested_at = NULL, wave_reminded_mask = NULL
            WHERE district = ? AND is_test = 0`,
@@ -1249,7 +1257,7 @@ export async function updatePairingAssignments(
              pickup_day_label = NULL, pickup_code_text = NULL, pickup_qr_image = NULL,
              santa_reminded_day = NULL, awaiting_bot_input = NULL,
              issue_note = NULL, covered_by_reserve_id = NULL,
-             wave_vote = NULL, wave_day1_date = NULL, wave_day2_date = NULL,
+             wave_vote = NULL, wave_day1_date = NULL, wave_day2_date = NULL, wave_day3_date = NULL,
              wave_agreed_date = NULL, wave_vote_started_at = NULL,
              wave_code_submitted_at = NULL, wave_unlocked_at = NULL,
              ordered_at = NULL, fresh_code_requested_at = NULL, wave_reminded_mask = NULL
@@ -1266,7 +1274,7 @@ export async function updatePairingAssignments(
            pickup_day_label = NULL, pickup_code_text = NULL, pickup_qr_image = NULL,
            santa_reminded_day = NULL, awaiting_bot_input = NULL,
            issue_note = NULL, covered_by_reserve_id = NULL,
-           wave_vote = NULL, wave_day1_date = NULL, wave_day2_date = NULL,
+           wave_vote = NULL, wave_day1_date = NULL, wave_day2_date = NULL, wave_day3_date = NULL,
            wave_agreed_date = NULL, wave_vote_started_at = NULL,
            wave_code_submitted_at = NULL, wave_unlocked_at = NULL,
            ordered_at = NULL, fresh_code_requested_at = NULL, wave_reminded_mask = NULL
@@ -1375,6 +1383,7 @@ export async function applyExcludedRecordState(params: {
              wave_vote = NULL,
              wave_day1_date = NULL,
              wave_day2_date = NULL,
+             wave_day3_date = NULL,
              wave_agreed_date = NULL,
              wave_vote_started_at = NULL,
              wave_code_submitted_at = NULL,
@@ -1396,6 +1405,7 @@ export async function applyExcludedRecordState(params: {
              wave_vote = NULL,
              wave_day1_date = NULL,
              wave_day2_date = NULL,
+             wave_day3_date = NULL,
              wave_agreed_date = NULL,
              wave_vote_started_at = NULL,
              wave_code_submitted_at = NULL,
@@ -1428,6 +1438,7 @@ export async function applyExcludedRecordState(params: {
                wave_vote = NULL,
                wave_day1_date = NULL,
                wave_day2_date = NULL,
+               wave_day3_date = NULL,
                wave_agreed_date = NULL,
                wave_vote_started_at = NULL,
                wave_code_submitted_at = NULL,
@@ -1450,6 +1461,7 @@ export async function applyExcludedRecordState(params: {
                wave_vote = NULL,
                wave_day1_date = NULL,
                wave_day2_date = NULL,
+               wave_day3_date = NULL,
                wave_agreed_date = NULL,
                wave_vote_started_at = NULL,
                wave_code_submitted_at = NULL,
@@ -1486,6 +1498,7 @@ export async function applyTransferredGiftState(params: {
            wave_vote = CASE WHEN $6 THEN wave_vote ELSE NULL END,
            wave_day1_date = CASE WHEN $6 THEN wave_day1_date ELSE NULL END,
            wave_day2_date = CASE WHEN $6 THEN wave_day2_date ELSE NULL END,
+           wave_day3_date = CASE WHEN $6 THEN wave_day3_date ELSE NULL END,
            wave_agreed_date = CASE WHEN $6 THEN wave_agreed_date ELSE NULL END,
            wave_vote_started_at = CASE WHEN $6 THEN wave_vote_started_at ELSE NULL END,
            wave_code_submitted_at = NULL,
@@ -1519,6 +1532,7 @@ export async function applyTransferredGiftState(params: {
              wave_vote = CASE WHEN ? = 1 THEN wave_vote ELSE NULL END,
              wave_day1_date = CASE WHEN ? = 1 THEN wave_day1_date ELSE NULL END,
              wave_day2_date = CASE WHEN ? = 1 THEN wave_day2_date ELSE NULL END,
+             wave_day3_date = CASE WHEN ? = 1 THEN wave_day3_date ELSE NULL END,
              wave_agreed_date = CASE WHEN ? = 1 THEN wave_agreed_date ELSE NULL END,
              wave_vote_started_at = CASE WHEN ? = 1 THEN wave_vote_started_at ELSE NULL END,
              wave_code_submitted_at = NULL,
@@ -1533,6 +1547,7 @@ export async function applyTransferredGiftState(params: {
         params.orderMarketplace,
         params.orderPvzAddress,
         params.coveredByReserveId,
+        keepInt,
         keepInt,
         keepInt,
         keepInt,
@@ -1574,6 +1589,7 @@ export async function resetGiftStateToPending(id: string): Promise<void> {
            wave_vote = NULL,
            wave_day1_date = NULL,
            wave_day2_date = NULL,
+           wave_day3_date = NULL,
            wave_agreed_date = NULL,
            wave_vote_started_at = NULL,
            wave_code_submitted_at = NULL,
@@ -1605,6 +1621,7 @@ export async function resetGiftStateToPending(id: string): Promise<void> {
              wave_vote = NULL,
              wave_day1_date = NULL,
              wave_day2_date = NULL,
+             wave_day3_date = NULL,
              wave_agreed_date = NULL,
              wave_vote_started_at = NULL,
              wave_code_submitted_at = NULL,
@@ -2085,6 +2102,7 @@ export async function clearWaveGroupForSolo(memberIds: string[]): Promise<void> 
            wave_vote = NULL,
            wave_day1_date = NULL,
            wave_day2_date = NULL,
+           wave_day3_date = NULL,
            wave_agreed_date = NULL,
            wave_vote_started_at = NULL,
            wave_code_submitted_at = NULL,
@@ -2099,6 +2117,7 @@ export async function clearWaveGroupForSolo(memberIds: string[]): Promise<void> 
            wave_vote = NULL,
            wave_day1_date = NULL,
            wave_day2_date = NULL,
+           wave_day3_date = NULL,
            wave_agreed_date = NULL,
            wave_vote_started_at = NULL,
            wave_code_submitted_at = NULL,
@@ -2131,27 +2150,31 @@ export async function setWaveVoteWindow(params: {
   memberIds: string[];
   day1Date: string;
   day2Date: string;
+  day3Date?: string | null;
   voteStartedAt: string;
 }): Promise<void> {
   if (params.memberIds.length === 0) return;
+  const day3 = params.day3Date ?? null;
   if (DB_ENGINE === 'postgres') {
     await getPg().query(
       `UPDATE participants
        SET wave_day1_date = $1,
            wave_day2_date = $2,
-           wave_vote_started_at = $3,
+           wave_day3_date = $3,
+           wave_vote_started_at = $4,
            wave_vote = NULL,
            wave_agreed_date = NULL,
            wave_code_submitted_at = NULL,
            wave_unlocked_at = NULL
-       WHERE id = ANY($4)`,
-      [params.day1Date, params.day2Date, params.voteStartedAt, params.memberIds],
+       WHERE id = ANY($5)`,
+      [params.day1Date, params.day2Date, day3, params.voteStartedAt, params.memberIds],
     );
   } else {
     const stmt = getSqlite().prepare(
       `UPDATE participants
        SET wave_day1_date = ?,
            wave_day2_date = ?,
+           wave_day3_date = ?,
            wave_vote_started_at = ?,
            wave_vote = NULL,
            wave_agreed_date = NULL,
@@ -2160,7 +2183,103 @@ export async function setWaveVoteWindow(params: {
        WHERE id = ?`,
     );
     for (const id of params.memberIds) {
-      stmt.run(params.day1Date, params.day2Date, params.voteStartedAt, id);
+      stmt.run(params.day1Date, params.day2Date, day3, params.voteStartedAt, id);
+    }
+  }
+}
+
+export async function restartWaveVoteWindow(params: {
+  members: Array<{
+    id: string;
+    keepUnlockedAny: boolean;
+    nextMask: string | null;
+  }>;
+  day1Date: string;
+  day2Date: string;
+  day3Date: string;
+  voteStartedAt: string;
+}): Promise<void> {
+  if (params.members.length === 0) return;
+  if (DB_ENGINE === 'postgres') {
+    const pool = getPg();
+    for (const m of params.members) {
+      if (m.keepUnlockedAny) {
+        await pool.query(
+          `UPDATE participants
+           SET wave_day1_date = $1,
+               wave_day2_date = $2,
+               wave_day3_date = $3,
+               wave_vote_started_at = $4,
+               wave_vote = 'any',
+               wave_agreed_date = NULL
+           WHERE id = $5`,
+          [params.day1Date, params.day2Date, params.day3Date, params.voteStartedAt, m.id],
+        );
+      } else {
+        await pool.query(
+          `UPDATE participants
+           SET wave_day1_date = $1,
+               wave_day2_date = $2,
+               wave_day3_date = $3,
+               wave_vote_started_at = $4,
+               wave_vote = NULL,
+               wave_agreed_date = NULL,
+               pickup_target_date = NULL,
+               pickup_day_label = NULL,
+               santa_reminded_day = NULL,
+               wave_reminded_mask = $5,
+               gift_status = CASE WHEN gift_status = 'pickup_day_chosen' THEN 'arrived_pvz' ELSE gift_status END
+           WHERE id = $6`,
+          [
+            params.day1Date,
+            params.day2Date,
+            params.day3Date,
+            params.voteStartedAt,
+            m.nextMask,
+            m.id,
+          ],
+        );
+      }
+    }
+  } else {
+    const unlockedStmt = getSqlite().prepare(
+      `UPDATE participants
+       SET wave_day1_date = ?,
+           wave_day2_date = ?,
+           wave_day3_date = ?,
+           wave_vote_started_at = ?,
+           wave_vote = 'any',
+           wave_agreed_date = NULL
+       WHERE id = ?`,
+    );
+    const activeStmt = getSqlite().prepare(
+      `UPDATE participants
+       SET wave_day1_date = ?,
+           wave_day2_date = ?,
+           wave_day3_date = ?,
+           wave_vote_started_at = ?,
+           wave_vote = NULL,
+           wave_agreed_date = NULL,
+           pickup_target_date = NULL,
+           pickup_day_label = NULL,
+           santa_reminded_day = NULL,
+           wave_reminded_mask = ?,
+           gift_status = CASE WHEN gift_status = 'pickup_day_chosen' THEN 'arrived_pvz' ELSE gift_status END
+       WHERE id = ?`,
+    );
+    for (const m of params.members) {
+      if (m.keepUnlockedAny) {
+        unlockedStmt.run(params.day1Date, params.day2Date, params.day3Date, params.voteStartedAt, m.id);
+      } else {
+        activeStmt.run(
+          params.day1Date,
+          params.day2Date,
+          params.day3Date,
+          params.voteStartedAt,
+          m.nextMask,
+          m.id,
+        );
+      }
     }
   }
 }

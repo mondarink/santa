@@ -38,6 +38,7 @@ import {
   reportIssueById,
   resetWaveEscrowForTomorrow,
   resolveWaveAgreedDay,
+  restartWaveVoteWindow,
   savePendingEscrowCode,
   saveTelegramUsernameChatId,
   setAwaitingBotInput,
@@ -2226,6 +2227,7 @@ export async function buildWaveSummaryForParticipant(
 
   const day1Date = waveRows.find((m) => m.wave_day1_date)?.wave_day1_date ?? null;
   const day2Date = waveRows.find((m) => m.wave_day2_date)?.wave_day2_date ?? null;
+  const day3Date = waveRows.find((m) => m.wave_day3_date)?.wave_day3_date ?? null;
   const agreedDate = waveRows.find((m) => m.wave_agreed_date)?.wave_agreed_date ?? null;
   const voteStartedAt = waveRows.find((m) => m.wave_vote_started_at)?.wave_vote_started_at ?? null;
   const unlocked =
@@ -2238,7 +2240,10 @@ export async function buildWaveSummaryForParticipant(
     );
 
   const myVote: WaveVoteChoice | null =
-    me.wave_vote === 'day1' || me.wave_vote === 'day2' || me.wave_vote === 'any'
+    me.wave_vote === 'day1' ||
+    me.wave_vote === 'day2' ||
+    me.wave_vote === 'day3' ||
+    me.wave_vote === 'any'
       ? me.wave_vote
       : null;
 
@@ -2300,6 +2305,7 @@ export async function buildWaveSummaryForParticipant(
     submittedCount,
     day1Date,
     day2Date,
+    day3Date,
     agreedDate,
     myVote,
     myCodeSubmitted: Boolean(
@@ -2344,11 +2350,20 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
 
   const day1 = members.find((m) => m.wave_day1_date)?.wave_day1_date;
   const day2 = members.find((m) => m.wave_day2_date)?.wave_day2_date;
+  const day3 = members.find((m) => m.wave_day3_date)?.wave_day3_date ?? null;
   if (!day1 || !day2) return null;
 
   const day1Count = members.filter((m) => m.wave_vote === 'day1').length;
   const day2Count = members.filter((m) => m.wave_vote === 'day2').length;
-  const agreedDate = day2Count > day1Count ? day2 : day1;
+  const day3Count = day3 ? members.filter((m) => m.wave_vote === 'day3').length : 0;
+
+  const candidates: Array<{ date: string; count: number }> = [
+    { date: day1, count: day1Count },
+    { date: day2, count: day2Count },
+    ...(day3 ? [{ date: day3, count: day3Count }] : []),
+  ];
+  const winner = candidates.reduce((best, cur) => (cur.count > best.count ? cur : best), candidates[0]);
+  const agreedDate = winner.date;
   const agreedLabel = formatWaveDayLabel(agreedDate);
 
   await resolveWaveAgreedDay({
@@ -2367,17 +2382,23 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
       continue;
     }
 
-    const isMinority =
-      (agreedDate === day1 && m.wave_vote === 'day2') ||
-      (agreedDate === day2 && m.wave_vote === 'day1');
-    const losingDate = agreedDate === day1 ? day2 : day1;
-    const losingLabel = formatWaveDayLabel(losingDate);
+    const votedDate =
+      m.wave_vote === 'day1'
+        ? day1
+        : m.wave_vote === 'day2'
+          ? day2
+          : m.wave_vote === 'day3'
+            ? day3
+            : null;
+    const isMinority = Boolean(votedDate && votedDate !== agreedDate);
+    const votedLaterThanAgreed = Boolean(votedDate && votedDate > agreedDate);
+    const votedLabel = votedDate ? formatWaveDayLabel(votedDate) : agreedLabel;
 
     if (isTodayMorningReady) {
       await appendWaveRemindedToken(m.id, `day0900:${agreedDate}`);
     }
 
-    if (isMinority) {
+    if (isMinority && votedLaterThanAgreed) {
       await notifyParticipant({
         participantId: m.id,
         title: `📅 День вашей волны: ${agreedLabel} (по большинству)`,
@@ -2388,13 +2409,38 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
           (isTodayMorningReady
             ? ''
             : `⚠️ НЕ делайте скриншот QR и НЕ сохраняйте код заранее — на WB/Ozon он меняется каждые сутки!\n`) +
-          `2. Ваш собственный подарок спокойно подождёт в ПВЗ до ${losingLabel}. Утром ${losingLabel}, спокойно дома (не у ПВЗ на морозе!), нажмите «Нужен свежий код» — ваш Санта пришлёт свежий код, и заберёте!`,
+          `2. Ваш собственный подарок спокойно подождёт в ПВЗ до ${votedLabel}. Утром ${votedLabel}, спокойно дома (не у ПВЗ на морозе!), нажмите «Нужен свежий код» — ваш Санта пришлёт свежий код, и заберёте!`,
         buttons: isTodayMorningReady
           ? [
               [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
               [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
             ]
           : MAIN_MENU_BUTTONS,
+      });
+    } else if (isMinority && isTodayMorningReady) {
+      await notifyParticipant({
+        participantId: m.id,
+        title: `📅 День вашей волны — СЕГОДНЯ (${agreedLabel}) по большинству`,
+        body:
+          `Большинство участников волны выбрало ${agreedLabel} (вы голосовали за ${votedLabel}).\n\n` +
+          `📌 Что делать сейчас (ПВЗ работают до 21:00):\n` +
+          `1. Откройте приложение WB/Ozon ПРЯМО СЕЙЧАС и отправьте свежий код выдачи для вашего получателя (чем быстрее — тем раньше откроются подарки).\n` +
+          `2. Как только все сдадут коды, ваш подарок тоже откроется сегодня — сможете забрать сегодня или в любой ближайший день!`,
+        buttons: [
+          [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
+          [{ text: '⏳ Заберу свои покупки позже', action: 'santa_personal_later' }],
+        ],
+      });
+    } else if (isMinority) {
+      await notifyParticipant({
+        participantId: m.id,
+        title: `📅 День вашей волны зафиксирован: ${agreedLabel} (по большинству)`,
+        body:
+          `Вы голосовали за ${votedLabel}, но большинство участников вашей волны выбрало ${agreedLabel}.\n\n` +
+          `📌 Что делать дальше:\n` +
+          `1. Общий обмен кодами пройдёт ${agreedLabel} — заранее скриншот QR сохранять НЕ нужно (на WB/Ozon код меняется каждые сутки).\n` +
+          `2. Утром ${agreedLabel} в 09:00 бот пришлёт напоминание: отправите свежий код получателю и сразу после открытия сможете забрать свой подарок!`,
+        buttons: MAIN_MENU_BUTTONS,
       });
     } else if (isTodayMorningReady) {
       await notifyParticipant({
@@ -2484,18 +2530,16 @@ export async function evaluateWaveReadiness(waveGroupId: string): Promise<void> 
     if (blocker.blocked) return;
   }
 
-  const { day1Date, day2Date } = getWaveVoteDayPair();
+  const { day1Date, day2Date, day3Date } = getWaveVoteDayPair();
   const voteStartedAt = new Date().toISOString();
 
   await setWaveVoteWindow({
     memberIds: members.map((m) => m.id),
     day1Date,
     day2Date,
+    day3Date,
     voteStartedAt,
   });
-
-  const day1Label = formatWaveDayLabel(day1Date);
-  const day2Label = formatWaveDayLabel(day2Date);
 
   for (const m of members) {
     if (m.wave_unlocked_at || m.gift_status === 'code_sent' || m.gift_status === 'picked_up') {
@@ -2506,6 +2550,7 @@ export async function evaluateWaveReadiness(waveGroupId: string): Promise<void> 
       member: m,
       day1Date,
       day2Date,
+      day3Date,
       mode: 'initial',
     });
     await notifyParticipant({
@@ -2518,13 +2563,109 @@ export async function evaluateWaveReadiness(waveGroupId: string): Promise<void> 
   await resolveWaveVoteIfComplete(waveGroupId);
 }
 
+export async function restartWaveVoteWithToday(waveGroupId: string): Promise<{
+  ok: boolean;
+  error?: string;
+  notifiedCount?: number;
+}> {
+  const members = (await getParticipantsByWaveGroupId(waveGroupId)).filter(
+    (m) => !m.is_excluded && !m.is_reserve_santa,
+  );
+  if (members.length < 2) {
+    return { ok: false, error: 'В волне меньше 2 активных участников.' };
+  }
+
+  const hasUnlockedOrPickedUp = members.some(
+    (m) =>
+      !m.early_rescue_state &&
+      (Boolean(m.wave_unlocked_at) || m.gift_status === 'code_sent' || m.gift_status === 'picked_up'),
+  );
+  if (hasUnlockedOrPickedUp) {
+    return {
+      ok: false,
+      error: 'В этой волне коды уже открыты или подарки получены — переголосование недоступно.',
+    };
+  }
+
+  const allArrived = members.every((m) => isGiftArrivedOrBeyond(m.gift_status));
+  if (!allArrived) {
+    return {
+      ok: false,
+      error: 'Обновить выбор дня можно, когда все подарки этой волны прибудут в ПВЗ.',
+    };
+  }
+
+  const { day1Date, day2Date, day3Date } = getWaveVoteDayPair();
+  const voteStartedAt = new Date().toISOString();
+
+  await restartWaveVoteWindow({
+    members: members.map((m) => {
+      const keepUnlockedAny = Boolean(
+        m.wave_unlocked_at || m.gift_status === 'code_sent' || m.gift_status === 'picked_up',
+      );
+      const filteredTokens = (m.wave_reminded_mask || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(
+          (t) =>
+            Boolean(t) &&
+            t !== 'vote6h' &&
+            t !== 'vote12h' &&
+            !t.startsWith('day0900:') &&
+            !t.startsWith('day1200:') &&
+            !t.startsWith('day1330:') &&
+            !t.startsWith('day1700:') &&
+            !t.startsWith('day1930:'),
+        );
+      return {
+        id: m.id,
+        keepUnlockedAny,
+        nextMask: filteredTokens.length > 0 ? filteredTokens.join(',') : null,
+      };
+    }),
+    day1Date,
+    day2Date,
+    day3Date,
+    voteStartedAt,
+  });
+
+  const refreshed = (await getParticipantsByWaveGroupId(waveGroupId)).filter(
+    (m) => !m.is_excluded && !m.is_reserve_santa,
+  );
+
+  let notifiedCount = 0;
+  for (const m of refreshed) {
+    if (m.wave_unlocked_at || m.gift_status === 'code_sent' || m.gift_status === 'picked_up') {
+      continue;
+    }
+    const prompt = await buildWaveVotePromptPayload({
+      member: m,
+      day1Date,
+      day2Date,
+      day3Date,
+      mode: 'restarted',
+    });
+    await notifyParticipant({
+      participantId: m.id,
+      title: prompt.title,
+      body: prompt.body,
+      buttons: prompt.buttons,
+    });
+    notifiedCount += 1;
+  }
+
+  await resolveWaveVoteIfComplete(waveGroupId);
+  return { ok: true, notifiedCount };
+}
+
 export async function buildWaveVotePromptPayload(params: {
   member: ParticipantRow;
   day1Date: string;
   day2Date: string;
-  mode: 'initial' | 'nudge' | 'reminder6h' | 'view';
+  day3Date?: string | null;
+  mode: 'initial' | 'nudge' | 'reminder6h' | 'view' | 'restarted';
 }): Promise<{ title: string; body: string; buttons: ButtonRows }> {
-  const { member, day1Date, day2Date, mode } = params;
+  const { member, day1Date, day2Date, day3Date, mode } = params;
   const myDistrict = normalizeDistrictId(member.district, Number(member.building));
   const myMpLabel = formatMarketplaceLabel(member.order_marketplace);
   const myShortPvz = member.order_pvz_address
@@ -2541,22 +2682,28 @@ export async function buildWaveVotePromptPayload(params: {
   const hasVerified = parseRemindedMask(member.wave_reminded_mask).has('pvz_paid_ok');
   const day1Label = formatWaveDayLabel(day1Date);
   const day2Label = formatWaveDayLabel(day2Date);
+  const day3Label = day3Date ? formatWaveDayLabel(day3Date) : null;
+  const daysCount = day3Label ? 3 : 2;
   const needsCheck = hasOutgoingOrder && !hasVerified;
 
   const title =
-    mode === 'initial'
-      ? '📦 Все подарки вашей волны прибыли в ПВЗ!'
-      : mode === 'reminder6h'
-        ? '⏰ Напоминание: выберите день получения подарка'
-        : '🔔 Напоминание: проголосуйте за день выдачи!';
+    mode === 'restarted'
+      ? '🗳️ Обновлён выбор дня — теперь можно выбрать и СЕГОДНЯ!'
+      : mode === 'initial'
+        ? '📦 Все подарки вашей волны прибыли в ПВЗ!'
+        : mode === 'reminder6h'
+          ? '⏰ Напоминание: выберите день получения подарка'
+          : '🔔 Напоминание: проголосуйте за день выдачи!';
 
   if (needsCheck && rec) {
     const intro =
-      mode === 'initial'
-        ? `Ваш подарок в ${myMpLabel} (${myShortPvz}), и посылки остальных соседей в кругу тоже уже на месте.\n\n`
-        : mode === 'reminder6h'
-          ? `Все подарки вашей волны в ПВЗ (${myMpLabel} · ${myShortPvz}).\n\n`
-          : `Все подарки вашей волны уже в ПВЗ (${myMpLabel} · ${myShortPvz}).\n\n`;
+      mode === 'restarted'
+        ? `Добавили в голосование вариант «${day1Label}» — подарок можно забрать уже сегодня!\nВаш подарок в ${myMpLabel} (${myShortPvz}), и посылки остальных соседей в кругу тоже на месте.\n\n`
+        : mode === 'initial'
+          ? `Ваш подарок в ${myMpLabel} (${myShortPvz}), и посылки остальных соседей в кругу тоже уже на месте.\n\n`
+          : mode === 'reminder6h'
+            ? `Все подарки вашей волны в ПВЗ (${myMpLabel} · ${myShortPvz}).\n\n`
+            : `Все подарки вашей волны уже в ПВЗ (${myMpLabel} · ${myShortPvz}).\n\n`;
 
     return {
       title,
@@ -2581,33 +2728,39 @@ export async function buildWaveVotePromptPayload(params: {
       : '';
 
   const body =
-    mode === 'initial'
-      ? `Ваш подарок в ${myMpLabel} (${myShortPvz}), и посылки остальных соседей в вашей волне выдачи тоже уже на месте.\n` +
+    mode === 'restarted'
+      ? `Добавили возможность забрать подарок прямо сегодня (${day1Label})!\n` +
+        `Все подарки вашей волны уже в ПВЗ (${myMpLabel} · ${myShortPvz}).\n` +
         outgoingCheckLine +
-        `\n📌 Как всё будет происходить дальше:\n` +
-        `1. Выберите удобный день кнопками ниже (победит большинство).\n` +
-        `2. ⚠️ НЕ делайте скриншот QR-кода заранее! На WB/Ozon код меняется каждые сутки.\n` +
-        `3. В день выдачи бот сам напомнит утром: тогда откроете WB/Ozon и сдадите свежий сегодняшний код (чем раньше — тем быстрее откроются подарки, ПВЗ работают до 21:00), и они откроются всем одновременно!\n` +
-        `(Если выбранный день вам не подойдёт — сдадите код с телефона, а свой подарок заберёте на следующий день, запросив свежий код дома с утра.)`
-      : mode === 'reminder6h'
-        ? `Все подарки вашей волны в ПВЗ (${myMpLabel} · ${myShortPvz}).\n` +
+        `\nВыберите любой удобный день кнопками ниже (сегодня, завтра, послезавтра или любой из 3 дней — победит большинство):`
+      : mode === 'initial'
+        ? `Ваш подарок в ${myMpLabel} (${myShortPvz}), и посылки остальных соседей в вашей волне выдачи тоже уже на месте.\n` +
           outgoingCheckLine +
-          `\nНажмите один из вариантов ниже (через 6 ч. выбор автоматически засчитается как «Любой день»):`
-        : mode === 'view'
-          ? `📦 Все подарки вашей волны в ПВЗ (${myMpLabel} · ${myShortPvz})!\n` +
+          `\n📌 Как всё будет происходить дальше:\n` +
+          `1. Выберите удобный день кнопками ниже (победит большинство).\n` +
+          `2. ⚠️ НЕ делайте скриншот QR-кода заранее! На WB/Ozon код меняется каждые сутки.\n` +
+          `3. В день выдачи бот сам напомнит утром (или сразу после голосования, если выбрали сегодня): тогда откроете WB/Ozon и сдадите свежий сегодняшний код (чем раньше — тем быстрее откроются подарки, ПВЗ работают до 21:00), и они откроются всем одновременно!\n` +
+          `(Если выбранный день вам не подойдёт — сдадите код с телефона, а свой подарок заберёте на следующий день, запросив свежий код дома с утра.)`
+        : mode === 'reminder6h'
+          ? `Все подарки вашей волны в ПВЗ (${myMpLabel} · ${myShortPvz}).\n` +
             outgoingCheckLine +
-            `\nВыберите один из 2 дней (победит большинство):`
-          : `Все подарки вашей волны уже в ПВЗ (${myMpLabel} · ${myShortPvz}).\n` +
-            outgoingCheckLine +
-            `\nВыберите удобный день из 2 вариантов ниже:`;
+            `\nНажмите один из вариантов ниже (через 6 ч. выбор автоматически засчитается как «Любой день»):`
+          : mode === 'view'
+            ? `📦 Все подарки вашей волны в ПВЗ (${myMpLabel} · ${myShortPvz})!\n` +
+              outgoingCheckLine +
+              `\nВыберите один из ${daysCount} дней (победит большинство):`
+            : `Все подарки вашей волны уже в ПВЗ (${myMpLabel} · ${myShortPvz}).\n` +
+              outgoingCheckLine +
+              `\nВыберите удобный день из ${daysCount} вариантов ниже:`;
 
   return {
     title,
     body,
     buttons: [
-      [{ text: `📅 День 1: ${day1Label}`, action: 'wave_vote:day1' }],
-      [{ text: `📅 День 2: ${day2Label}`, action: 'wave_vote:day2' }],
-      [{ text: '✅ Могу в любой из 2 дней', action: 'wave_vote:any' }],
+      [{ text: `📅 ${day1Label}`, action: 'wave_vote:day1' }],
+      [{ text: `📅 ${day2Label}`, action: 'wave_vote:day2' }],
+      ...(day3Label ? [[{ text: `📅 ${day3Label}`, action: 'wave_vote:day3' }]] : []),
+      [{ text: `✅ Могу в любой из ${daysCount} дней`, action: 'wave_vote:any' }],
       ...(hasOutgoingOrder && rec?.gift_status !== 'picked_up'
         ? [[{ text: '📍 Исправить ПВЗ заказа', action: 'santa_change_pvz' }]]
         : []),
@@ -2648,6 +2801,12 @@ export async function processWaveVote(params: {
     return {
       ok: false,
       error: 'Голосование волны откроется автоматически, как только в ПВЗ приедет последний подарок вашей волны.',
+    };
+  }
+  if (params.vote === 'day3' && !rec.wave_day3_date) {
+    return {
+      ok: false,
+      error: 'В этом голосовании доступны 2 дня или вариант «Любой день».',
     };
   }
 
@@ -2765,6 +2924,7 @@ export async function processSantaNudgeRecipientDay(
       member: rec,
       day1Date: rec.wave_day1_date,
       day2Date: rec.wave_day2_date,
+      day3Date: rec.wave_day3_date,
       mode: 'nudge',
     });
     const delivery = await notifyParticipant({
@@ -3280,7 +3440,14 @@ export async function processRecipientChooseDay(params: {
           'Вы участвуете в волне выдачи — голосование за общий день откроется автоматически, как только в ПВЗ приедут все подарки вашего круга.',
       };
     }
-    const mappedVote: WaveVoteChoice = params.offsetDays === 0 ? 'day1' : 'day2';
+    const mappedVote: WaveVoteChoice =
+      params.offsetDays === 0
+        ? 'day1'
+        : params.offsetDays === 1
+          ? 'day2'
+          : rec.wave_day3_date
+            ? 'day3'
+            : 'day2';
     const res = await processWaveVote({ participantId: rec.id, vote: mappedVote });
     return { ok: res.ok, error: res.error, dayLabel: res.resolvedDate ? formatWaveDayLabel(res.resolvedDate) : undefined };
   }
@@ -3783,11 +3950,17 @@ export async function processSantaSendCode(params: {
     );
     for (const member of unlockedMembers) {
       if (member.gift_status === 'picked_up' || alreadyUnlockedIds.has(member.id)) continue;
+      const votedDate =
+        member.wave_vote === 'day1'
+          ? member.wave_day1_date
+          : member.wave_vote === 'day2'
+            ? member.wave_day2_date
+            : member.wave_vote === 'day3'
+              ? member.wave_day3_date
+              : null;
       const minorityNote =
-        member.wave_vote &&
-        ((member.wave_agreed_date === member.wave_day1_date && member.wave_vote === 'day2') ||
-          (member.wave_agreed_date === member.wave_day2_date && member.wave_vote === 'day1'))
-          ? '\n\n(Если вы голосуете за завтра и пойдёте завтра — завтра утром спокойно дома нажмите «Нужен свежий код», дожидаться на ПВЗ не нужно.)'
+        votedDate && member.wave_agreed_date && votedDate > member.wave_agreed_date
+          ? `\n\n(Если вы пойдёте в свой выбранный день ${formatWaveDayLabel(votedDate)} — утром того дня спокойно дома нажмите «Нужен свежий код», дожидаться на ПВЗ не нужно.)`
           : '';
 
       const ticket = buildTicketPickupCardForRecipient(member, {
@@ -4100,6 +4273,7 @@ export async function runWaveSchedulerTick(options?: {
     const agreed = members.find((m) => m.wave_agreed_date)?.wave_agreed_date;
     const day1 = members.find((m) => m.wave_day1_date)?.wave_day1_date;
     const day2 = members.find((m) => m.wave_day2_date)?.wave_day2_date;
+    const day3 = members.find((m) => m.wave_day3_date)?.wave_day3_date ?? null;
     if (!voteStartedAt || agreed || !day1 || !day2) continue;
 
     const elapsedMs = nowMs - Date.parse(voteStartedAt);
@@ -4130,6 +4304,7 @@ export async function runWaveSchedulerTick(options?: {
             member: m,
             day1Date: day1,
             day2Date: day2,
+            day3Date: day3,
             mode: 'reminder6h',
           });
           await notifyParticipant({
@@ -5825,6 +6000,7 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
           member: me,
           day1Date: wave.day1Date,
           day2Date: wave.day2Date,
+          day3Date: wave.day3Date,
           mode: 'view',
         });
         return {
@@ -6173,6 +6349,7 @@ async function handleBotAction(
       member: freshMe,
       day1Date: wave.day1Date,
       day2Date: wave.day2Date,
+      day3Date: wave.day3Date,
       mode: 'view',
     });
     await sendForMe(prompt.body, prompt.buttons);
@@ -6221,7 +6398,7 @@ async function handleBotAction(
 
   if (action.startsWith('wave_vote:')) {
     const choice = action.split(':')[1];
-    if (choice !== 'day1' && choice !== 'day2' && choice !== 'any') {
+    if (choice !== 'day1' && choice !== 'day2' && choice !== 'day3' && choice !== 'any') {
       await sendForMe('Некорректный выбор дня.');
       return;
     }

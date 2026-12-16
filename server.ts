@@ -120,6 +120,7 @@ import {
   processSantaSendCode,
   processWaveVote,
   resolveTelegramChatForUsername,
+  restartWaveVoteWithToday,
   runWaveSchedulerTick,
   sendDirectAdminMessageToParticipant,
   sendDrawPreviewToTelegram,
@@ -811,11 +812,15 @@ async function startServer() {
         isExcluded: Boolean(row.is_excluded),
         waveGroupId: row.wave_group_id ?? null,
         waveVote:
-          row.wave_vote === 'day1' || row.wave_vote === 'day2' || row.wave_vote === 'any'
+          row.wave_vote === 'day1' ||
+          row.wave_vote === 'day2' ||
+          row.wave_vote === 'day3' ||
+          row.wave_vote === 'any'
             ? row.wave_vote
             : null,
         waveDay1Date: row.wave_day1_date ?? null,
         waveDay2Date: row.wave_day2_date ?? null,
+        waveDay3Date: row.wave_day3_date ?? null,
         waveAgreedDate: row.wave_agreed_date ?? null,
         waveCodeSubmittedAt: row.wave_code_submitted_at ?? null,
         waveUnlockedAt: row.wave_unlocked_at ?? null,
@@ -863,7 +868,10 @@ async function startServer() {
             waveUnlockedAt: recRow.wave_unlocked_at ?? null,
             freshCodeRequestedAt: recRow.fresh_code_requested_at ?? null,
             waveVote:
-              recRow.wave_vote === 'day1' || recRow.wave_vote === 'day2' || recRow.wave_vote === 'any'
+              recRow.wave_vote === 'day1' ||
+              recRow.wave_vote === 'day2' ||
+              recRow.wave_vote === 'day3' ||
+              recRow.wave_vote === 'any'
                 ? recRow.wave_vote
                 : null,
           }
@@ -1933,8 +1941,8 @@ async function startServer() {
     }
 
     const voteRaw = req.body?.vote;
-    if (voteRaw !== 'day1' && voteRaw !== 'day2' && voteRaw !== 'any') {
-      res.status(400).json({ error: 'Выберите один из вариантов: День 1, День 2 или Любой день.' });
+    if (voteRaw !== 'day1' && voteRaw !== 'day2' && voteRaw !== 'day3' && voteRaw !== 'any') {
+      res.status(400).json({ error: 'Выберите один из вариантов дня выдачи или «Любой день».' });
       return;
     }
 
@@ -2377,6 +2385,20 @@ async function startServer() {
     res.json(await buildAdminState());
   });
 
+  app.post('/api/admin/waves/:waveId/restart-vote', requireAdmin, async (req, res) => {
+    const waveId = String(req.params.waveId ?? '').trim();
+    if (!waveId) {
+      res.status(400).json({ error: 'Не указан ID волны.' });
+      return;
+    }
+    const result = await restartWaveVoteWithToday(waveId);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось обновить голосование волны.' });
+      return;
+    }
+    res.json(await buildAdminState());
+  });
+
   app.post('/api/admin/waves/:waveId/force-unlock', requireAdmin, async (req, res) => {
     const waveId = String(req.params.waveId ?? '').trim();
     const members = (await getParticipantsByWaveGroupId(waveId)).filter(
@@ -2710,8 +2732,8 @@ async function startServer() {
       } else if (actionStr === 'arrived_pvz') {
         result = await processSantaArrivedPvz({ santaId: row.id });
       } else if (actionStr === 'wave_vote') {
-        if (vote !== 'day1' && vote !== 'day2' && vote !== 'any') {
-          res.status(400).json({ error: 'Укажите vote: day1 | day2 | any.' });
+        if (vote !== 'day1' && vote !== 'day2' && vote !== 'day3' && vote !== 'any') {
+          res.status(400).json({ error: 'Укажите vote: day1 | day2 | day3 | any.' });
           return;
         }
         result = await processWaveVote({ participantId: row.id, vote });

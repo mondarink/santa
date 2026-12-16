@@ -73,9 +73,15 @@ function getSafeStateText(recipient: Participant): { label: string; tone: string
   return { label: 'Ожидается', tone: 'text-slate-500' };
 }
 
-function getVoteText(vote: Participant['waveVote']): string {
-  if (vote === 'day1') return 'День 1';
-  if (vote === 'day2') return 'День 2';
+function getVoteText(
+  vote: Participant['waveVote'],
+  day1Date?: string | null,
+  day2Date?: string | null,
+  day3Date?: string | null,
+): string {
+  if (vote === 'day1') return day1Date ? formatWaveDayLabel(day1Date) : 'День 1';
+  if (vote === 'day2') return day2Date ? formatWaveDayLabel(day2Date) : 'День 2';
+  if (vote === 'day3') return day3Date ? formatWaveDayLabel(day3Date) : 'День 3';
   if (vote === 'any') return 'Любой день';
   return 'Нет ответа';
 }
@@ -185,6 +191,7 @@ export function PairingView({
         );
       const day1Date = ordered.find((m) => m.waveDay1Date)?.waveDay1Date ?? null;
       const day2Date = ordered.find((m) => m.waveDay2Date)?.waveDay2Date ?? null;
+      const day3Date = ordered.find((m) => m.waveDay3Date)?.waveDay3Date ?? null;
       const agreedDate = ordered.find((m) => m.waveAgreedDate)?.waveAgreedDate ?? null;
       const voteStartedAt = ordered.find((m) => m.waveVoteStartedAt)?.waveVoteStartedAt ?? null;
 
@@ -275,6 +282,7 @@ export function PairingView({
         allUnlocked,
         day1Date,
         day2Date,
+        day3Date,
         agreedDate,
         voteStartedAt,
         stageLabel,
@@ -345,7 +353,7 @@ export function PairingView({
 
   const runWaveAction = async (
     waveId: string,
-    action: 'force-today' | 'force-unlock' | 'reset-codes',
+    action: 'force-today' | 'force-unlock' | 'reset-codes' | 'restart-vote',
     doneText: string,
   ) => {
     setWaveActionBusy(`${waveId}:${action}`);
@@ -642,6 +650,7 @@ export function PairingView({
                         <div className="text-xs text-slate-500 tabular-nums">
                           Голосование: {formatWaveDayLabel(wave.day1Date)} /{' '}
                           {formatWaveDayLabel(wave.day2Date)}
+                          {wave.day3Date ? ` / ${formatWaveDayLabel(wave.day3Date)}` : ''}
                           {wave.agreedDate && (
                             <span className="ml-2 font-semibold text-emerald-700">
                               · Выбран: {formatWaveDayLabel(wave.agreedDate)}
@@ -661,6 +670,29 @@ export function PairingView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {!wave.allUnlocked &&
+                        wave.pickedUpCount < wave.members.length &&
+                        (wave.voteStartedAt ||
+                          wave.agreedDate ||
+                          wave.arrivedCount === wave.members.length) && (
+                          <button
+                            type="button"
+                            disabled={waveActionBusy !== null}
+                            onClick={() =>
+                              runWaveAction(
+                                wave.waveId,
+                                'restart-vote',
+                                `Участникам волны #${wave.index} отправлен обновлённый выбор дня: Сегодня / Завтра / Послезавтра.`,
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold text-orange-800 bg-orange-50 border border-orange-300 hover:bg-orange-100 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            {wave.voteStartedAt || wave.agreedDate
+                              ? 'Обновить выбор (с Сегодня)'
+                              : 'Запустить выбор дня'}
+                          </button>
+                        )}
                       <button
                         type="button"
                         disabled={waveActionBusy !== null}
@@ -824,7 +856,12 @@ export function PairingView({
                                 <span>
                                   Голос {rec.nick}:{' '}
                                   <strong className="text-slate-800">
-                                    {getVoteText(rec.waveVote)}
+                                    {getVoteText(
+                                      rec.waveVote,
+                                      wave.day1Date,
+                                      wave.day2Date,
+                                      wave.day3Date,
+                                    )}
                                   </strong>
                                 </span>
                                 <span aria-hidden="true">·</span>

@@ -3745,9 +3745,13 @@ export function PublicResidentSite({
                                                       ? `Ваш получатель (${rec.nick}) уже выбрал день! Ждём голоса остальных участников круга — сразу после этого бот зафиксирует общий день выдачи.`
                                                       : `Голосование за общий день уже открыто (${formatWaveDayLabel(
                                                           recCircleWave.day1Date ?? '',
-                                                        )} или ${formatWaveDayLabel(
+                                                        )}, ${formatWaveDayLabel(
                                                           recCircleWave.day2Date ?? '',
-                                                        )}), но ${rec.nick} ещё не проголосовал(а).`}
+                                                        )}${
+                                                          recCircleWave.day3Date
+                                                            ? `, ${formatWaveDayLabel(recCircleWave.day3Date)}`
+                                                            : ''
+                                                        }), но ${rec.nick} ещё не проголосовал(а).`}
                                                   </p>
                                                 </div>
 
@@ -4592,20 +4596,42 @@ export function PublicResidentSite({
 
                                             {renderPrePickupChecklist()}
 
-                                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                            <div
+                                              className={`grid grid-cols-1 gap-2 ${
+                                                cabinet.wave.day3Date
+                                                  ? 'sm:grid-cols-2'
+                                                  : 'sm:grid-cols-3'
+                                              }`}
+                                            >
                                               {(
                                                 [
                                                   {
                                                     choice: 'day1' as const,
-                                                    label: formatWaveDayLabel(cabinet.wave.day1Date ?? ''),
+                                                    label: formatWaveDayLabel(
+                                                      cabinet.wave.day1Date ?? '',
+                                                    ),
                                                   },
                                                   {
                                                     choice: 'day2' as const,
-                                                    label: formatWaveDayLabel(cabinet.wave.day2Date ?? ''),
+                                                    label: formatWaveDayLabel(
+                                                      cabinet.wave.day2Date ?? '',
+                                                    ),
                                                   },
+                                                  ...(cabinet.wave.day3Date
+                                                    ? [
+                                                        {
+                                                          choice: 'day3' as const,
+                                                          label: formatWaveDayLabel(
+                                                            cabinet.wave.day3Date,
+                                                          ),
+                                                        },
+                                                      ]
+                                                    : []),
                                                   {
                                                     choice: 'any' as const,
-                                                    label: 'Любой из 2 дней',
+                                                    label: cabinet.wave.day3Date
+                                                      ? 'Любой из 3 дней'
+                                                      : 'Любой из 2 дней',
                                                   },
                                                 ] as const
                                               ).map((opt) => {
@@ -4623,7 +4649,7 @@ export function PublicResidentSite({
                                                         `Ваш выбор записан: ${opt.label}`,
                                                       )
                                                     }
-                                                    className={`py-2.5 px-3 text-xs font-semibold rounded-full border transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                                                    className={`py-2.5 px-3 min-h-[40px] text-xs font-semibold rounded-full border transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
                                                       selected
                                                         ? 'bg-[#D92638] text-white border-[#D92638]'
                                                         : 'bg-[#F7F6F2] text-[#1C1917] hover:bg-[#D92638] hover:text-white border-stone-200'
@@ -4698,20 +4724,29 @@ export function PublicResidentSite({
                                         cabinet.wave &&
                                         cabinet.wave.myVote &&
                                         cabinet.wave.agreedDate &&
-                                        ((cabinet.wave.myVote === 'day1' &&
-                                          cabinet.wave.agreedDate !== cabinet.wave.day1Date) ||
-                                          (cabinet.wave.myVote === 'day2' &&
-                                            cabinet.wave.agreedDate !== cabinet.wave.day2Date)) && (
-                                          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 leading-relaxed">
-                                            Большинство выбрало{' '}
-                                            <strong>{cabinet.participant.pickupDayLabel}</strong>. Если
-                                            не получается зайти в ПВЗ в этот день — ничего
-                                            страшного: просто отправьте код своему получателю с
-                                            телефона как можно раньше, а завтра с утра спокойно{' '}
-                                            <strong>из дома</strong> нажмите кнопку «Нужен свежий
-                                            код»!
-                                          </div>
-                                        )}
+                                        (() => {
+                                          const w = cabinet.wave!;
+                                          const votedDate =
+                                            w.myVote === 'day1'
+                                              ? w.day1Date
+                                              : w.myVote === 'day2'
+                                                ? w.day2Date
+                                                : w.myVote === 'day3'
+                                                  ? w.day3Date
+                                                  : null;
+                                          if (!votedDate || votedDate <= w.agreedDate!) return null;
+                                          return (
+                                            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 leading-relaxed">
+                                              Большинство выбрало{' '}
+                                              <strong>{cabinet.participant.pickupDayLabel}</strong>. Если
+                                              не получается зайти в ПВЗ в этот день — ничего
+                                              страшного: просто отправьте код своему получателю с
+                                              телефона как можно раньше, а в ваш выбранный день ({formatWaveDayLabel(votedDate)}) с утра спокойно{' '}
+                                              <strong>из дома</strong> нажмите кнопку «Нужен свежий
+                                              код»!
+                                            </div>
+                                          );
+                                        })()}
                                     </div>
                                   ) : myStatus === 'code_sent' ? (
                                     <div className="space-y-3">

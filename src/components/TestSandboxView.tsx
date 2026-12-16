@@ -144,6 +144,7 @@ export function TestSandboxView({
       const agreedDate = ordered.find((m) => m.waveAgreedDate)?.waveAgreedDate ?? null;
       const day1Date = ordered.find((m) => m.waveDay1Date)?.waveDay1Date ?? null;
       const day2Date = ordered.find((m) => m.waveDay2Date)?.waveDay2Date ?? null;
+      const day3Date = ordered.find((m) => m.waveDay3Date)?.waveDay3Date ?? null;
       return {
         waveId,
         members: ordered,
@@ -154,6 +155,7 @@ export function TestSandboxView({
         agreedDate,
         day1Date,
         day2Date,
+        day3Date,
       };
     });
   }, [testParticipants]);
@@ -450,7 +452,7 @@ export function TestSandboxView({
                         {w.agreedDate
                           ? formatWaveDayLabel(w.agreedDate)
                           : w.day1Date && w.day2Date
-                            ? `выбор (${formatWaveDayLabel(w.day1Date)} / ${formatWaveDayLabel(w.day2Date)})`
+                            ? `выбор (${formatWaveDayLabel(w.day1Date)} / ${formatWaveDayLabel(w.day2Date)}${w.day3Date ? ` / ${formatWaveDayLabel(w.day3Date)}` : ''})`
                             : 'ждём ПВЗ'}
                       </strong>
                     </span>
@@ -568,7 +570,9 @@ export function TestSandboxView({
                             ? 'День 1'
                             : p.waveVote === 'day2'
                               ? 'День 2'
-                              : 'Любой'}
+                              : p.waveVote === 'day3'
+                                ? 'День 3'
+                                : 'Любой'}
                         </div>
                       )}
                       {p.pickupCodeText && (
@@ -824,6 +828,7 @@ export function TestSandboxView({
                         [
                           ['day1', 'День 1'],
                           ['day2', 'День 2'],
+                          ['day3', 'День 3'],
                           ['any', 'Любой'],
                         ] as Array<[WaveVoteChoice, string]>
                       ).map(([voteVal, label]) => (

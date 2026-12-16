@@ -485,18 +485,20 @@ export function getWaveVoteDayPair(): {
   day1Label: string;
   day2Date: string;
   day2Label: string;
+  day3Date: string;
+  day3Label: string;
 } {
   const todayIso = getKrasnoyarskTodayIso();
-  const hour = getKrasnoyarskHour();
-  // If earlier than 11:00 KRAT, offer Today vs Tomorrow; later offer Tomorrow vs After-tomorrow
-  const startOffset = hour < 11 ? 0 : 1;
-  const day1Date = addDaysToIso(todayIso, startOffset);
-  const day2Date = addDaysToIso(todayIso, startOffset + 1);
+  const day1Date = todayIso;
+  const day2Date = addDaysToIso(todayIso, 1);
+  const day3Date = addDaysToIso(todayIso, 2);
   return {
     day1Date,
     day1Label: formatWaveDayLabel(day1Date),
     day2Date,
     day2Label: formatWaveDayLabel(day2Date),
+    day3Date,
+    day3Label: formatWaveDayLabel(day3Date),
   };
 }
 

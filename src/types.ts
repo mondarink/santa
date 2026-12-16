@@ -12,7 +12,7 @@ export type GiftStatus =
 
 export type MarketplaceType = 'wb' | 'ozon';
 export type MessengerChannel = 'telegram' | 'max';
-export type WaveVoteChoice = 'day1' | 'day2' | 'any';
+export type WaveVoteChoice = 'day1' | 'day2' | 'day3' | 'any';
 
 export interface Participant {
   id: string;
@@ -50,6 +50,7 @@ export interface Participant {
   waveVote: WaveVoteChoice | null;
   waveDay1Date: string | null;
   waveDay2Date: string | null;
+  waveDay3Date?: string | null;
   waveAgreedDate: string | null;
   waveVoteStartedAt: string | null;
   waveCodeSubmittedAt: string | null;
@@ -101,6 +102,7 @@ export interface WaveStatusSummary {
   submittedCount: number;
   day1Date: string | null;
   day2Date: string | null;
+  day3Date?: string | null;
   agreedDate: string | null;
   myVote: WaveVoteChoice | null;
   myCodeSubmitted: boolean;
@@ -307,6 +309,7 @@ export interface NeighborLookupResponse {
     waveVote: WaveVoteChoice | null;
     waveDay1Date: string | null;
     waveDay2Date: string | null;
+    waveDay3Date?: string | null;
     waveAgreedDate: string | null;
     waveCodeSubmittedAt: string | null;
     waveUnlockedAt: string | null;
