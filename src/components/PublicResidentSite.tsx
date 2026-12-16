@@ -440,7 +440,7 @@ function buildFaqItems(district: DistrictId) {
     },
     {
       q: 'Что делать, если я не могу пойти в ПВЗ в день большинства?',
-      a: 'Ничего страшного: просто отправьте код своему получателю с телефона в день выдачи (чем раньше, тем лучше), чтобы подарки открылись для всех, а на следующее утро спокойно дома (не мёрзнуть у ПВЗ!) нажмите в боте или кабинете «Нужен свежий код» — вам пришлют актуальный штрих-код или цифры, когда ваш Санта обновит их.',
+      a: 'Ничего страшного: просто отправьте свежий скриншот QR-кода своему получателю с телефона в день выдачи (чем раньше, тем лучше), чтобы подарки открылись для всех, а на следующее утро спокойно дома (не мёрзнуть у ПВЗ!) нажмите в боте или кабинете «Нужен свежий код» — вам пришлют актуальный скрин штрих-кода, когда ваш Санта обновит его.',
     },
     {
       q: 'Зачем выбирать ПВЗ, где нет моих личных заказов?',
@@ -3862,14 +3862,14 @@ export function PublicResidentSite({
                                                 </div>
                                               )}
                                               <div className="text-[11px] text-amber-950 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-2">
-                                                В приоритете — свежий сегодняшний скриншот (WB QR или штрих-код Ozon целиком, можно весь экран телефона — мы аккуратно впишем его в талон без обрезки). Не берите вчерашний скрин: коды меняются каждый день.
+                                                Обязательно прикрепите свежий сегодняшний скриншот (WB QR или штрих-код Ozon целиком, можно весь экран телефона — мы аккуратно впишем его в талон без обрезки). Просто цифры без скриншота не принимаются. Не берите вчерашний скрин: коды меняются каждый день.
                                               </div>
 
                                               {rec.freshCodeRequestedAt && (
                                                 <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 font-medium">
                                                   Ваш получатель запросил свежий код из дома —
                                                   пожалуйста, отправьте свежий скриншот QR / штрих-кода
-                                                  (в приоритете) или актуальные цифры!
+                                                  (без скриншота код не принимается)!
                                                 </div>
                                               )}
 
@@ -3907,7 +3907,7 @@ export function PublicResidentSite({
                                                     <span>
                                                       {qrPreview
                                                         ? 'Скриншот QR / штрих-кода прикреплён'
-                                                        : 'Прикрепить скрин QR / штрих-кода (в приоритете)'}
+                                                        : 'Прикрепить скрин QR / штрих-кода *'}
                                                     </span>
                                                     <input
                                                       type="file"
@@ -3940,16 +3940,14 @@ export function PublicResidentSite({
                                                 type="text"
                                                 value={codeInput}
                                                 onChange={(e) => setCodeInput(e.target.value)}
-                                                placeholder="Цифры кода — запасной вариант или дополнение (если нужно)"
+                                                placeholder="Цифры кода — необязательно, только в дополнение к скрину"
                                                 className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#F8F6F1] border border-stone-200 rounded-xl"
                                               />
 
                                               <motion.button
                                                 type="button"
                                                 whileTap={{ scale: 0.985 }}
-                                                disabled={
-                                                  actionBusy || (!codeInput.trim() && !qrPreview)
-                                                }
+                                                disabled={actionBusy || !qrPreview}
                                                 onClick={async () => {
                                                   await callGiftApi(
                                                     '/api/public/gift/send-code',
@@ -4010,7 +4008,7 @@ export function PublicResidentSite({
                                                 <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[#FFF1F2] border border-[#FECDD3] text-[#181412] rounded-lg cursor-pointer">
                                                   <ImagePlus className="w-3.5 h-3.5 text-[#D63348]" />
                                                   <span>
-                                                    {qrPreview ? 'Скрин QR / штрих-кода выбран' : 'Прикрепить скрин QR / штрих-кода (в приоритете)'}
+                                                    {qrPreview ? 'Скрин QR / штрих-кода выбран' : 'Прикрепить скрин QR / штрих-кода *'}
                                                   </span>
                                                   <input
                                                     type="file"
@@ -4024,15 +4022,13 @@ export function PublicResidentSite({
                                                 type="text"
                                                 value={codeInput}
                                                 onChange={(e) => setCodeInput(e.target.value)}
-                                                placeholder="Цифры кода (запасной вариант)..."
+                                                placeholder="Цифры кода — необязательно (в дополнение к скрину)..."
                                                 className="w-full px-3 py-2 text-sm font-mono bg-white border border-stone-200 rounded-xl"
                                               />
                                               <div>
                                                 <button
                                                   type="button"
-                                                  disabled={
-                                                    actionBusy || (!codeInput.trim() && !qrPreview)
-                                                  }
+                                                  disabled={actionBusy || !qrPreview}
                                                   onClick={async () => {
                                                     await callGiftApi(
                                                       '/api/public/gift/send-code',
@@ -4712,7 +4708,7 @@ export function PublicResidentSite({
                                             {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
                                             · {cabinet.participant.orderPvzAddress}.{' '}
                                             {cabinet.participant.freshCodeRequestedAt
-                                              ? 'Как только ваш Санта обновит цифры или QR — код сразу появится здесь и в боте.'
+                                              ? 'Как только ваш Санта обновит скриншот QR-кода — он сразу появится здесь и в боте.'
                                               : cabinet.wave
                                                 ? `Сдано кодов в группе: ${cabinet.wave.submittedCount} из ${cabinet.wave.totalMembers}. Чем быстрее все сдадут коды, тем раньше откроются подарки (ПВЗ до 21:00)!`
                                                 : 'Утром этого дня Санта пришлёт свежий код сюда и в бот.'}

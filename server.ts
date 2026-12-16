@@ -1836,8 +1836,11 @@ async function startServer() {
       }
     }
 
-    if (!rawCode && !rawQr) {
-      res.status(400).json({ error: 'Введите цифры кода выдачи или загрузите скриншот QR-кода.' });
+    if (!rawQr) {
+      res.status(400).json({
+        error:
+          'Прикрепите свежий скриншот QR-кода (WB) или штрих-кода (Ozon) — просто цифры без скриншота не принимаются.',
+      });
       return;
     }
 
