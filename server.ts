@@ -2366,7 +2366,7 @@ async function startServer() {
       res.status(400).json({ error: 'Подарок уже отмечен как полученный.' });
       return;
     }
-    const result = await processRecipientBadCode(row.id);
+    const result = await processRecipientBadCode(row.id, { byAdmin: true });
     if (!result.ok) {
       res.status(400).json({ error: result.error || 'Не удалось запросить свежий код.' });
       return;

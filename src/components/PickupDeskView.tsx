@@ -868,7 +868,14 @@ export function PickupDeskView({
                       {rescuingId === recipient.id ? 'Запуск...' : 'Выдать досрочно'}
                     </button>
                   )}
-                  {(recipient.giftStatus === 'code_sent' || Boolean(recipient.freshCodeRequestedAt)) &&
+                  {(recipient.giftStatus === 'arrived_pvz' ||
+                    recipient.giftStatus === 'pickup_day_chosen' ||
+                    recipient.giftStatus === 'code_sent' ||
+                    recipient.giftStatus === 'issue' ||
+                    Boolean(recipient.freshCodeRequestedAt) ||
+                    Boolean(recipient.waveCodeSubmittedAt) ||
+                    Boolean(recipient.hasPickupQrImage) ||
+                    Boolean(recipient.pickupCodeText)) &&
                     recipient.giftStatus !== 'picked_up' && (
                       <button
                         type="button"
@@ -1231,8 +1238,14 @@ export function PickupDeskView({
                             {rescuingId === recipient.id ? 'Запуск...' : 'Выдать досрочно'}
                           </button>
                         )}
-                        {(recipient.giftStatus === 'code_sent' ||
-                          Boolean(recipient.freshCodeRequestedAt)) &&
+                        {(recipient.giftStatus === 'arrived_pvz' ||
+                          recipient.giftStatus === 'pickup_day_chosen' ||
+                          recipient.giftStatus === 'code_sent' ||
+                          recipient.giftStatus === 'issue' ||
+                          Boolean(recipient.freshCodeRequestedAt) ||
+                          Boolean(recipient.waveCodeSubmittedAt) ||
+                          Boolean(recipient.hasPickupQrImage) ||
+                          Boolean(recipient.pickupCodeText)) &&
                           recipient.giftStatus !== 'picked_up' && (
                             <button
                               type="button"

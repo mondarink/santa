@@ -1014,8 +1014,14 @@ export function PairingView({
                                   </button>
                                 )}
 
-                                {(rec.giftStatus === 'code_sent' ||
-                                  Boolean(rec.freshCodeRequestedAt)) &&
+                                {(rec.giftStatus === 'arrived_pvz' ||
+                                  rec.giftStatus === 'pickup_day_chosen' ||
+                                  rec.giftStatus === 'code_sent' ||
+                                  rec.giftStatus === 'issue' ||
+                                  Boolean(rec.freshCodeRequestedAt) ||
+                                  Boolean(rec.waveCodeSubmittedAt) ||
+                                  Boolean(rec.hasPickupQrImage) ||
+                                  Boolean(rec.pickupCodeText)) &&
                                   rec.giftStatus !== 'picked_up' && (
                                     <button
                                       type="button"

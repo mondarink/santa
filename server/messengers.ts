@@ -4179,7 +4179,10 @@ export async function processRecipientThankYou(params: {
   return { ok: true };
 }
 
-export async function processRecipientBadCode(recipientId: string): Promise<{ ok: boolean; error?: string }> {
+export async function processRecipientBadCode(
+  recipientId: string,
+  options?: { byAdmin?: boolean },
+): Promise<{ ok: boolean; error?: string }> {
   const rec = await getParticipantRowById(recipientId);
   if (!rec) return { ok: false, error: 'Участник не найден.' };
   if (rec.is_excluded) {
@@ -4188,12 +4191,14 @@ export async function processRecipientBadCode(recipientId: string): Promise<{ ok
       error: 'Вы исключены из игры организатором. Напишите @mondarink.',
     };
   }
-  const blocker = await getOutgoingMutualBlocker(rec);
-  if (blocker.blocked) {
-    return {
-      ok: false,
-      error: `Сначала закажите подарок для соседа ${blocker.recipientNick || ''} и нажмите «Я заказал подарок».`,
-    };
+  if (!options?.byAdmin) {
+    const blocker = await getOutgoingMutualBlocker(rec);
+    if (blocker.blocked) {
+      return {
+        ok: false,
+        error: `Сначала закажите подарок для соседа ${blocker.recipientNick || ''} и нажмите «Я заказал подарок».`,
+      };
+    }
   }
 
   const nowIso = new Date().toISOString();
