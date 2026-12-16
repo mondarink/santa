@@ -2334,6 +2334,25 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/admin/participants/:id/pickup-qr', requireAdmin, async (req, res) => {
+    const row = await getParticipantRowById(req.params.id);
+    if (!row) {
+      res.status(404).json({ error: 'Участник не найден.' });
+      return;
+    }
+    res.json({
+      recipientId: row.id,
+      nick: row.nick,
+      giftStatus: row.gift_status,
+      marketplace: row.order_marketplace ?? null,
+      pvzAddress: row.order_pvz_address ?? null,
+      codeText: row.pickup_code_text ?? null,
+      qrImage: row.pickup_qr_image ?? null,
+      submittedAt: row.wave_code_submitted_at ?? null,
+      unlockedAt: row.wave_unlocked_at ?? null,
+    });
+  });
+
   app.post('/api/admin/sync-messenger-profiles', requireAdmin, async (_req, res) => {
     const result = await syncConnectedTelegramUsernames(true);
     res.json({
