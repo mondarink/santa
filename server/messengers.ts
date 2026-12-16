@@ -2089,10 +2089,10 @@ function getAnonymizedGiftEdgeVisual(rec: ParticipantRow): {
       daysLeft: null,
     };
   }
-  if (!isGiftOrderedStatus(rec)) {
+  if (rec.gift_status === 'issue' || !isGiftOrderedStatus(rec)) {
     return {
       kind: 'missing',
-      shortLabel: 'Не заказан',
+      shortLabel: rec.gift_status === 'issue' && rec.order_marketplace ? 'Уточнение' : 'Не заказан',
       detailLabel: rec.gift_status === 'issue' ? 'Есть уточнение по заказу' : 'Подарок ещё оформляется',
       daysLeft: null,
     };
@@ -6380,10 +6380,6 @@ async function handleBotAction(
     const recDistrict = normalizeDistrictId(rec?.district ?? me.district, Number(rec?.building ?? me.building));
     const mpLabel = formatMarketplaceLabel(rec?.order_marketplace);
     const pvz = rec?.order_pvz_address ? getShortPvzLabel(rec.order_pvz_address, recDistrict) : 'ПВЗ';
-    await reportIssueById(
-      me.id,
-      `Проверка перед выбором дня: заказ для ${rec?.nick || 'соседа'} (${mpLabel} · ${pvz}) не оплачен / нужна помощь`,
-    );
     if (!me.is_test) {
       void notifyAdminTelegram(
         `🚨 Проверка ПВЗ/оплаты перед выбором дня!\n` +

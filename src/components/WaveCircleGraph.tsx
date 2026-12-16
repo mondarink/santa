@@ -40,14 +40,20 @@ export function getGiftEdgeVisual(recipient: Participant): EdgeVisual {
     };
   }
 
-  if (!isOrderedLike(recipient)) {
+  if (recipient.giftStatus === 'issue' || !isOrderedLike(recipient)) {
     return {
       kind: 'missing',
       stroke: '#E11D48',
       dashed: true,
       strokeWidth: 2.2,
-      shortLabel: 'Не заказан',
-      detailLabel: recipient.giftStatus === 'issue' ? 'Проблема с заказом' : 'Подарок ещё не заказан',
+      shortLabel:
+        recipient.giftStatus === 'issue' && recipient.orderMarketplace
+          ? 'Уточнение'
+          : 'Не заказан',
+      detailLabel:
+        recipient.giftStatus === 'issue'
+          ? recipient.issueNote || 'Проблема / уточнение по заказу'
+          : 'Подарок ещё не заказан',
       labelTone: 'text-red-700 border-red-200 bg-red-50/95',
       daysLeft: null,
       deadlineIso: null,

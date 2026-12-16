@@ -81,6 +81,14 @@ function getEffectivePvzDeadline(p: Participant): {
   };
 }
 
+function inferResolvedGiftStatus(p: Participant): GiftStatus {
+  if (p.waveUnlockedAt) return 'code_sent';
+  if (p.waveAgreedDate || p.pickupTargetDate || p.waveCodeSubmittedAt) return 'pickup_day_chosen';
+  if (p.pvzArrivedAt || p.pvzStorageDeadlineDate) return 'arrived_pvz';
+  if (p.orderMarketplace) return 'ordered';
+  return 'pending';
+}
+
 const STATUS_BADGE_MAP: Record<GiftStatus, { label: string; className: string }> = {
   pending: { label: 'Подарок ещё не заказан', className: 'text-slate-600' },
   ordered: { label: 'Заказан на ВБ / Ozon', className: 'text-sky-700 font-medium' },
@@ -842,7 +850,7 @@ export function PickupDeskView({
                       type="button"
                       onClick={() =>
                         onUpdateGiftStatus(recipient.id, {
-                          giftStatus: 'picked_up',
+                          giftStatus: inferResolvedGiftStatus(recipient),
                           issueNote: null,
                         })
                       }
@@ -1169,7 +1177,7 @@ export function PickupDeskView({
                           <button
                             onClick={() =>
                               onUpdateGiftStatus(recipient.id, {
-                                giftStatus: 'picked_up',
+                                giftStatus: inferResolvedGiftStatus(recipient),
                                 issueNote: null,
                               })
                             }
