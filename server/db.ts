@@ -1311,8 +1311,12 @@ export async function updateParticipantGiftStatus(
        SET gift_status = $1,
            issue_note = $2,
            covered_by_reserve_id = $3,
-           code_sent_at = CASE WHEN $1 = 'code_sent' THEN COALESCE(code_sent_at, $4) ELSE code_sent_at END,
-           picked_up_at = CASE WHEN $1 = 'picked_up' THEN COALESCE(picked_up_at, $4) ELSE picked_up_at END
+           code_sent_at = CASE
+             WHEN $1 = 'code_sent' THEN COALESCE(code_sent_at, $4)
+             WHEN $1 IN ('pending', 'ordered', 'arrived_pvz', 'pickup_day_chosen') THEN NULL
+             ELSE code_sent_at
+           END,
+           picked_up_at = CASE WHEN $1 = 'picked_up' THEN COALESCE(picked_up_at, $4) ELSE NULL END
        WHERE id = $5`,
       [giftStatus, issueNote, coveredByReserveId, nowIso, id],
     );
@@ -1323,11 +1327,25 @@ export async function updateParticipantGiftStatus(
          SET gift_status = ?,
              issue_note = ?,
              covered_by_reserve_id = ?,
-             code_sent_at = CASE WHEN ? = 'code_sent' THEN COALESCE(code_sent_at, ?) ELSE code_sent_at END,
-             picked_up_at = CASE WHEN ? = 'picked_up' THEN COALESCE(picked_up_at, ?) ELSE picked_up_at END
+             code_sent_at = CASE
+               WHEN ? = 'code_sent' THEN COALESCE(code_sent_at, ?)
+               WHEN ? IN ('pending', 'ordered', 'arrived_pvz', 'pickup_day_chosen') THEN NULL
+               ELSE code_sent_at
+             END,
+             picked_up_at = CASE WHEN ? = 'picked_up' THEN COALESCE(picked_up_at, ?) ELSE NULL END
          WHERE id = ?`,
       )
-      .run(giftStatus, issueNote, coveredByReserveId, giftStatus, nowIso, giftStatus, nowIso, id);
+      .run(
+        giftStatus,
+        issueNote,
+        coveredByReserveId,
+        giftStatus,
+        nowIso,
+        giftStatus,
+        giftStatus,
+        nowIso,
+        id,
+      );
   }
 }
 

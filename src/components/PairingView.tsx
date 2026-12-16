@@ -60,6 +60,12 @@ function getSafeStateText(recipient: Participant): { label: string; tone: string
       : recipient.pickupCodeText ?? (recipient.hasPickupQrImage ? 'QR-скрин' : null);
 
   if (recipient.giftStatus === 'picked_up') {
+    if (!codeTag && !recipient.waveCodeSubmittedAt && !recipient.waveUnlockedAt) {
+      return {
+        label: 'Получен без кода',
+        tone: 'text-amber-700 font-semibold',
+      };
+    }
     return {
       label: codeTag ? `Получен (${codeTag})` : 'Получен',
       tone: 'text-emerald-700 font-semibold',
@@ -116,6 +122,7 @@ export function PairingView({
   const [running, setRunning] = useState(false);
   const [waveActionBusy, setWaveActionBusy] = useState<string | null>(null);
   const [rescuingId, setRescuingId] = useState<string | null>(null);
+  const [revertingId, setRevertingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [waveNotice, setWaveNotice] = useState<string | null>(null);
   const [selectedSantaId, setSelectedSantaId] = useState<string | null>(null);
@@ -195,7 +202,8 @@ export function PairingView({
         (m) =>
           Boolean(m.waveCodeSubmittedAt) ||
           m.giftStatus === 'code_sent' ||
-          m.giftStatus === 'picked_up',
+          (m.giftStatus === 'picked_up' &&
+            Boolean(m.waveUnlockedAt || m.pickupCodeText || m.hasPickupQrImage)),
       ).length;
       const pickedUpCount = ordered.filter((m) => m.giftStatus === 'picked_up').length;
       const allUnlocked =
@@ -423,6 +431,41 @@ export function PairingView({
       setError('Ошибка соединения при запуске досрочной выдачи.');
     } finally {
       setRescuingId(null);
+    }
+  };
+
+  const handleRevertPickedUp = async (recipient: Participant) => {
+    setRevertingId(recipient.id);
+    setError(null);
+    setWaveNotice(null);
+    try {
+      const res = await fetch(
+        `/api/admin/participants/${encodeURIComponent(recipient.id)}/status`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            giftStatus: 'arrived_pvz',
+            issueNote: null,
+          }),
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Не удалось вернуть статус «В ПВЗ».');
+        return;
+      }
+      onStateUpdated(data as AdminStateResponse);
+      setWaveNotice(
+        `Подарок для ${recipient.nick} возвращён в статус «В ПВЗ» — теперь можно обновить голосование или продолжить выдачу.`,
+      );
+    } catch {
+      setError('Ошибка соединения при сбросе статуса получения.');
+    } finally {
+      setRevertingId(null);
     }
   };
 
@@ -921,6 +964,18 @@ export function PairingView({
                               </div>
 
                               <div className="flex flex-wrap items-center gap-1.5">
+                                {rec.giftStatus === 'picked_up' && (
+                                  <button
+                                    type="button"
+                                    disabled={revertingId === rec.id}
+                                    onClick={() => void handleRevertPickedUp(rec)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                                  >
+                                    <RefreshCw className="w-3.5 h-3.5" />
+                                    {revertingId === rec.id ? 'Возврат...' : 'Вернуть в ПВЗ'}
+                                  </button>
+                                )}
+
                                 {canEarlyRescue && (
                                   <button
                                     type="button"

@@ -2146,6 +2146,15 @@ function getAnonymizedGiftEdgeVisual(rec: ParticipantRow): {
   };
 }
 
+function hasParticipantCodeSubmitted(m: ParticipantRow): boolean {
+  return Boolean(
+    m.wave_code_submitted_at ||
+      m.gift_status === 'code_sent' ||
+      (m.gift_status === 'picked_up' &&
+        Boolean(m.wave_unlocked_at || m.pickup_code_text || m.pickup_qr_image)),
+  );
+}
+
 export async function buildWaveSummaryForParticipant(
   me: ParticipantRow,
   allRows?: ParticipantRow[],
@@ -2218,12 +2227,7 @@ export async function buildWaveSummaryForParticipant(
   const arrivedCount = waveRows.filter((m) => isGiftArrivedOrBeyond(m.gift_status)).length;
   const pickedUpCount = waveRows.filter((m) => m.gift_status === 'picked_up').length;
   const votedCount = waveRows.filter((m) => Boolean(m.wave_vote)).length;
-  const submittedCount = waveRows.filter(
-    (m) =>
-      Boolean(m.wave_code_submitted_at) ||
-      m.gift_status === 'code_sent' ||
-      m.gift_status === 'picked_up',
-  ).length;
+  const submittedCount = waveRows.filter(hasParticipantCodeSubmitted).length;
 
   const day1Date = waveRows.find((m) => m.wave_day1_date)?.wave_day1_date ?? null;
   const day2Date = waveRows.find((m) => m.wave_day2_date)?.wave_day2_date ?? null;
@@ -2259,12 +2263,7 @@ export async function buildWaveSummaryForParticipant(
     const outgoingMissing = Boolean(
       outgoingTarget && !outgoingTarget.covered_by_reserve_id && !isGiftOrderedStatus(outgoingTarget),
     );
-    const outgoingCodeSubmitted = Boolean(
-      outgoingTarget &&
-        (outgoingTarget.wave_code_submitted_at ||
-          outgoingTarget.gift_status === 'code_sent' ||
-          outgoingTarget.gift_status === 'picked_up'),
-    );
+    const outgoingCodeSubmitted = Boolean(outgoingTarget && hasParticipantCodeSubmitted(outgoingTarget));
     const incomingVis = getAnonymizedGiftEdgeVisual(member);
     return {
       slot,
@@ -2308,11 +2307,7 @@ export async function buildWaveSummaryForParticipant(
     day3Date,
     agreedDate,
     myVote,
-    myCodeSubmitted: Boolean(
-      myTarget?.wave_code_submitted_at ||
-        myTarget?.gift_status === 'code_sent' ||
-        myTarget?.gift_status === 'picked_up',
-    ),
+    myCodeSubmitted: Boolean(myTarget && hasParticipantCodeSubmitted(myTarget)),
     recipientCodeSubmitted: Boolean(me.wave_code_submitted_at),
     unlocked,
     voteStartedAt,
@@ -3891,12 +3886,7 @@ export async function processSantaSendCode(params: {
       (m) => !m.is_excluded && !m.is_reserve_santa,
     );
     const totalCount = refreshedMembers.length;
-    const submittedCount = refreshedMembers.filter(
-      (m) =>
-        Boolean(m.wave_code_submitted_at) ||
-        m.gift_status === 'code_sent' ||
-        m.gift_status === 'picked_up',
-    ).length;
+    const submittedCount = refreshedMembers.filter(hasParticipantCodeSubmitted).length;
 
     if (submittedCount < totalCount) {
       // Progress notice to Santas of this wave's remaining recipients (even if cross-wave spliced) without revealing any code
@@ -3908,12 +3898,7 @@ export async function processSantaSendCode(params: {
         if (s.assigned_recipient_id) santaByRecId.set(s.assigned_recipient_id, s);
       }
       for (const targetRec of refreshedMembers) {
-        const hasSubmitted = Boolean(
-          targetRec.wave_code_submitted_at ||
-            targetRec.gift_status === 'code_sent' ||
-            targetRec.gift_status === 'picked_up',
-        );
-        if (hasSubmitted) continue;
+        if (hasParticipantCodeSubmitted(targetRec)) continue;
         const pendingSanta = santaByRecId.get(targetRec.id);
         if (!pendingSanta || pendingSanta.id === santa.id) continue;
         await notifyParticipant({
@@ -4038,6 +4023,15 @@ export async function processConfirmPickedUp(params: {
   }
 
   if (params.mode === 'recipient') {
+    if (actor.gift_status === 'picked_up') {
+      return { ok: true };
+    }
+    if (actor.gift_status !== 'code_sent' && !actor.wave_unlocked_at) {
+      return {
+        ok: false,
+        error: 'Подтвердить получение можно только после того, как откроется код выдачи подарка.',
+      };
+    }
     const blocker = await getOutgoingMutualBlocker(actor);
     if (blocker.blocked) {
       return {
@@ -4080,6 +4074,15 @@ export async function processConfirmPickedUp(params: {
 
   const rec = await getRecipientForSanta(actor);
   if (!rec) return { ok: false, error: 'Получатель не найден.' };
+  if (rec.gift_status === 'picked_up') {
+    return { ok: true };
+  }
+  if (rec.gift_status !== 'code_sent' && !rec.wave_unlocked_at) {
+    return {
+      ok: false,
+      error: 'Отметить заказ забранным можно только после открытия кода выдачи получателю.',
+    };
+  }
   await markGiftPickedUp(rec.id);
   const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
   await notifyParticipant({
@@ -7173,8 +7176,8 @@ async function handleBotAction(
       );
       return;
     }
-    if (me.gift_status !== 'code_sent' && me.gift_status !== 'pickup_day_chosen' && me.gift_status !== 'arrived_pvz') {
-      await sendForMe('Подтвердить получение можно после того, как подарок приедет в ПВЗ и вы получите код выдачи.');
+    if (me.gift_status !== 'code_sent' && !me.wave_unlocked_at) {
+      await sendForMe('Подтвердить получение можно только после того, как откроется код выдачи вашего подарка.');
       return;
     }
     const res = await processConfirmPickedUp({ actorId: me.id, mode: 'recipient' });

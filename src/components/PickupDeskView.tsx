@@ -852,7 +852,7 @@ export function PickupDeskView({
                     </button>
                   ) : (
                     <>
-                      {recipient.giftStatus !== 'picked_up' && (
+                      {recipient.giftStatus !== 'picked_up' ? (
                         <button
                           type="button"
                           onClick={() =>
@@ -864,6 +864,19 @@ export function PickupDeskView({
                           className="px-2.5 py-1.5 font-medium text-emerald-700 bg-emerald-50 rounded-lg"
                         >
                           Получен
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateGiftStatus(recipient.id, {
+                              giftStatus: 'arrived_pvz',
+                              issueNote: null,
+                            })
+                          }
+                          className="px-2.5 py-1.5 font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg"
+                        >
+                          Вернуть в ПВЗ
                         </button>
                       )}
                       <button
@@ -1166,7 +1179,7 @@ export function PickupDeskView({
                           </button>
                         ) : (
                           <>
-                            {recipient.giftStatus !== 'picked_up' && (
+                            {recipient.giftStatus !== 'picked_up' ? (
                               <button
                                 onClick={() =>
                                   onUpdateGiftStatus(recipient.id, {
@@ -1177,6 +1190,18 @@ export function PickupDeskView({
                                 className="px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors"
                               >
                                 Отметить полученным
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() =>
+                                  onUpdateGiftStatus(recipient.id, {
+                                    giftStatus: 'arrived_pvz',
+                                    issueNote: null,
+                                  })
+                                }
+                                className="px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 rounded-lg transition-colors"
+                              >
+                                Вернуть в ПВЗ
                               </button>
                             )}
                             <button

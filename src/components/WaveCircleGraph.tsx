@@ -436,7 +436,12 @@ export function WaveCircleGraph({
             outgoingTarget &&
               (outgoingTarget.waveCodeSubmittedAt ||
                 outgoingTarget.giftStatus === 'code_sent' ||
-                outgoingTarget.giftStatus === 'picked_up'),
+                (outgoingTarget.giftStatus === 'picked_up' &&
+                  Boolean(
+                    outgoingTarget.waveUnlockedAt ||
+                      outgoingTarget.pickupCodeText ||
+                      outgoingTarget.hasPickupQrImage,
+                  ))),
           );
           const incomingVisual = getGiftEdgeVisual(member);
           const shortHouse = getHouseName(member.building).replace('Подзолкова ', '');
