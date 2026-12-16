@@ -133,7 +133,12 @@ export function PairingView({
     recipient: Participant;
     santa: Participant;
   } | null>(null);
-  const [waveFilter, setWaveFilter] = useState<'all' | 'urgent' | 'complete' | 'incomplete'>('all');
+  const [waveFilter, setWaveFilter] = useState<
+    'all' | 'urgent' | 'all_pvz' | 'exchanged' | 'picked_up' | 'in_transit' | 'incomplete'
+  >('all');
+  const [waveSort, setWaveSort] = useState<
+    'number_asc' | 'progress_desc' | 'urgent_first' | 'lagging_first' | 'number_desc'
+  >('number_asc');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedNodeByWave, setSelectedNodeByWave] = useState<Record<string, string>>({});
   const [showFullTable, setShowFullTable] = useState(false);
@@ -295,6 +300,28 @@ export function PairingView({
             })()),
       );
 
+      const allArrived = ordered.length > 0 && arrivedCount === ordered.length;
+      const allCodesInSafe = ordered.length > 0 && submittedCount === ordered.length;
+      const allPickedUp = ordered.length > 0 && pickedUpCount === ordered.length;
+      const hasIssue = ordered.some((m) => m.giftStatus === 'issue');
+      const progressTier = allPickedUp
+        ? 600
+        : allUnlocked
+          ? 500
+          : allCodesInSafe
+            ? 400
+            : allArrived
+              ? 300
+              : allOrdered
+                ? 200
+                : 100;
+      const progressRank =
+        progressTier + pickedUpCount * 10 + submittedCount * 4 + arrivedCount * 2 + orderedWaveCount;
+      const urgentRank =
+        (hasIssue || freshRequestCount > 0 ? 1000 : 0) +
+        (hasStorageConflict ? 500 : 0) +
+        urgentPvzCount * 100;
+
       return {
         index: index + 1,
         waveId,
@@ -302,6 +329,12 @@ export function PairingView({
         arrivedCount,
         orderedWaveCount,
         allOrdered,
+        allArrived,
+        allCodesInSafe,
+        allPickedUp,
+        hasIssue,
+        progressRank,
+        urgentRank,
         votedCount,
         submittedCount,
         pickedUpCount,
@@ -326,35 +359,77 @@ export function PairingView({
     [waves],
   );
   const urgentWavesCount = useMemo(
-    () => waves.filter((w) => w.hasStorageConflict || w.urgentPvzCount > 0).length,
+    () =>
+      waves.filter(
+        (w) => w.hasStorageConflict || w.urgentPvzCount > 0 || w.freshRequestCount > 0 || w.hasIssue,
+      ).length,
+    [waves],
+  );
+  const allPvzWavesCount = useMemo(
+    () => waves.filter((w) => w.allArrived && !w.allPickedUp).length,
+    [waves],
+  );
+  const exchangedWavesCount = useMemo(
+    () => waves.filter((w) => w.allUnlocked || w.allCodesInSafe).length,
+    [waves],
+  );
+  const pickedUpWavesCount = useMemo(
+    () => waves.filter((w) => w.allPickedUp).length,
+    [waves],
+  );
+  const inTransitWavesCount = useMemo(
+    () => waves.filter((w) => w.allOrdered && !w.allArrived).length,
     [waves],
   );
 
   const filteredWaves = useMemo(() => {
     let list = waves;
     if (waveFilter === 'urgent') {
-      list = list.filter((w) => w.hasStorageConflict || w.urgentPvzCount > 0);
-    } else if (waveFilter === 'complete') {
-      list = list.filter((w) => w.allOrdered);
+      list = list.filter(
+        (w) => w.hasStorageConflict || w.urgentPvzCount > 0 || w.freshRequestCount > 0 || w.hasIssue,
+      );
+    } else if (waveFilter === 'all_pvz') {
+      list = list.filter((w) => w.allArrived && !w.allPickedUp);
+    } else if (waveFilter === 'exchanged') {
+      list = list.filter((w) => w.allUnlocked || w.allCodesInSafe);
+    } else if (waveFilter === 'picked_up') {
+      list = list.filter((w) => w.allPickedUp);
+    } else if (waveFilter === 'in_transit') {
+      list = list.filter((w) => w.allOrdered && !w.allArrived);
     } else if (waveFilter === 'incomplete') {
       list = list.filter((w) => !w.allOrdered);
     }
 
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((w) => {
-      if (`волна #${w.index}`.includes(q) || `волна ${w.index}`.includes(q)) return true;
-      return w.members.some((m) => {
-        const house = getHouseName(m.building).toLowerCase();
-        const pvz = (m.orderPvzAddress ?? '').toLowerCase();
-        return (
-          m.nick.toLowerCase().includes(q) ||
-          house.includes(q) ||
-          pvz.includes(q)
-        );
+    if (q) {
+      list = list.filter((w) => {
+        if (`волна #${w.index}`.includes(q) || `волна ${w.index}`.includes(q)) return true;
+        return w.members.some((m) => {
+          const house = getHouseName(m.building).toLowerCase();
+          const pvz = (m.orderPvzAddress ?? '').toLowerCase();
+          return (
+            m.nick.toLowerCase().includes(q) ||
+            house.includes(q) ||
+            pvz.includes(q)
+          );
+        });
       });
-    });
-  }, [waves, waveFilter, searchQuery]);
+    }
+
+    const sorted = [...list];
+    if (waveSort === 'progress_desc') {
+      sorted.sort((a, b) => b.progressRank - a.progressRank || a.index - b.index);
+    } else if (waveSort === 'urgent_first') {
+      sorted.sort((a, b) => b.urgentRank - a.urgentRank || a.index - b.index);
+    } else if (waveSort === 'lagging_first') {
+      sorted.sort((a, b) => a.progressRank - b.progressRank || a.index - b.index);
+    } else if (waveSort === 'number_desc') {
+      sorted.sort((a, b) => b.index - a.index);
+    } else {
+      sorted.sort((a, b) => a.index - b.index);
+    }
+    return sorted;
+  }, [waves, waveFilter, waveSort, searchQuery]);
 
   const linkedMainCount = useMemo(
     () => mainParticipants.filter((p) => p.telegramConnected || p.maxConnected).length,
@@ -627,77 +702,99 @@ export function PairingView({
       {/* Waves / Circles */}
       {waves.length > 0 && (
         <section className="space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <h3 className="text-base font-bold text-slate-900 tabular-nums">
-              Круги и волны ({waves.length}) · Купили все:{' '}
-              <span className="text-emerald-700">
-                {fullyOrderedWavesCount} из {waves.length}
-              </span>
-            </h3>
+          <div className="space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <h3 className="text-base font-bold text-slate-900 tabular-nums">
+                Круги и волны ({waves.length}) · В ПВЗ у всех:{' '}
+                <span className="text-amber-700">{allPvzWavesCount}</span> · Обменялись кодами:{' '}
+                <span className="text-emerald-700">{exchangedWavesCount}</span>
+              </h3>
 
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-              {/* Live Search */}
-              <div className="relative min-w-[220px]">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Найти участника, дом, ПВЗ..."
-                  className="w-full min-h-[40px] pl-9 pr-8 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-orange-500"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
-                    aria-label="Очистить поиск"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                {/* Live Search */}
+                <div className="relative min-w-[210px]">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Найти участника, дом, ПВЗ..."
+                    className="w-full min-h-[40px] pl-9 pr-8 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-orange-500"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                      aria-label="Очистить поиск"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
 
-              {/* Segmented Filter Tabs */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(
-                  [
-                    { id: 'all' as const, label: `Все (${waves.length})` },
-                    ...(urgentWavesCount > 0
-                      ? [{ id: 'urgent' as const, label: `Срочный ПВЗ (${urgentWavesCount})` }]
-                      : []),
-                    { id: 'complete' as const, label: `Купили все (${fullyOrderedWavesCount})` },
-                    {
-                      id: 'incomplete' as const,
-                      label: `Не заказали (${waves.length - fullyOrderedWavesCount})`,
-                    },
-                  ]
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setWaveFilter(tab.id)}
-                    className={`px-3 py-2 min-h-[40px] rounded-lg text-xs font-semibold transition-colors tabular-nums whitespace-nowrap shrink-0 ${
-                      waveFilter === tab.id
-                        ? tab.id === 'urgent'
-                          ? 'bg-red-700 text-white'
-                          : 'bg-slate-900 text-white'
-                        : tab.id === 'urgent'
-                          ? 'bg-red-50 border border-red-200 text-red-800 hover:bg-red-100'
-                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
+                {/* Sort Select */}
+                <select
+                  value={waveSort}
+                  onChange={(e) => setWaveSort(e.target.value as typeof waveSort)}
+                  aria-label="Сортировка кругов"
+                  className="min-h-[40px] px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-orange-500"
+                >
+                  <option value="number_asc">Сортировка: по номеру (1 → {waves.length})</option>
+                  <option value="progress_desc">Сначала готовые (получены → коды → ПВЗ)</option>
+                  <option value="urgent_first">Сначала срочные / вопросы</option>
+                  <option value="lagging_first">Сначала отстающие (не заказали → едут)</option>
+                  <option value="number_desc">Сортировка: сначала новые ({waves.length} → 1)</option>
+                </select>
               </div>
+            </div>
+
+            {/* Segmented Filter Tabs */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all' as const, label: `Все (${waves.length})` },
+                  ...(urgentWavesCount > 0
+                    ? [{ id: 'urgent' as const, label: `Срочные / вопросы (${urgentWavesCount})` }]
+                    : []),
+                  { id: 'all_pvz' as const, label: `У всех в ПВЗ (${allPvzWavesCount})` },
+                  { id: 'exchanged' as const, label: `Обменялись кодами (${exchangedWavesCount})` },
+                  { id: 'picked_up' as const, label: `Все получили (${pickedUpWavesCount})` },
+                  { id: 'in_transit' as const, label: `Едут в ПВЗ (${inTransitWavesCount})` },
+                  {
+                    id: 'incomplete' as const,
+                    label: `Не заказали (${waves.length - fullyOrderedWavesCount})`,
+                  },
+                ]
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setWaveFilter(tab.id)}
+                  className={`px-3 py-2 min-h-[38px] rounded-lg text-xs font-semibold transition-colors tabular-nums whitespace-nowrap shrink-0 ${
+                    waveFilter === tab.id
+                      ? tab.id === 'urgent'
+                        ? 'bg-red-700 text-white'
+                        : tab.id === 'exchanged' || tab.id === 'picked_up'
+                          ? 'bg-emerald-700 text-white'
+                          : tab.id === 'all_pvz'
+                            ? 'bg-amber-600 text-white'
+                            : 'bg-slate-900 text-white'
+                      : tab.id === 'urgent'
+                        ? 'bg-red-50 border border-red-200 text-red-800 hover:bg-red-100'
+                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
           </div>
 
           {filteredWaves.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
               <div className="text-sm font-semibold text-slate-900">
-                По запросу волны не найдены
+                По выбранному фильтру круги не найдены
               </div>
               <button
                 type="button"
@@ -707,18 +804,30 @@ export function PairingView({
                 }}
                 className="px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
               >
-                Показать все волны
+                Показать все круги
               </button>
             </div>
           ) : (
-            <div className="space-y-4">
-              {filteredWaves.map((wave) => (
+            <div className="space-y-6">
+              {filteredWaves.map((wave, waveIdx) => {
+                const isTintedWave = waveIdx % 2 === 0;
+                return (
                 <div
                   key={wave.waveId}
-                  className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+                  className={`rounded-2xl border-2 overflow-hidden shadow-xs ${
+                    isTintedWave
+                      ? 'bg-[#FAF2E6] border-amber-300/90'
+                      : 'bg-white border-slate-300'
+                  }`}
                 >
                   {/* Clean Wave Header */}
-                  <div className="p-4 sm:px-5 bg-slate-50/70 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div
+                    className={`p-4 sm:px-5 border-b flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+                      isTintedWave
+                        ? 'bg-[#F1E2CC] border-amber-300/80'
+                        : 'bg-slate-100 border-slate-200'
+                    }`}
+                  >
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                         <span className="text-sm font-bold text-slate-900 tabular-nums">
@@ -898,10 +1007,12 @@ export function PairingView({
                             }
                             className={`rounded-xl border p-3.5 space-y-2 transition-colors cursor-pointer ${
                               isSelected
-                                ? 'border-orange-500 bg-orange-50/30 ring-1 ring-orange-500/20'
+                                ? 'border-orange-500 bg-orange-50/70 ring-1 ring-orange-500/20'
                                 : visual.kind === 'missing' || visual.kind === 'urgent'
-                                  ? 'border-red-200 bg-red-50/20 hover:border-red-300'
-                                  : 'border-slate-200 bg-white hover:border-slate-300'
+                                  ? 'border-red-200 bg-red-50/60 hover:border-red-300'
+                                  : isTintedWave
+                                    ? 'border-amber-200/90 bg-white hover:border-amber-300'
+                                    : 'border-slate-200 bg-slate-50/75 hover:border-slate-300'
                             }`}
                           >
                             {/* Line 1: Santa -> Recipient + Wishes Button */}
@@ -1074,7 +1185,8 @@ export function PairingView({
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

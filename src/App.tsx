@@ -9,7 +9,6 @@ import {
   Menu,
   PackageCheck,
   Plus,
-  Server,
   ShoppingBag,
   Shuffle,
   Users,
@@ -30,7 +29,6 @@ import { ParticipantsView } from './components/ParticipantsView';
 import { PairingView } from './components/PairingView';
 import { PickupDeskView } from './components/PickupDeskView';
 import { BotAndBroadcastView } from './components/BotAndBroadcastView';
-import { DeployGuideView } from './components/DeployGuideView';
 import { AffiliateCatalogView } from './components/AffiliateCatalogView';
 import { NewParticipantModal } from './components/NewParticipantModal';
 import { TestSandboxView } from './components/TestSandboxView';
@@ -43,8 +41,7 @@ type AdminTab =
   | 'gifts'
   | 'pickup'
   | 'bot'
-  | 'test'
-  | 'deploy';
+  | 'test';
 
 const ADMIN_NAV_ITEMS: Array<{
   id: AdminTab;
@@ -58,18 +55,16 @@ const ADMIN_NAV_ITEMS: Array<{
   { id: 'pickup', label: 'Заказы и коды', icon: PackageCheck },
   { id: 'bot', label: 'ТГ / MAX и Рассылки', icon: Bot },
   { id: 'test', label: 'Тест', icon: FlaskConical },
-  { id: 'deploy', label: 'Деплой на santa.cuddle.su', icon: Server },
 ];
 
 const ADMIN_TITLES: Record<AdminTab, string> = {
-  overview: 'Обзор и План запуска',
+  overview: 'Обзор и управление',
   participants: 'Участники и анкеты',
   pairing: 'Круги и волны выдачи',
   gifts: 'Партнёрские подборки WB и Ozon',
   pickup: 'Заказы WB / Ozon и коды выдачи',
   bot: 'Уведомления в Telegram и MAX',
   test: 'Тестовая песочница кругов и ботов',
-  deploy: 'Запуск на домене santa.cuddle.su',
 };
 
 const STORAGE_TOKEN_KEY = 'santa_admin_token';
@@ -741,19 +736,10 @@ export default function App() {
 
         <main className="flex-1 p-3 sm:p-8 max-w-6xl w-full mx-auto space-y-5 sm:space-y-6">
           {adminState.usingDefaultPassword && (
-            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
-              <span>
-                Сейчас используется пароль по умолчанию. Перед запуском на{' '}
-                <span className="font-mono">santa.cuddle.su</span> обязательно задайте свой{' '}
-                <span className="font-mono font-semibold">ADMIN_PASSWORD</span> в{' '}
-                <span className="font-mono">.env</span>.
-              </span>
-              <button
-                onClick={() => setAdminTab('deploy')}
-                className="font-semibold text-amber-950 underline underline-offset-2"
-              >
-                Открыть инструкцию деплоя
-              </button>
+            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
+              Сейчас используется пароль по умолчанию. Задайте свой{' '}
+              <span className="font-mono font-semibold">ADMIN_PASSWORD</span> в{' '}
+              <span className="font-mono">.env</span>.
             </div>
           )}
 
@@ -761,7 +747,9 @@ export default function App() {
             <OverviewPlaybook
               settings={adminState.settings}
               participants={realParticipants}
+              adminToken={adminToken}
               onUpdateSettings={handleUpdateSettings}
+              onToggleExcluded={handleToggleExcluded}
               onNavigate={(tab) => {
                 if (tab === 'neighbor') {
                   navigateTo('/');
@@ -852,8 +840,6 @@ export default function App() {
               onStateUpdated={(next) => setAdminState(next)}
             />
           )}
-
-          {adminTab === 'deploy' && <DeployGuideView dbEngine={adminState.dbEngine} />}
         </main>
       </div>
 

@@ -1,18 +1,21 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowRight,
   Check,
+  ChevronRight,
   Copy,
-  Gift,
   KeyRound,
   MapPin,
   Plus,
   RefreshCw,
   ShieldCheck,
   Trash2,
+  UserCheck,
   Users,
+  X,
 } from 'lucide-react';
 import type { EventSettings, HelperMember, Participant } from '../types';
-import { CHAT_ANNOUNCEMENT_TEXT, CHAT_REMINDER_DEC20_TEXT } from '../lib/botCode';
 import {
   DISTRICT_IDS,
   type DistrictId,
@@ -21,12 +24,17 @@ import {
   PREOBRAZ_HOUSES,
   YARD_HOUSES,
 } from '../lib/houses';
-import giftPackageImg from '../assets/images/gift_mandarin_package_1795869015081.jpg';
+import {
+  ParticipantContactButtons,
+  ParticipantContactModal,
+} from './ParticipantContactModal';
 
 interface OverviewPlaybookProps {
   settings: EventSettings;
   participants: Participant[];
+  adminToken: string;
   onUpdateSettings: (patch: Partial<EventSettings>) => Promise<void>;
+  onToggleExcluded: (id: string, excluded: boolean) => Promise<void>;
   onNavigate: (tab: 'participants' | 'pairing' | 'pickup' | 'bot' | 'neighbor') => void;
 }
 
@@ -42,12 +50,12 @@ function generateAccessCode(): string {
 export function OverviewPlaybook({
   settings,
   participants,
+  adminToken,
   onUpdateSettings,
+  onToggleExcluded,
   onNavigate,
 }: OverviewPlaybookProps) {
-  const [copiedKey, setCopiedKey] = useState<'announce' | 'reminder' | null>(null);
   const [copiedHelperId, setCopiedHelperId] = useState<string | null>(null);
-  const [messageTab, setMessageTab] = useState<'announce' | 'reminder'>('announce');
   const [editingLocation, setEditingLocation] = useState(false);
   const [locationDraft, setLocationDraft] = useState(settings.pickupLocation);
   const [hoursDraft, setHoursDraft] = useState(settings.pickupHours);
@@ -57,23 +65,66 @@ export function OverviewPlaybook({
   const [newHelperCanAdmin, setNewHelperCanAdmin] = useState(false);
   const [newHelperAdminCode, setNewHelperAdminCode] = useState(() => generateAccessCode());
   const [helperError, setHelperError] = useState<string | null>(null);
-  const [imageFailed, setImageFailed] = useState(false);
 
-  const mainParticipants = participants.filter((p) => !p.isReserveSanta);
-  const excludedCount = mainParticipants.filter((p) => p.isExcluded).length;
+  const [issuesModalOpen, setIssuesModalOpen] = useState(false);
+  const [issuesModalTab, setIssuesModalTab] = useState<'issues' | 'fresh' | 'excluded'>('issues');
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [contactTarget, setContactTarget] = useState<Participant | null>(null);
+
+  const mainParticipants = useMemo(
+    () => participants.filter((p) => !p.isReserveSanta),
+    [participants],
+  );
+  const byId = useMemo(
+    () => new Map(participants.map((p) => [p.id, p])),
+    [participants],
+  );
+  const santaByRecipientId = useMemo(() => {
+    const map = new Map<string, Participant>();
+    for (const p of participants) {
+      if (p.assignedRecipientId && !p.isExcluded) {
+        map.set(p.assignedRecipientId, p);
+      }
+    }
+    return map;
+  }, [participants]);
+
+  const issueParticipants = useMemo(
+    () => mainParticipants.filter((p) => p.giftStatus === 'issue'),
+    [mainParticipants],
+  );
+  const freshRequestParticipants = useMemo(
+    () =>
+      mainParticipants.filter(
+        (p) =>
+          !p.isExcluded &&
+          Boolean(p.freshCodeRequestedAt) &&
+          p.giftStatus !== 'picked_up' &&
+          p.giftStatus !== 'code_sent',
+      ),
+    [mainParticipants],
+  );
+  const excludedParticipants = useMemo(
+    () => mainParticipants.filter((p) => p.isExcluded),
+    [mainParticipants],
+  );
+
+  const issuesCount = issueParticipants.length;
+  const freshCount = freshRequestParticipants.length;
+  const excludedCount = excludedParticipants.length;
   const linkedCount = mainParticipants.filter(
     (p) => p.telegramConnected || p.maxConnected,
   ).length;
-  const issuesCount = mainParticipants.filter((p) => p.giftStatus === 'issue').length;
 
-  const handleCopy = async (text: string, key: 'announce' | 'reminder') => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 2000);
-    } catch {
-      // Ignore
+  const openIssuesModal = () => {
+    if (issuesCount > 0) {
+      setIssuesModalTab('issues');
+    } else if (freshCount > 0) {
+      setIssuesModalTab('fresh');
+    } else {
+      setIssuesModalTab('excluded');
     }
+    setIssuesModalOpen(true);
   };
 
   const handleCopyHelperCode = async (helperId: string, code: string) => {
@@ -84,13 +135,6 @@ export function OverviewPlaybook({
     } catch {
       // Ignore
     }
-  };
-
-  const handleToggleChecklist = async (id: string) => {
-    const next = settings.checklist.map((item) =>
-      item.id === id ? { ...item, done: !item.done } : item,
-    );
-    await onUpdateSettings({ checklist: next });
   };
 
   const handleSaveLocation = async () => {
@@ -159,6 +203,15 @@ export function OverviewPlaybook({
     });
   };
 
+  const handleRestoreExcluded = async (id: string) => {
+    setRestoringId(id);
+    try {
+      await onToggleExcluded(id, false);
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
   const svetlyCount = mainParticipants.filter((p) => p.district === 'svetly').length;
   const preobrazCount = mainParticipants.filter((p) => p.district === 'preobrazhensky').length;
   const activeMain = mainParticipants.filter((p) => !p.isExcluded);
@@ -172,7 +225,6 @@ export function OverviewPlaybook({
   const anyPaired = DISTRICT_IDS.some((d) => Boolean(settings.districts?.[d]?.pairedAt));
 
   const waveStats = (() => {
-    const byId = new Map(participants.map((p) => [p.id, p]));
     const activeWaves = new Map<string, Participant[]>();
     for (const p of mainParticipants) {
       if (p.isTest || p.isExcluded || !p.waveGroupId) continue;
@@ -223,41 +275,7 @@ export function OverviewPlaybook({
     });
   };
 
-  const timeline = [
-    {
-      dates: 'Сейчас — 10 дек',
-      title: 'Анкета + привязка ТГ/MAX',
-      detail: 'Запись по своему району на santa.cuddle.su и обязательная привязка Telegram или MAX.',
-      active: !anyPaired,
-    },
-    {
-      dates: '11 дек',
-      title: 'Жеребьёвка',
-      detail: 'Отдельные круги для Светлого и Преображенского. Анкета соседа приходит в ТГ/MAX.',
-      active: anyPaired && orderedCount === 0,
-    },
-    {
-      dates: '11–15 дек',
-      title: 'Заказ + авто-защита',
-      detail: 'Заказ 11–15 дек на ПВЗ своего района без личных покупок. 15 дек в 23:59 не заказавшие исключаются с переносом подарков.',
-      active: anyPaired && orderedCount < mainParticipants.length,
-    },
-    {
-      dates: 'До 27 дек',
-      title: 'Группы и общий обмен кодами',
-      detail: 'Голосование за 1 из 2 дней, быстрая сдача кодов в течение дня и одновременное открытие (ПВЗ до 21:00).',
-      active: anyPaired && orderedCount > 0,
-    },
-    {
-      dates: '28+ дек',
-      title: 'Очистка базы',
-      detail: 'Полное удаление анкет и ников из системы после завершения раздачи.',
-      active: false,
-    },
-  ];
-
-  const activeMessageText =
-    messageTab === 'announce' ? CHAT_ANNOUNCEMENT_TEXT : CHAT_REMINDER_DEC20_TEXT;
+  const hasAttentionItems = issuesCount > 0 || freshCount > 0 || excludedCount > 0;
 
   return (
     <div className="space-y-6">
@@ -289,15 +307,15 @@ export function OverviewPlaybook({
           <div className="text-xs font-medium text-slate-500">Заказы на WB / Ozon</div>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="text-2xl font-bold text-slate-900 tabular-nums">
-              {anyPaired ? `${orderedCount} / ${mainParticipants.length}` : 'До 11 дек'}
+              {anyPaired ? `${orderedCount} / ${mainParticipants.length}` : 'Ждём пары'}
             </span>
             <span className="text-xs text-slate-500">
-              {anyPaired ? 'оформили подарки' : 'ждём жеребьёвку'}
+              {anyPaired ? 'оформили подарки' : 'без жеребьёвки'}
             </span>
           </div>
           {anyPaired && waveStats.total > 0 && (
             <div className="mt-1.5 text-xs font-semibold text-emerald-700 tabular-nums">
-              Волн купили полностью: {waveStats.fullyOrdered} из {waveStats.total}
+              Кругов купили все: {waveStats.fullyOrdered} из {waveStats.total}
             </div>
           )}
         </div>
@@ -306,22 +324,35 @@ export function OverviewPlaybook({
           <div className="text-xs font-medium text-slate-500">Подарки в ПВЗ</div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-bold text-slate-900 tabular-nums">
-              {anyPaired ? `${arrivedCount} / ${activeMain.length}` : 'До 11 дек'}
+              {anyPaired ? `${arrivedCount} / ${activeMain.length}` : 'Ждём пары'}
             </span>
             <span className="text-xs text-slate-500 tabular-nums">
-              {anyPaired ? `забрали: ${pickedUpCount}` : 'ждём жеребьёвку'}
+              {anyPaired ? `забрали: ${pickedUpCount}` : ''}
             </span>
           </div>
           {anyPaired && waveStats.total > 0 && (
             <div className="mt-1.5 text-xs font-semibold text-amber-700 tabular-nums">
-              Волн полностью в ПВЗ: {waveStats.fullyArrived} из {waveStats.total}
+              Кругов полностью в ПВЗ: {waveStats.fullyArrived} из {waveStats.total}
             </div>
           )}
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500">Исключения и проблемы</div>
-          <div className="mt-2 flex items-baseline justify-between">
+        <button
+          type="button"
+          onClick={openIssuesModal}
+          className={`text-left rounded-xl p-5 border transition-colors group cursor-pointer ${
+            issuesCount > 0
+              ? 'bg-red-50/40 border-red-200 hover:border-red-400 hover:bg-red-50/70'
+              : freshCount > 0
+                ? 'bg-amber-50/40 border-amber-200 hover:border-amber-400 hover:bg-amber-50/70'
+                : 'bg-white border-slate-200 hover:border-slate-400 hover:bg-slate-50/60'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-600">Исключения и проблемы</span>
+            <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-slate-700 transition-transform group-hover:translate-x-0.5 shrink-0" />
+          </div>
+          <div className="mt-2 flex items-baseline justify-between gap-2">
             <span
               className={`text-2xl font-bold tabular-nums ${
                 issuesCount > 0 ? 'text-red-600' : 'text-slate-900'
@@ -329,297 +360,78 @@ export function OverviewPlaybook({
             >
               {issuesCount}
             </span>
-            <span className="text-xs text-slate-500 tabular-nums">
+            <span className="text-xs text-slate-500 tabular-nums text-right">
               исключено: {excludedCount}
+              {freshCount > 0 ? ` · свеж.код: ${freshCount}` : ''}
             </span>
           </div>
+          <div className="mt-1.5 text-xs font-semibold text-orange-700 group-hover:underline">
+            {hasAttentionItems ? 'Нажмите, чтобы посмотреть детали' : 'Список пуст — открыть'}
+          </div>
+        </button>
+      </section>
+
+      {/* Registration & Quick Actions Bar */}
+      <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3.5">
+        <div>
+          <h2 className="text-sm sm:text-base font-bold text-slate-900">
+            Регистрация и быстрый переход
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Бюджет: {settings.budget} · Без квартир, ФИО и телефонов
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {DISTRICT_IDS.map((d) => {
+            const isOpen = settings.districts?.[d]?.registrationOpen ?? true;
+            const shortName = getDistrictMeta(d).shortName;
+            return (
+              <button
+                key={d}
+                type="button"
+                onClick={() => toggleDistrictRegistration(d)}
+                className={`px-3 py-2 min-h-[40px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                  isOpen
+                    ? 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
+                    : 'text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200'
+                }`}
+              >
+                {shortName}: {isOpen ? 'открыта' : 'закрыта'}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => onNavigate('pairing')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-lg transition-colors whitespace-nowrap"
+          >
+            Перейти к жеребьёвке
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('pickup')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+          >
+            Заказы и коды
+          </button>
         </div>
       </section>
 
-      {/* Main 2-column grid */}
+      {/* Main Settings & Team Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-8 space-y-6">
-          {/* Calendar Roadmap */}
-          <section className="bg-white border border-slate-200 rounded-xl p-6">
-            <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  График «Тайного Санты» на декабрь
-                </h2>
-                <p className="text-sm text-slate-500 mt-0.5">
-                  Бюджет: {settings.budget} · Без квартир, ФИО и телефонов
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {DISTRICT_IDS.map((d) => {
-                  const isOpen = settings.districts?.[d]?.registrationOpen ?? true;
-                  const shortName = getDistrictMeta(d).shortName;
-                  return (
-                    <button
-                      key={d}
-                      onClick={() => toggleDistrictRegistration(d)}
-                      className={`px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                        isOpen
-                          ? 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100'
-                          : 'text-slate-700 bg-slate-100 hover:bg-slate-200'
-                      }`}
-                    >
-                      {shortName}: {isOpen ? 'открыта' : 'закрыта'}
-                    </button>
-                  );
-                })}
-                <button
-                  onClick={() => onNavigate('pairing')}
-                  className="px-4 py-2 text-xs font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 rounded-lg transition-colors whitespace-nowrap"
-                >
-                  Перейти к жеребьёвке
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
-              {timeline.map((step) => (
-                <div
-                  key={step.dates}
-                  className={`p-3.5 rounded-lg border transition-colors ${
-                    step.active
-                      ? 'border-orange-300 bg-orange-50/50'
-                      : 'border-slate-200 bg-slate-50/40'
-                  }`}
-                >
-                  <div className="text-xs font-mono font-medium text-orange-700 tabular-nums">
-                    {step.dates}
-                  </div>
-                  <div className="mt-1 text-sm font-semibold text-slate-900">{step.title}</div>
-                  <p className="mt-1 text-xs text-slate-600 leading-relaxed">{step.detail}</p>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          {/* How buying, wrapping & pickup work */}
-          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="grid grid-cols-1 md:grid-cols-12 items-stretch">
-              <div className="md:col-span-5 bg-slate-100 relative min-h-[220px]">
-                {!imageFailed ? (
-                  <img
-                    src={giftPackageImg}
-                    alt="Подарок Тайного Санты для соседа"
-                    referrerPolicy="no-referrer"
-                    onError={() => setImageFailed(true)}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-gradient-to-br from-orange-50 to-slate-100">
-                    <Gift className="w-8 h-8 text-orange-600 mb-2" />
-                    <div className="text-sm font-semibold text-slate-800">
-                      Заказ WB / Ozon + код в боте
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="md:col-span-7 p-6 space-y-4">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">
-                    Как устроен обмен в двух районах через WB / Ozon
-                  </h2>
-                  <p className="text-sm text-slate-600 mt-1">
-                    Микрорайон Светлый + Чижи (12 домов, включая Подзолкова 15б к1–к4 и 21) и Преображенский (25 домов).
-                    Внутри района участники делятся на мини-круги (волны по 3–4 человека) с общим сейфом кодов.
-                  </p>
-                </div>
-
-                <div className="space-y-3 text-sm text-slate-700">
-                  <div>
-                    <span className="font-semibold text-slate-900">1. Заказ и авто-перенос (11–15 декабря): </span>
-                    Санта заказывает подарок на ПВЗ своего района (где нет его личных покупок) и жмёт «Я заказал подарок». Пока кнопка не нажата — получение закрыто, а 15 декабря (23:59) система исключает тех, кто не заказал, и переносит купленные подарки.
-                  </div>
-                  <div>
-                    <span className="font-semibold text-slate-900">2. Группы, выбор дня и одновременные коды: </span>
-                    когда подарки мини-группы приезжают в ПВЗ, участники голосуют за 1 из 2 дней (побеждает большинство). В день выдачи каждый сдаёт свой код (чем быстрее, тем лучше; ПВЗ открыты до 21:00, ночной сброс в 22:00), и как только сдадут все — коды открываются одновременно! Кто не успел забрать — запрашивает свежий код дома на следующее утро.
-                  </div>
-                  <div>
-                    <span className="font-semibold text-slate-900">3. Двойное подтверждение: </span>
-                    получатель жмёт «Я забрал подарок», а если забудет — Санта сам закрывает статус
-                    кнопкой «Заказ уже забрали».
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Ready-to-copy message for the neighborhood chat */}
-          <section className="bg-white border border-slate-200 rounded-xl p-6">
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">Готовые сообщения в чат</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Скопируйте и закрепите в общем чате на 605 участников
-                </p>
-              </div>
-
-              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-                <button
-                  onClick={() => setMessageTab('announce')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    messageTab === 'announce'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Анонс старта
-                </button>
-                <button
-                  onClick={() => setMessageTab('reminder')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                    messageTab === 'reminder'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Напоминание про заказ
-                </button>
-              </div>
-            </div>
-
-            <pre className="whitespace-pre-wrap font-sans text-sm text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-4 leading-relaxed">
-              {activeMessageText}
-            </pre>
-
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-              <span className="text-xs text-slate-500">
-                Рекомендуется закрепить анонс в чате со ссылкой на santa.cuddle.su.
-              </span>
-              <button
-                onClick={() => handleCopy(activeMessageText, messageTab)}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                {copiedKey === messageTab ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Скопировано</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Скопировать текст</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </section>
-        </div>
-
-        {/* Right 4 cols */}
-        <div className="lg:col-span-4 space-y-6">
-          {/* Organizer Checklist */}
-          <section className="bg-white border border-slate-200 rounded-xl p-5">
-            <h2 className="text-base font-bold text-slate-900">Чек-лист организатора</h2>
-            <p className="text-xs text-slate-500 mt-0.5 mb-4">
-              План действий для @mondarink прямо сейчас
-            </p>
-
-            <div className="space-y-2.5">
-              {settings.checklist.map((item) => (
-                <label
-                  key={item.id}
-                  className="flex items-start gap-3 p-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer transition-colors"
-                >
-                  <input
-                    type="checkbox"
-                    checked={item.done}
-                    onChange={() => handleToggleChecklist(item.id)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-orange-600 focus:ring-orange-500"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div
-                      className={`text-sm leading-snug ${
-                        item.done ? 'line-through text-slate-400' : 'text-slate-800 font-medium'
-                      }`}
-                    >
-                      {item.label}
-                    </div>
-                    <div className="text-xs text-slate-500 font-mono mt-0.5 tabular-nums">
-                      {item.deadline}
-                    </div>
-                  </div>
-                </label>
-              ))}
-            </div>
-          </section>
-
-          {/* Pickup Point */}
-          <section className="bg-white border border-slate-200 rounded-xl p-5">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <div className="flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-orange-600" />
-                <h2 className="text-base font-bold text-slate-900">Пункт выдачи</h2>
-              </div>
-              <button
-                onClick={() => {
-                  setLocationDraft(settings.pickupLocation);
-                  setHoursDraft(settings.pickupHours);
-                  setEditingLocation(!editingLocation);
-                }}
-                className="text-xs font-medium text-orange-600 hover:text-orange-700"
-              >
-                {editingLocation ? 'Отмена' : 'Изменить'}
-              </button>
-            </div>
-
-            {editingLocation ? (
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">
-                    Место выдачи (ПВЗ рядом с домом)
-                  </label>
-                  <input
-                    type="text"
-                    value={locationDraft}
-                    onChange={(e) => setLocationDraft(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">
-                    Часы приёма и выдачи
-                  </label>
-                  <input
-                    type="text"
-                    value={hoursDraft}
-                    onChange={(e) => setHoursDraft(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
-                  />
-                </div>
-                <button
-                  onClick={handleSaveLocation}
-                  className="w-full px-4 py-2 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-lg transition-colors"
-                >
-                  Сохранить адрес пункта
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-2 text-sm">
-                <div className="font-medium text-slate-900">{settings.pickupLocation}</div>
-                <div className="text-xs text-slate-500">
-                  График ПВЗ: {settings.pickupHours} · Доставка до 27 дек
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* Helpers Team */}
+        {/* Left: Team & Helpers */}
+        <div className="lg:col-span-7">
           <section className="bg-white border border-slate-200 rounded-xl p-5">
             <div className="flex items-center gap-2 mb-2">
               <Users className="w-4 h-4 text-orange-600" />
               <h2 className="text-base font-bold text-slate-900">Команда и помощники</h2>
             </div>
             <p className="text-xs text-slate-500 mb-3 leading-relaxed">
-              Список команды двора. Чтобы девушка-соорганизатор могла заходить сюда в{' '}
-              <span className="font-mono">/admin</span>, включите ей{' '}
-              <strong className="text-slate-700">«Доступ в админку»</strong> и передайте её личный
-              код входа.
+              Список команды двора. Чтобы соорганизатор мог заходить в{' '}
+              <span className="font-mono">/admin</span>, включите{' '}
+              <strong className="text-slate-700">«Дать вход»</strong> и передайте его личный код.
             </p>
 
             {helperError && (
@@ -666,6 +478,7 @@ export function OverviewPlaybook({
                       </button>
                       {settings.helpers.length > 1 && (
                         <button
+                          type="button"
                           onClick={() => handleRemoveHelper(h.id)}
                           aria-label={`Удалить помощника ${h.nick}`}
                           className="p-1.5 text-slate-400 hover:text-red-600 rounded transition-colors"
@@ -708,7 +521,10 @@ export function OverviewPlaybook({
               ))}
             </div>
 
-            <form onSubmit={handleAddHelper} className="mt-4 pt-3 border-t border-slate-100 space-y-2.5">
+            <form
+              onSubmit={handleAddHelper}
+              className="mt-4 pt-3 border-t border-slate-100 space-y-2.5"
+            >
               <div className="grid grid-cols-3 gap-2">
                 <input
                   type="text"
@@ -786,8 +602,71 @@ export function OverviewPlaybook({
               )}
             </form>
           </section>
+        </div>
 
-          {/* Privacy Pledge */}
+        {/* Right: Pickup Point + Privacy */}
+        <div className="lg:col-span-5 space-y-6">
+          <section className="bg-white border border-slate-200 rounded-xl p-5">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-orange-600" />
+                <h2 className="text-base font-bold text-slate-900">Пункт выдачи</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setLocationDraft(settings.pickupLocation);
+                  setHoursDraft(settings.pickupHours);
+                  setEditingLocation(!editingLocation);
+                }}
+                className="text-xs font-medium text-orange-600 hover:text-orange-700"
+              >
+                {editingLocation ? 'Отмена' : 'Изменить'}
+              </button>
+            </div>
+
+            {editingLocation ? (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Место выдачи (ПВЗ рядом с домом)
+                  </label>
+                  <input
+                    type="text"
+                    value={locationDraft}
+                    onChange={(e) => setLocationDraft(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Часы приёма и выдачи
+                  </label>
+                  <input
+                    type="text"
+                    value={hoursDraft}
+                    onChange={(e) => setHoursDraft(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSaveLocation}
+                  className="w-full px-4 py-2 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-lg transition-colors"
+                >
+                  Сохранить адрес пункта
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2 text-sm">
+                <div className="font-medium text-slate-900">{settings.pickupLocation}</div>
+                <div className="text-xs text-slate-500">
+                  График ПВЗ: {settings.pickupHours}
+                </div>
+              </div>
+            )}
+          </section>
+
           <section className="bg-white border border-slate-200 rounded-xl p-5">
             <div className="flex items-start gap-3">
               <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
@@ -795,13 +674,298 @@ export function OverviewPlaybook({
                 <h3 className="text-sm font-bold text-slate-900">Приватность соседей</h3>
                 <p className="text-xs text-slate-600 mt-1 leading-relaxed">
                   В анкете нет квартир, ФИО и телефонов — только ник, дом на Подзолкова и подъезд.
-                  После 27 декабря база очищается одной кнопкой.
+                  После завершения обмена база очищается одной кнопкой.
                 </p>
               </div>
             </div>
           </section>
         </div>
       </div>
+
+      {/* Issues & Exclusions Drilldown Modal */}
+      {issuesModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-3 sm:p-4"
+          onClick={() => setIssuesModalOpen(false)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full shadow-xl max-h-[88vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-5 h-5 text-red-600 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-slate-900 truncate">
+                    Проблемы, свежие коды и исключения
+                  </h3>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    Проблем: {issuesCount} · Запросов свежего кода: {freshCount} · Исключено:{' '}
+                    {excludedCount}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIssuesModalOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+                aria-label="Закрыть окно"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Sub-tabs */}
+            <div className="px-5 pt-3 pb-2 border-b border-slate-100 flex flex-wrap items-center gap-1.5 bg-slate-50/70">
+              {(
+                [
+                  { id: 'issues' as const, label: `Проблемы (${issuesCount})` },
+                  { id: 'fresh' as const, label: `Свежий код (${freshCount})` },
+                  { id: 'excluded' as const, label: `Исключённые (${excludedCount})` },
+                ]
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setIssuesModalTab(tab.id)}
+                  className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-lg transition-colors tabular-nums whitespace-nowrap ${
+                    issuesModalTab === tab.id
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3 flex-1">
+              {issuesModalTab === 'issues' && (
+                <>
+                  {issueParticipants.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-slate-500">
+                      Открытых проблем и уточнений по подаркам сейчас нет.
+                    </div>
+                  ) : (
+                    issueParticipants.map((p) => {
+                      const santa = santaByRecipientId.get(p.id);
+                      return (
+                        <div
+                          key={p.id}
+                          className="p-4 rounded-xl border border-red-200 bg-red-50/35 space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <div className="text-sm font-bold text-slate-900">
+                                Получатель: {p.nick}{' '}
+                                <span className="text-xs font-normal text-slate-500 tabular-nums">
+                                  ({getHouseName(p.building)}, п.{p.entrance})
+                                </span>
+                              </div>
+                              {santa && (
+                                <div className="text-xs text-slate-600 mt-0.5">
+                                  Санта: <span className="font-semibold">{santa.nick}</span> (
+                                  {getHouseName(santa.building)}, п.{santa.entrance})
+                                </div>
+                              )}
+                              {p.orderMarketplace && (
+                                <div className="text-xs text-slate-600 mt-0.5">
+                                  ПВЗ:{' '}
+                                  <span className="font-medium">
+                                    {p.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'} ·{' '}
+                                    {p.orderPvzAddress}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+
+                            <span className="text-xs font-semibold text-red-700">
+                              Требует уточнения
+                            </span>
+                          </div>
+
+                          <div className="p-2.5 rounded-lg bg-white border border-red-200/80 text-xs text-slate-800">
+                            <span className="font-semibold text-red-800">Причина / заметка: </span>
+                            {p.issueNote?.trim()
+                              ? p.issueNote
+                              : 'Причина не указана — проверьте переписку с участником или Сантой.'}
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[11px] text-slate-500">Получатель:</span>
+                              <ParticipantContactButtons
+                                participant={p}
+                                onOpenContact={setContactTarget}
+                                compact
+                              />
+                              {santa && (
+                                <>
+                                  <span className="text-[11px] text-slate-500 ml-1">Санта:</span>
+                                  <ParticipantContactButtons
+                                    participant={santa}
+                                    onOpenContact={setContactTarget}
+                                    compact
+                                  />
+                                </>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIssuesModalOpen(false);
+                                onNavigate('pickup');
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg"
+                            >
+                              В «Заказы и коды»
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </>
+              )}
+
+              {issuesModalTab === 'fresh' && (
+                <>
+                  {freshRequestParticipants.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-slate-500">
+                      Незакрытых запросов на свежий QR-код сейчас нет.
+                    </div>
+                  ) : (
+                    freshRequestParticipants.map((p) => {
+                      const santa = santaByRecipientId.get(p.id);
+                      return (
+                        <div
+                          key={p.id}
+                          className="p-4 rounded-xl border border-amber-200 bg-amber-50/40 space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <div className="text-sm font-bold text-slate-900">
+                                {p.nick} ждёт свежий QR-код
+                              </div>
+                              {santa && (
+                                <div className="text-xs text-slate-700 mt-0.5">
+                                  Санта (должен прислать код):{' '}
+                                  <span className="font-semibold">{santa.nick}</span>
+                                </div>
+                              )}
+                              {p.orderMarketplace && (
+                                <div className="text-xs text-slate-600 mt-0.5">
+                                  ПВЗ: {p.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'} ·{' '}
+                                  {p.orderPvzAddress}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {santa && (
+                                <>
+                                  <span className="text-[11px] text-slate-500">Санта:</span>
+                                  <ParticipantContactButtons
+                                    participant={santa}
+                                    onOpenContact={setContactTarget}
+                                    compact
+                                  />
+                                </>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIssuesModalOpen(false);
+                                onNavigate('pairing');
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-orange-600 hover:bg-orange-700 rounded-lg"
+                            >
+                              Открыть в «Жеребьёвке»
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </>
+              )}
+
+              {issuesModalTab === 'excluded' && (
+                <>
+                  {excludedParticipants.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-slate-500">
+                      Исключённых участников нет.
+                    </div>
+                  ) : (
+                    excludedParticipants.map((p) => (
+                      <div
+                        key={p.id}
+                        className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <div className="text-sm font-bold text-slate-900">
+                              {p.nick}{' '}
+                              <span className="text-xs font-normal text-slate-500 tabular-nums">
+                                ({getHouseName(p.building)}, п.{p.entrance})
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-500 mt-0.5">
+                              {getDistrictMeta(p.district).shortName}
+                              {p.issueNote ? ` · ${p.issueNote}` : ''}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={restoringId === p.id}
+                            onClick={() => void handleRestoreExcluded(p.id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg disabled:opacity-50"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                            {restoringId === p.id ? 'Возврат...' : 'Вернуть в игру'}
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <ParticipantContactButtons
+                            participant={p}
+                            onOpenContact={setContactTarget}
+                            compact
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIssuesModalOpen(false);
+                              onNavigate('participants');
+                            }}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 hover:text-slate-950"
+                          >
+                            Открыть в «Участниках»
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ParticipantContactModal
+        participant={contactTarget}
+        adminToken={adminToken}
+        onClose={() => setContactTarget(null)}
+      />
     </div>
   );
 }
