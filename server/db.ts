@@ -2519,6 +2519,35 @@ export async function markFreshCodeRequested(
   }
 }
 
+export async function wipeExpiredCodesAtNight(recipientIds: string[]): Promise<void> {
+  if (recipientIds.length === 0) return;
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET gift_status = 'pickup_day_chosen',
+           pickup_code_text = NULL,
+           pickup_qr_image = NULL,
+           code_sent_at = NULL
+       WHERE id = ANY($1::text[])
+         AND gift_status = 'code_sent'`,
+      [recipientIds],
+    );
+  } else {
+    const stmt = getSqlite().prepare(
+      `UPDATE participants
+       SET gift_status = 'pickup_day_chosen',
+           pickup_code_text = NULL,
+           pickup_qr_image = NULL,
+           code_sent_at = NULL
+       WHERE id = ?
+         AND gift_status = 'code_sent'`,
+    );
+    for (const id of recipientIds) {
+      stmt.run(id);
+    }
+  }
+}
+
 export async function clearFreshCodeRequestedAndSave(params: {
   recipientId: string;
   codeText: string | null;
@@ -2529,7 +2558,7 @@ export async function clearFreshCodeRequestedAndSave(params: {
     await getPg().query(
       `UPDATE participants
        SET gift_status = 'code_sent',
-           pickup_code_text = COALESCE($1, pickup_code_text),
+           pickup_code_text = $1,
            pickup_qr_image = COALESCE($2, pickup_qr_image),
            wave_code_submitted_at = COALESCE(wave_code_submitted_at, $3),
            wave_unlocked_at = COALESCE(wave_unlocked_at, $3),
@@ -2544,7 +2573,7 @@ export async function clearFreshCodeRequestedAndSave(params: {
       .prepare(
         `UPDATE participants
          SET gift_status = 'code_sent',
-             pickup_code_text = COALESCE(?, pickup_code_text),
+             pickup_code_text = ?,
              pickup_qr_image = COALESCE(?, pickup_qr_image),
              wave_code_submitted_at = COALESCE(wave_code_submitted_at, ?),
              wave_unlocked_at = COALESCE(wave_unlocked_at, ?),

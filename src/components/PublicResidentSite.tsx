@@ -4694,14 +4694,16 @@ export function PublicResidentSite({
                                         );
                                       })()
                                   ) : myStatus === 'pickup_day_chosen' ? (
-                                    <div className="space-y-2.5 text-xs text-[#5E554F]">
+                                    <div className="space-y-3 text-xs text-[#5E554F]">
                                       <div className="flex items-start gap-2.5">
                                         <CalendarClock className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
                                         <div className="space-y-1">
                                           <div className="font-bold text-[#181412]">
                                             {cabinet.participant.freshCodeRequestedAt
                                               ? 'Запрос на свежий код отправлен Санте'
-                                              : `День вашей волны: ${cabinet.participant.pickupDayLabel}`}
+                                              : cabinet.participant.waveUnlockedAt
+                                                ? 'Старый QR-код удалён в 22:00 после закрытия ПВЗ'
+                                                : `День вашей волны: ${cabinet.participant.pickupDayLabel}`}
                                           </div>
                                           <p className="leading-relaxed">
                                             ПВЗ:{' '}
@@ -4709,14 +4711,53 @@ export function PublicResidentSite({
                                             · {cabinet.participant.orderPvzAddress}.{' '}
                                             {cabinet.participant.freshCodeRequestedAt
                                               ? 'Как только ваш Санта обновит скриншот QR-кода — он сразу появится здесь и в боте.'
-                                              : cabinet.wave
-                                                ? `Сдано кодов в группе: ${cabinet.wave.submittedCount} из ${cabinet.wave.totalMembers}. Чем быстрее все сдадут коды, тем раньше откроются подарки (ПВЗ до 21:00)!`
-                                                : 'Утром этого дня Санта пришлёт свежий код сюда и в бот.'}
+                                              : cabinet.participant.waveUnlockedAt
+                                                ? 'Вчерашний штрих-код уже не действует. Подскажите: вы успели забрать подарок или нужен свежий QR-код на сегодня?'
+                                                : cabinet.wave
+                                                  ? `Сдано кодов в группе: ${cabinet.wave.submittedCount} из ${cabinet.wave.totalMembers}. Чем быстрее все сдадут коды, тем раньше откроются подарки (ПВЗ до 21:00)!`
+                                                  : 'Утром этого дня Санта пришлёт свежий код сюда и в бот.'}
                                           </p>
                                         </div>
                                       </div>
 
+                                      {cabinet.participant.waveUnlockedAt && (
+                                        <div className="flex flex-wrap gap-2">
+                                          <motion.button
+                                            type="button"
+                                            whileTap={{ scale: 0.98 }}
+                                            disabled={actionBusy}
+                                            onClick={() =>
+                                              callGiftApi(
+                                                '/api/public/gift/picked-up',
+                                                { role: 'recipient' },
+                                                'Ура! Подарок получен! С наступающим Новым годом!',
+                                              )
+                                            }
+                                            className="px-4 py-2.5 text-xs font-bold text-white bg-[#166544] hover:bg-[#145339] rounded-xl"
+                                          >
+                                            ✅ Да, я уже забрал подарок!
+                                          </motion.button>
+                                          {!cabinet.participant.freshCodeRequestedAt && (
+                                            <button
+                                              type="button"
+                                              disabled={actionBusy}
+                                              onClick={() =>
+                                                callGiftApi(
+                                                  '/api/public/gift/bad-code',
+                                                  {},
+                                                  'Запрос на свежий код отправлен вашему Санте — ждите ответ перед выходом в ПВЗ!',
+                                                )
+                                              }
+                                              className="px-4 py-2.5 text-xs font-semibold text-[#181412] bg-[#F8F6F1] border border-stone-200 hover:bg-stone-100 rounded-xl"
+                                            >
+                                              🔁 Нет, нужен свежий код на сегодня
+                                            </button>
+                                          )}
+                                        </div>
+                                      )}
+
                                       {!cabinet.participant.freshCodeRequestedAt &&
+                                        !cabinet.participant.waveUnlockedAt &&
                                         cabinet.wave &&
                                         cabinet.wave.myVote &&
                                         cabinet.wave.agreedDate &&
