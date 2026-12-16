@@ -59,9 +59,11 @@ import {
   getKrasnoyarskTodayIso,
   getMaxEntrances,
   getPickupDayOptions,
+  inferOrderEtaEndDate,
   ORDER_DEADLINE_LABEL,
   parseUserStorageDateInput,
 } from '../lib/houses';
+import { PublicWaveCircleGraph } from './WaveCircleGraph';
 import { WinterMotionBackdrop } from './WinterMotionBackdrop';
 import heroWinterCourtyardImg from '../assets/images/hero_winter_courtyard_1796288273146.jpg';
 
@@ -645,6 +647,7 @@ export function PublicResidentSite({
   const [selectedMp, setSelectedMp] = useState<MarketplaceType | null>(null);
   const [selectedPvz, setSelectedPvz] = useState<string>('');
   const [selectedEta, setSelectedEta] = useState<string>('');
+  const [customEtaDraft, setCustomEtaDraft] = useState('');
   const [thanksDraft, setThanksDraft] = useState('');
   const [codeInput, setCodeInput] = useState('');
   const [qrPreview, setQrPreview] = useState<string | null>(null);
@@ -3208,34 +3211,97 @@ export function PublicResidentSite({
                                             </div>
                                           )}
 
-                                          <div className="p-3 rounded-2xl bg-[#F8F6F1] border border-stone-200/80 space-y-2">
-                                            <div className="text-[11px] font-semibold text-[#181412]">
-                                              Когда примерно приедет посылка? (поможет группе согласовать выдачу без возвратов)
-                                            </div>
-                                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                                              {dynamicEtaOptions.map((opt) => (
-                                                <button
-                                                  key={opt.key}
-                                                  type="button"
-                                                  disabled={actionBusy}
-                                                  onClick={() =>
-                                                    callGiftApi(
-                                                      '/api/public/gift/eta',
-                                                      { etaLabel: opt.label },
-                                                      `Примерную дату сохранили: ${opt.label}`,
-                                                    )
-                                                  }
-                                                  className={`py-1.5 px-2.5 text-[11px] font-semibold rounded-lg border transition-colors disabled:opacity-50 ${
-                                                    rec.orderEtaLabel === opt.label
-                                                      ? 'border-[#181412] bg-[#181412] text-white'
-                                                      : 'border-stone-200 bg-white text-[#181412] hover:bg-stone-50'
-                                                  }`}
-                                                >
-                                                  {opt.label}
-                                                </button>
-                                              ))}
-                                            </div>
-                                          </div>
+                                          {(() => {
+                                            const etaEndIso = inferOrderEtaEndDate(
+                                              rec.orderEtaLabel,
+                                              nowMs,
+                                            );
+                                            const isEtaOverdue = Boolean(
+                                              etaEndIso &&
+                                                etaEndIso < getKrasnoyarskTodayIso(nowMs),
+                                            );
+                                            return (
+                                              <div
+                                                className={`p-3 rounded-2xl border space-y-2 ${
+                                                  isEtaOverdue
+                                                    ? 'bg-amber-50/90 border-amber-300'
+                                                    : 'bg-[#F8F6F1] border-stone-200/80'
+                                                }`}
+                                              >
+                                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                                  <div className="text-[11px] font-semibold text-[#181412]">
+                                                    Когда примерно приедет посылка?
+                                                  </div>
+                                                  {rec.orderEtaLabel && (
+                                                    <span
+                                                      className={`text-[10.5px] font-semibold px-2 py-0.5 rounded-full ${
+                                                        isEtaOverdue
+                                                          ? 'bg-amber-200/80 text-amber-950'
+                                                          : 'bg-white border border-stone-200 text-[#5E554F]'
+                                                      }`}
+                                                    >
+                                                      {rec.orderEtaLabel}
+                                                    </span>
+                                                  )}
+                                                </div>
+                                                {isEtaOverdue && (
+                                                  <p className="text-[11px] text-amber-950 leading-snug">
+                                                    Указанный срок ({rec.orderEtaLabel}) уже
+                                                    прошёл. Если посылка приехала — нажмите кнопку
+                                                    выше. Если задерживается — уточните новую дату:
+                                                  </p>
+                                                )}
+                                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                                                  {dynamicEtaOptions.map((opt) => (
+                                                    <button
+                                                      key={opt.key}
+                                                      type="button"
+                                                      disabled={actionBusy}
+                                                      onClick={() =>
+                                                        callGiftApi(
+                                                          '/api/public/gift/eta',
+                                                          { etaLabel: opt.label },
+                                                          `Примерную дату сохранили: ${opt.label}`,
+                                                        )
+                                                      }
+                                                      className={`py-1.5 px-2.5 text-[11px] font-semibold rounded-lg border transition-colors disabled:opacity-50 ${
+                                                        rec.orderEtaLabel === opt.label
+                                                          ? 'border-[#181412] bg-[#181412] text-white'
+                                                          : 'border-stone-200 bg-white text-[#181412] hover:bg-stone-50'
+                                                      }`}
+                                                    >
+                                                      {opt.label}
+                                                    </button>
+                                                  ))}
+                                                </div>
+                                                <div className="flex items-center gap-1.5 pt-0.5">
+                                                  <input
+                                                    type="text"
+                                                    value={customEtaDraft}
+                                                    onChange={(e) => setCustomEtaDraft(e.target.value)}
+                                                    placeholder="Уточнить дату, напр. 22 дек"
+                                                    className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-stone-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#D92638]/30"
+                                                  />
+                                                  <button
+                                                    type="button"
+                                                    disabled={actionBusy || !customEtaDraft.trim()}
+                                                    onClick={async () => {
+                                                      const val = customEtaDraft.trim();
+                                                      await callGiftApi(
+                                                        '/api/public/gift/eta',
+                                                        { etaLabel: val },
+                                                        `Уточнённую дату сохранили: ${val}`,
+                                                      );
+                                                      setCustomEtaDraft('');
+                                                    }}
+                                                    className="px-3 py-1.5 text-[11px] font-semibold text-white bg-[#181412] hover:bg-stone-800 disabled:opacity-40 rounded-lg transition-colors"
+                                                  >
+                                                    Сохранить
+                                                  </button>
+                                                </div>
+                                              </div>
+                                            );
+                                          })()}
                                         </div>
                                       ) : rec.giftStatus === 'arrived_pvz' ||
                                         rec.giftStatus === 'pickup_day_chosen' ? (
@@ -4281,6 +4347,73 @@ export function PublicResidentSite({
                                       информацию.
                                     </div>
                                   )}
+
+                                  {cabinet &&
+                                    !cabinet.participant.isExcluded &&
+                                    !hasUnorderedOutgoing &&
+                                    cabinet.wave?.circle &&
+                                    myStatus !== 'picked_up' && (
+                                      <div className="mt-4 pt-4 border-t border-stone-200/80 space-y-3">
+                                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                          <div className="font-bold text-[#181412]">
+                                            {cabinet.wave.waveLabel || 'Ваш круг выдачи'} · статус группы
+                                          </div>
+                                          <div className="text-[11px] font-semibold text-[#5E554F] tabular-nums">
+                                            В ПВЗ: {cabinet.wave.arrivedCount} из{' '}
+                                            {cabinet.wave.totalMembers}
+                                          </div>
+                                        </div>
+                                        {cabinet.wave.arrivedCount < cabinet.wave.totalMembers && (
+                                          <div className="p-3 rounded-xl bg-[#F8F6F1] border border-stone-200/80 text-[11.5px] text-[#5E554F] leading-relaxed">
+                                            {cabinet.wave.arrivedCount ===
+                                              cabinet.wave.totalMembers - 1 &&
+                                            cabinet.wave.totalMembers >= 3 ? (
+                                              <strong className="text-[#181412]">
+                                                Остался последний подарок в кругу!{' '}
+                                              </strong>
+                                            ) : (
+                                              <>
+                                                Ещё в пути:{' '}
+                                                <strong className="text-[#181412] tabular-nums">
+                                                  {cabinet.wave.totalMembers -
+                                                    cabinet.wave.arrivedCount}
+                                                </strong>{' '}
+                                                из{' '}
+                                                <span className="tabular-nums">
+                                                  {cabinet.wave.totalMembers}
+                                                </span>
+                                                .{' '}
+                                              </>
+                                            )}
+                                            {cabinet.wave.latestEtaLabel ? (
+                                              <>
+                                                Ожидаем прибытие примерно до{' '}
+                                                <strong className="text-[#181412]">
+                                                  {cabinet.wave.latestEtaLabel}
+                                                </strong>
+                                                {cabinet.wave.unknownEtaCount &&
+                                                cabinet.wave.unknownEtaCount > 0
+                                                  ? ` (ещё ${cabinet.wave.unknownEtaCount} без точной даты)`
+                                                  : ''}
+                                                .
+                                              </>
+                                            ) : cabinet.wave.unknownEtaCount &&
+                                              cabinet.wave.unknownEtaCount > 0 ? (
+                                              <>Примерные даты доставки уточняются.</>
+                                            ) : null}
+                                          </div>
+                                        )}
+                                        <div className="p-3.5 rounded-2xl bg-white border border-stone-200/90 space-y-2">
+                                          <PublicWaveCircleGraph
+                                            wave={cabinet.wave}
+                                            meNick={cabinet.participant.nick}
+                                          />
+                                          <div className="text-center text-[10.5px] text-[#5E554F]">
+                                            На схеме показан только ваш ник — остальные соседи скрыты.
+                                          </div>
+                                        </div>
+                                      </div>
+                                    )}
                                 </motion.div>
                               )}
                             </AnimatePresence>

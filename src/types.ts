@@ -64,10 +64,39 @@ export interface Participant {
   isDemo?: boolean;
 }
 
+export type WaveCircleEdgeKind = 'missing' | 'ordered' | 'pvz' | 'urgent' | 'done';
+
+export interface WaveCircleNodeSummary {
+  slot: number;
+  isMe: boolean;
+  label: string;
+  outgoingMissing: boolean;
+  outgoingCodeSubmitted: boolean;
+  incomingKind: WaveCircleEdgeKind;
+  incomingDaysLeft: number | null;
+}
+
+export interface WaveCircleEdgeSummary {
+  fromSlot: number;
+  toSlot: number;
+  kind: WaveCircleEdgeKind;
+  shortLabel: string;
+  detailLabel: string;
+}
+
+export interface WaveCircleSummary {
+  waveLabel: string;
+  nodes: WaveCircleNodeSummary[];
+  edges: WaveCircleEdgeSummary[];
+}
+
 export interface WaveStatusSummary {
   waveGroupId: string;
+  waveLabel?: string;
   totalMembers: number;
+  orderedCount?: number;
   arrivedCount: number;
+  pickedUpCount?: number;
   votedCount: number;
   submittedCount: number;
   day1Date: string | null;
@@ -78,6 +107,10 @@ export interface WaveStatusSummary {
   recipientCodeSubmitted: boolean;
   unlocked: boolean;
   voteStartedAt: string | null;
+  latestEtaDateIso?: string | null;
+  latestEtaLabel?: string | null;
+  unknownEtaCount?: number;
+  circle?: WaveCircleSummary | null;
 }
 
 export interface HelperMember {
@@ -186,7 +219,8 @@ export type BroadcastAudience =
   | 'not_ordered'
   | 'waiting_for_order'
   | 'ordered_no_eta'
-  | 'arrived_no_storage_date';
+  | 'arrived_no_storage_date'
+  | 'wave_waiting';
 
 export interface BroadcastLog {
   id: string;

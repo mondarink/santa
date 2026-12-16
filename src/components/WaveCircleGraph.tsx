@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { Participant } from '../types';
+import type { Participant, WaveCircleEdgeKind, WaveStatusSummary } from '../types';
 import {
   computeEstimatedStorageDeadlineDate,
   formatShortRuDate,
@@ -484,6 +484,272 @@ export function WaveCircleGraph({
 
       {/* Clean SVG line legend */}
       <div className="flex flex-wrap items-center justify-center gap-x-3.5 gap-y-1 text-[11px] text-slate-600">
+        <span className="inline-flex items-center gap-1.5">
+          <svg width="18" height="8" aria-hidden="true">
+            <line
+              x1="0"
+              y1="4"
+              x2="18"
+              y2="4"
+              stroke="#E11D48"
+              strokeWidth="2"
+              strokeDasharray="4 3"
+            />
+          </svg>
+          Не заказан
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <svg width="18" height="8" aria-hidden="true">
+            <line x1="0" y1="4" x2="18" y2="4" stroke="#0284C7" strokeWidth="2.2" />
+          </svg>
+          Едет
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <svg width="18" height="8" aria-hidden="true">
+            <line x1="0" y1="4" x2="18" y2="4" stroke="#D97706" strokeWidth="2.2" />
+          </svg>
+          В ПВЗ
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <svg width="18" height="8" aria-hidden="true">
+            <line x1="0" y1="4" x2="18" y2="4" stroke="#16A34A" strokeWidth="2.2" />
+          </svg>
+          Код / Получен
+        </span>
+      </div>
+    </div>
+  );
+}
+
+const PUBLIC_EDGE_STYLES: Record<
+  WaveCircleEdgeKind,
+  { stroke: string; dashed: boolean; strokeWidth: number; labelTone: string }
+> = {
+  missing: {
+    stroke: '#E11D48',
+    dashed: true,
+    strokeWidth: 2.2,
+    labelTone: 'text-red-700 border-red-200 bg-red-50/95',
+  },
+  ordered: {
+    stroke: '#0284C7',
+    dashed: false,
+    strokeWidth: 2.2,
+    labelTone: 'text-sky-700 border-sky-200 bg-sky-50/95',
+  },
+  pvz: {
+    stroke: '#D97706',
+    dashed: false,
+    strokeWidth: 2.3,
+    labelTone: 'text-amber-800 border-amber-200 bg-amber-50/95',
+  },
+  urgent: {
+    stroke: '#DC2626',
+    dashed: false,
+    strokeWidth: 2.8,
+    labelTone: 'text-red-700 border-red-300 bg-red-50/95 font-bold',
+  },
+  done: {
+    stroke: '#16A34A',
+    dashed: false,
+    strokeWidth: 2.4,
+    labelTone: 'text-emerald-700 border-emerald-200 bg-emerald-50/95',
+  },
+};
+
+export interface PublicWaveCircleGraphProps {
+  wave: WaveStatusSummary;
+  meNick: string;
+}
+
+export function PublicWaveCircleGraph({ wave, meNick }: PublicWaveCircleGraphProps) {
+  const [selectedSlot, setSelectedSlot] = useState<number>(0);
+  const circle = wave.circle;
+  const nodes = circle?.nodes ?? [];
+  const edges = circle?.edges ?? [];
+
+  const positions = useMemo(() => computeNodePositions(nodes.length), [nodes.length]);
+  const safeMarkerPrefix = useMemo(
+    () => `pw-${wave.waveGroupId.replace(/[^a-zA-Z0-9_-]/g, '')}`,
+    [wave.waveGroupId],
+  );
+
+  const computedEdges = useMemo(() => {
+    return edges.map((edge) => {
+      const fromPt = positions[edge.fromSlot];
+      const toPt = positions[edge.toSlot];
+      const geom =
+        fromPt && toPt && edge.fromSlot !== edge.toSlot
+          ? buildCurvedEdge(fromPt, toPt, nodes.length)
+          : null;
+      const style = PUBLIC_EDGE_STYLES[edge.kind] ?? PUBLIC_EDGE_STYLES.ordered;
+      return { edge, geom, style };
+    });
+  }, [edges, positions, nodes.length]);
+
+  if (!circle || nodes.length < 2) return null;
+
+  const activeEdge = edges.find((e) => e.fromSlot === selectedSlot) ?? edges[0];
+  const orderedCount = wave.orderedCount ?? wave.arrivedCount;
+  const pickedUpCount = wave.pickedUpCount ?? 0;
+
+  return (
+    <div className="space-y-2.5">
+      <div className="relative w-full max-w-[360px] mx-auto aspect-[360/310] select-none">
+        <svg
+          viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+          className="w-full h-full overflow-visible"
+          aria-label={`Схема ${circle.waveLabel}`}
+        >
+          <defs>
+            {(Object.entries(PUBLIC_EDGE_STYLES) as Array<
+              [WaveCircleEdgeKind, (typeof PUBLIC_EDGE_STYLES)[WaveCircleEdgeKind]]
+            >).map(([kind, style]) => (
+              <marker
+                key={kind}
+                id={`${safeMarkerPrefix}-${kind}`}
+                viewBox="0 0 10 10"
+                refX="8.5"
+                refY="5"
+                markerWidth="6.5"
+                markerHeight="6.5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill={style.stroke} />
+              </marker>
+            ))}
+          </defs>
+
+          <circle
+            cx={CENTER_X}
+            cy={CENTER_Y}
+            r={100}
+            fill="none"
+            stroke="#E2E8F0"
+            strokeWidth="1"
+            strokeDasharray="3 5"
+          />
+
+          {computedEdges.map(({ edge, geom, style }) => {
+            if (!geom) return null;
+            const isHighlighted = edge.fromSlot === selectedSlot;
+            return (
+              <path
+                key={`e-${edge.fromSlot}-${edge.toSlot}`}
+                d={geom.pathD}
+                fill="none"
+                stroke={style.stroke}
+                strokeWidth={isHighlighted ? style.strokeWidth + 1 : style.strokeWidth}
+                strokeDasharray={style.dashed ? '5 4' : undefined}
+                strokeLinecap="round"
+                markerEnd={`url(#${safeMarkerPrefix}-${edge.kind})`}
+                opacity={isHighlighted ? 1 : 0.72}
+              />
+            );
+          })}
+        </svg>
+
+        <div
+          className={`absolute left-1/2 -translate-x-1/2 -translate-y-1/2 text-center pointer-events-none px-2 ${
+            nodes.length === 3 ? 'top-[55%]' : 'top-1/2'
+          }`}
+        >
+          <div className="text-[11px] font-bold text-[#181412] tabular-nums">
+            {circle.waveLabel}
+          </div>
+          <div className="text-[10px] text-[#5E554F] tabular-nums mt-0.5 leading-tight">
+            Заказ: {orderedCount}/{wave.totalMembers}
+            <br />
+            В ПВЗ: {wave.arrivedCount}/{wave.totalMembers}
+            {pickedUpCount > 0 ? ` · Забр: ${pickedUpCount}` : ''}
+          </div>
+        </div>
+
+        {computedEdges.map(({ edge, geom, style }) => {
+          if (!geom) return null;
+          const isHighlighted = edge.fromSlot === selectedSlot;
+          return (
+            <button
+              key={`lbl-${edge.fromSlot}`}
+              type="button"
+              onClick={() => setSelectedSlot(edge.fromSlot)}
+              style={{
+                left: `${(geom.labelX / SVG_W) * 100}%`,
+                top: `${(geom.labelY / SVG_H) * 100}%`,
+              }}
+              className={`absolute -translate-x-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded border text-[9.5px] sm:text-[10px] font-semibold leading-none whitespace-nowrap shadow-xs tabular-nums transition-transform cursor-pointer ${style.labelTone} ${
+                isHighlighted ? 'ring-2 ring-orange-400/50 scale-105 z-10' : ''
+              }`}
+            >
+              {edge.shortLabel}
+            </button>
+          );
+        })}
+
+        {nodes.map((node, idx) => {
+          const pt = positions[idx];
+          if (!pt) return null;
+          const isSelected = node.slot === selectedSlot;
+
+          return (
+            <button
+              key={`n-${node.slot}`}
+              type="button"
+              onClick={() => setSelectedSlot(node.slot)}
+              style={{
+                left: `${(pt.x / SVG_W) * 100}%`,
+                top: `${(pt.y / SVG_H) * 100}%`,
+              }}
+              className={`absolute -translate-x-1/2 -translate-y-1/2 w-[32%] min-w-[94px] max-w-[118px] min-h-[44px] px-2 py-1.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                node.isMe
+                  ? isSelected
+                    ? 'bg-[#FFF7ED] border-[#EA580C] ring-2 ring-[#EA580C]/30 shadow-sm z-10'
+                    : 'bg-[#FFF7ED] border-[#FB923C] shadow-xs'
+                  : isSelected
+                    ? 'bg-white border-stone-400 ring-2 ring-stone-300/60 shadow-sm z-10'
+                    : node.outgoingMissing || node.incomingKind === 'urgent'
+                      ? 'bg-white border-red-300 shadow-xs'
+                      : 'bg-white border-stone-200 hover:border-stone-300 shadow-xs'
+              }`}
+            >
+              <div className="text-[11px] font-bold text-[#181412] truncate leading-tight">
+                {node.isMe ? `Вы · ${meNick}` : node.label}
+              </div>
+              <div className="text-[9.5px] truncate mt-0.5 leading-tight tabular-nums">
+                {node.outgoingMissing ? (
+                  <span className="font-bold text-red-600">
+                    {node.isMe ? 'Не заказали →' : 'Не заказал →'}
+                  </span>
+                ) : node.outgoingCodeSubmitted ? (
+                  <span className="font-semibold text-emerald-700">
+                    {node.isMe ? 'Сдали код →' : 'Сдал код →'}
+                  </span>
+                ) : node.incomingKind === 'urgent' && node.incomingDaysLeft !== null ? (
+                  <span className="font-bold text-red-700">
+                    Срочно ({node.incomingDaysLeft}д)
+                  </span>
+                ) : (
+                  <span className={node.isMe ? 'text-[#9A3412]' : 'text-[#5E554F]'}>
+                    {node.isMe ? 'ваш профиль' : 'участник круга'}
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {activeEdge && (
+        <div className="text-center text-[11px] text-[#5E554F]">
+          <span className="font-semibold text-[#181412]">
+            {nodes[activeEdge.fromSlot]?.isMe ? `Вы` : nodes[activeEdge.fromSlot]?.label} →{' '}
+            {nodes[activeEdge.toSlot]?.isMe ? `Вы` : nodes[activeEdge.toSlot]?.label}:
+          </span>{' '}
+          {activeEdge.detailLabel}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-center gap-x-3.5 gap-y-1 text-[11px] text-[#5E554F]">
         <span className="inline-flex items-center gap-1.5">
           <svg width="18" height="8" aria-hidden="true">
             <line

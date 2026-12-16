@@ -332,6 +332,7 @@ export default function App() {
     district?: DistrictId | 'all';
     templateTitle: string;
     message: string;
+    attachWaveCircle?: boolean;
   }) => {
     const res = await fetch('/api/admin/broadcast', {
       method: 'POST',
@@ -341,6 +342,32 @@ export default function App() {
     if (res.ok) {
       setAdminState((await res.json()) as AdminStateResponse);
     }
+  };
+
+  const handlePreviewWaveCircle = async (payload: {
+    participantId?: string;
+    templateTitle: string;
+    message: string;
+    sendToAdminTelegram?: boolean;
+  }): Promise<{
+    imageDataUrl: string;
+    caption: string;
+    participantNick: string;
+    waveLabel: string;
+    isSample?: boolean;
+    sentToTelegram?: boolean;
+    telegramError?: string;
+  }> => {
+    const res = await fetch('/api/admin/broadcast/preview-circle', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Не удалось сформировать предпросмотр.');
+    }
+    return data;
   };
 
   const handleSeedDemo = async () => {
@@ -766,6 +793,7 @@ export default function App() {
               notificationsCount={adminState.notificationsCount}
               botDiagnostics={adminState.botDiagnostics}
               onSendBroadcast={handleSendBroadcast}
+              onPreviewWaveCircle={handlePreviewWaveCircle}
               onRegisterViaSimulator={handleAdminRegister}
             />
           )}

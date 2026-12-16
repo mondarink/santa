@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Bell, Bot, Check, Code2, Copy, Send } from 'lucide-react';
+import { AlertTriangle, Bell, Bot, Check, Code2, Copy, Eye, Send } from 'lucide-react';
 import type {
   BotDiagnosticsSnapshot,
   BroadcastAudience,
@@ -35,7 +35,22 @@ interface BotAndBroadcastViewProps {
     district?: DistrictId | 'all';
     templateTitle: string;
     message: string;
+    attachWaveCircle?: boolean;
   }) => Promise<void>;
+  onPreviewWaveCircle: (payload: {
+    participantId?: string;
+    templateTitle: string;
+    message: string;
+    sendToAdminTelegram?: boolean;
+  }) => Promise<{
+    imageDataUrl: string;
+    caption: string;
+    participantNick: string;
+    waveLabel: string;
+    isSample?: boolean;
+    sentToTelegram?: boolean;
+    telegramError?: string;
+  }>;
   onRegisterViaSimulator: (payload: {
     nick: string;
     district: DistrictId;
@@ -86,6 +101,12 @@ const TEMPLATES: Array<{
     text: 'Друзья, небольшое уточнение, чтобы не было путаницы: когда бот спрашивает дату «Забрать до ...», это НЕ дата выдачи подарков, а крайний срок хранения в WB/Ozon перед возвратом на склад (обычно 12–14 дней от приезда). Не нужно выбирать ближайшие дни «чем быстрее, тем лучше» — если указали слишком раннюю дату по ошибке, поправьте её кнопкой ниже или в «Кому я дарю» → «Указать „Забрать до“»!',
   },
   {
+    id: 'wave-circle-progress',
+    title: 'Прогресс круга + персональная схема (только свой ник)',
+    audience: 'wave_waiting',
+    text: 'Привет! Делимся текущим прогрессом вашей волны «Тайного Санты». На схеме выше — ваш круг (для сохранения интриги показан только ваш ник, остальные участники скрыты). Как только все посылки круга приедут в ПВЗ, бот сразу пришлёт кнопки выбора общего дня выдачи!',
+  },
+  {
     id: 'remind-link-bot',
     title: 'Срочно: привяжите бота, иначе не сможете играть (на сайт)',
     audience: 'unlinked',
@@ -104,13 +125,26 @@ export function BotAndBroadcastView({
   notificationsCount,
   botDiagnostics,
   onSendBroadcast,
+  onPreviewWaveCircle,
   onRegisterViaSimulator,
 }: BotAndBroadcastViewProps) {
   const [audience, setAudience] = useState<BroadcastAudience>('main');
   const [broadcastDistrict, setBroadcastDistrict] = useState<DistrictId | 'all'>('all');
   const [templateTitle, setTemplateTitle] = useState(TEMPLATES[0].title);
   const [message, setMessage] = useState(TEMPLATES[0].text);
+  const [attachWaveCircle, setAttachWaveCircle] = useState(false);
   const [sending, setSending] = useState(false);
+
+  const [previewParticipantId, setPreviewParticipantId] = useState<string>('');
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewStatus, setPreviewStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [circlePreview, setCirclePreview] = useState<{
+    imageDataUrl: string;
+    caption: string;
+    participantNick: string;
+    waveLabel: string;
+    isSample?: boolean;
+  } | null>(null);
 
   const [rightTab, setRightTab] = useState<'simulator' | 'code'>('simulator');
   const [copiedCode, setCopiedCode] = useState(false);
@@ -136,6 +170,14 @@ export function BotAndBroadcastView({
 
   const byId = useMemo(
     () => new Map(participants.map((p) => [p.id, p])),
+    [participants],
+  );
+
+  const wavePreviewCandidates = useMemo(
+    () =>
+      participants.filter(
+        (p) => !p.isReserveSanta && !p.isExcluded && Boolean(p.waveGroupId),
+      ),
     [participants],
   );
 
@@ -208,6 +250,16 @@ export function BotAndBroadcastView({
             target.pvzStorageDeadlineSource !== 'exact',
         );
       }
+      if (audience === 'wave_waiting') {
+        return (
+          !p.isReserveSanta &&
+          !p.isExcluded &&
+          Boolean(p.waveGroupId) &&
+          !p.waveVoteStartedAt &&
+          !p.waveAgreedDate &&
+          p.giftStatus !== 'picked_up'
+        );
+      }
       if (audience === 'waiting_for_order') return waitingForOrderIds.has(p.id);
       if (audience === 'issues') return p.giftStatus === 'issue';
       if (audience === 'unlinked') return !p.telegramConnected && !p.maxConnected && !p.isExcluded;
@@ -234,9 +286,52 @@ export function BotAndBroadcastView({
         district: broadcastDistrict,
         templateTitle,
         message,
+        attachWaveCircle,
       });
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleRunCirclePreview = async (sendToAdminTelegram = false) => {
+    setPreviewBusy(true);
+    setPreviewStatus(null);
+    try {
+      const result = await onPreviewWaveCircle({
+        participantId: previewParticipantId || wavePreviewCandidates[0]?.id || undefined,
+        templateTitle,
+        message,
+        sendToAdminTelegram,
+      });
+      setCirclePreview({
+        imageDataUrl: result.imageDataUrl,
+        caption: result.caption,
+        participantNick: result.participantNick,
+        waveLabel: result.waveLabel,
+        isSample: result.isSample,
+      });
+      if (sendToAdminTelegram) {
+        if (result.sentToTelegram) {
+          setPreviewStatus({
+            ok: true,
+            text: `Пример с кругом для ${result.participantNick} отправлен вам в Telegram!`,
+          });
+        } else {
+          setPreviewStatus({
+            ok: false,
+            text:
+              result.telegramError ||
+              'Картинку показали ниже, но отправить в Telegram не вышло (проверьте токен бота / TELEGRAM_ADMIN_CHAT_ID).',
+          });
+        }
+      }
+    } catch (err) {
+      setPreviewStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Ошибка формирования предпросмотра.',
+      });
+    } finally {
+      setPreviewBusy(false);
     }
   };
 
@@ -408,6 +503,7 @@ export function BotAndBroadcastView({
                     onClick={() => {
                       setAudience(tpl.audience);
                       setTemplateTitle(tpl.customTitle);
+                      setAttachWaveCircle(tpl.id === 'wave-circle-progress');
                       setMessage(
                         tpl.id === 'reassure-waiting'
                           ? buildWaitingRecipientReassuranceMessage(settings.autoExcludeDeadlineIso).body
@@ -449,6 +545,7 @@ export function BotAndBroadcastView({
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
                   >
                     <option value="main">Все активные участники</option>
+                    <option value="wave_waiting">Участники кругов (ждут доставки в ПВЗ)</option>
                     <option value="not_ordered">Только кто ещё не отметил заказ (Санта)</option>
                     <option value="ordered_no_eta">Заказали без даты доставки (Санта · с кнопками)</option>
                     <option value="arrived_no_storage_date">В ПВЗ без точной даты «Забрать до» (Санта · с кнопками)</option>
@@ -470,6 +567,103 @@ export function BotAndBroadcastView({
                   onChange={(e) => setMessage(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500"
                 />
+              </div>
+
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={attachWaveCircle}
+                    onChange={(e) => setAttachWaveCircle(e.target.checked)}
+                    className="mt-0.5 accent-orange-600"
+                  />
+                  <span>
+                    <strong className="text-slate-900">
+                      Прикрепить персональную схему круга (картинка)
+                    </strong>
+                    <span className="block text-[11px] text-slate-500 mt-0.5">
+                      Автоматически ничего не рассылается. При отправке для каждого участника волны сгенерируется своя картинка, где виден только его собственный ник (остальные скрыты как Сосед #2, #3...).
+                    </span>
+                  </span>
+                </label>
+
+                <div className="pt-2 border-t border-slate-200/80 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {wavePreviewCandidates.length > 0 && (
+                      <select
+                        value={previewParticipantId}
+                        onChange={(e) => setPreviewParticipantId(e.target.value)}
+                        aria-label="Участник для примера схемы"
+                        className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-700 max-w-[200px]"
+                      >
+                        <option value="">Первый участник с кругом</option>
+                        {wavePreviewCandidates.slice(0, 40).map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.nick} ({p.waveGroupId})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      disabled={previewBusy}
+                      onClick={() => handleRunCirclePreview(false)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors disabled:opacity-50"
+                    >
+                      <Eye className="w-3.5 h-3.5 text-orange-600" />
+                      {previewBusy ? 'Генерируем...' : 'Посмотреть пример картинки'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={previewBusy}
+                      onClick={() => handleRunCirclePreview(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded-lg transition-colors disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Прислать пример мне в Telegram
+                    </button>
+                  </div>
+
+                  {previewStatus && (
+                    <div
+                      className={`text-[11px] font-medium px-2.5 py-1.5 rounded-lg border ${
+                        previewStatus.ok
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-amber-50 border-amber-200 text-amber-900'
+                      }`}
+                    >
+                      {previewStatus.text}
+                    </div>
+                  )}
+
+                  {circlePreview && (
+                    <div className="p-3 bg-white border border-slate-200 rounded-xl space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                        <span>
+                          Предпросмотр для{' '}
+                          <strong className="text-slate-900">{circlePreview.participantNick}</strong>{' '}
+                          ({circlePreview.waveLabel}
+                          {circlePreview.isSample ? ' — демо-данные' : ''})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setCirclePreview(null)}
+                          className="text-slate-400 hover:text-slate-700"
+                        >
+                          Скрыть
+                        </button>
+                      </div>
+                      <img
+                        src={circlePreview.imageDataUrl}
+                        alt={`Предпросмотр круга для ${circlePreview.participantNick}`}
+                        className="w-full max-w-[380px] mx-auto rounded-lg border border-slate-200 bg-white"
+                      />
+                      <pre className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-2.5 whitespace-pre-wrap font-sans leading-relaxed">
+                        {circlePreview.caption}
+                      </pre>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="flex items-center justify-between gap-3">

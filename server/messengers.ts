@@ -89,6 +89,7 @@ import {
   getPickupDayOptions,
   getShortPvzLabel,
   getWaveVoteDayPair,
+  inferOrderEtaEndDate,
   isAllowedPvzForMarketplace,
   normalizeDistrictId,
   ORDER_DEADLINE_LABEL,
@@ -98,9 +99,13 @@ import {
 import type {
   MarketplaceType,
   RecommendedGiftItem,
+  WaveCircleEdgeKind,
+  WaveCircleEdgeSummary,
+  WaveCircleNodeSummary,
   WaveStatusSummary,
   WaveVoteChoice,
 } from '../src/types.ts';
+import { renderAnonymizedWaveCirclePngDataUrl } from './waveCirclePng.ts';
 
 const TG_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
 export const TELEGRAM_BOT_USERNAME = process.env.TELEGRAM_BOT_USERNAME?.trim() || null;
@@ -1385,6 +1390,7 @@ export async function notifyParticipant(params: {
   telegramHtml?: string;
   buttons?: ButtonRows;
   qrImageDataUrl?: string | null;
+  circleImageDataUrl?: string | null;
   recommendations?: RecommendedGiftItem[];
 }): Promise<{ deliveredTelegram: boolean; deliveredMax: boolean; deliveredPush?: number }> {
   const row = await getParticipantRowById(params.participantId);
@@ -1407,7 +1413,8 @@ export async function notifyParticipant(params: {
   const rawButtons = params.buttons ?? MAIN_MENU_BUTTONS;
   const buttons = isSharedChat ? prefixButtonsForParticipant(row.id, rawButtons) : rawButtons;
 
-  const validRecs = !params.qrImageDataUrl
+  const photoDataUrl = params.qrImageDataUrl || params.circleImageDataUrl || null;
+  const validRecs = !photoDataUrl
     ? (params.recommendations ?? []).filter((r) => /^https?:\/\//i.test(r.affiliateUrl?.trim() || ''))
     : [];
   const deferButtonsBelowGifts = validRecs.length > 0 && buttons.length > 0;
@@ -1420,10 +1427,10 @@ export async function notifyParticipant(params: {
   const tryTelegram = async () => {
     if (!row.telegram_chat_id || !isTelegramEnabled()) return false;
     const mainMarkup = deferButtonsBelowGifts ? undefined : toTgKeyboard(buttons);
-    if (params.qrImageDataUrl) {
+    if (photoDataUrl) {
       const photoOk = await sendTelegramPhotoDataUrl(
         row.telegram_chat_id,
-        params.qrImageDataUrl,
+        photoDataUrl,
         fullText,
         mainMarkup,
       );
@@ -1447,10 +1454,10 @@ export async function notifyParticipant(params: {
   const tryMax = async () => {
     if (!row.max_chat_id || !isMaxEnabled()) return false;
     const mainButtons = deferButtonsBelowGifts ? false : buttons;
-    if (params.qrImageDataUrl) {
+    if (photoDataUrl) {
       const photoOk = await sendMaxPhotoDataUrl(
         row.max_chat_id,
-        params.qrImageDataUrl,
+        photoDataUrl,
         fullText,
         mainButtons,
       );
@@ -1989,6 +1996,28 @@ export async function sendParticipantTgCardToAdmin(
   return { ok: true };
 }
 
+export async function sendPhotoToAdminTelegram(params: {
+  photoDataUrl: string;
+  caption: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!isTelegramEnabled()) {
+    return { ok: false, error: 'Telegram-бот отключён (не задан TELEGRAM_BOT_TOKEN).' };
+  }
+  const adminChatId =
+    TELEGRAM_ADMIN_CHAT_ID || (await resolveTelegramChatForUsername('mondarink'));
+  if (!adminChatId) {
+    return {
+      ok: false,
+      error: 'Не найден чат администратора (@mondarink или TELEGRAM_ADMIN_CHAT_ID).',
+    };
+  }
+  const ok = await sendTelegramPhotoDataUrl(adminChatId, params.photoDataUrl, params.caption);
+  if (!ok) {
+    return { ok: false, error: 'Не удалось отправить фото-пример в ваш Telegram.' };
+  }
+  return { ok: true };
+}
+
 // ============================================================================
 // SHARED MARKETPLACE DELIVERY WORKFLOW (USED BY WEB, TELEGRAM BOT & MAX BOT)
 // ============================================================================
@@ -2043,6 +2072,77 @@ function parseRemindedMask(mask: string | null | undefined): Set<string> {
   );
 }
 
+function getAnonymizedGiftEdgeVisual(rec: ParticipantRow): {
+  kind: WaveCircleEdgeKind;
+  shortLabel: string;
+  detailLabel: string;
+  daysLeft: number | null;
+} {
+  if (rec.covered_by_reserve_id) {
+    return {
+      kind: 'done',
+      shortLabel: 'Резерв',
+      detailLabel: 'Закрыто резервным Сантой',
+      daysLeft: null,
+    };
+  }
+  if (!isGiftOrderedStatus(rec)) {
+    return {
+      kind: 'missing',
+      shortLabel: 'Не заказан',
+      detailLabel: rec.gift_status === 'issue' ? 'Есть уточнение по заказу' : 'Подарок ещё оформляется',
+      daysLeft: null,
+    };
+  }
+  if (rec.gift_status === 'ordered') {
+    const etaEnd = inferOrderEtaEndDate(rec.order_eta_label);
+    const hasEta = Boolean(rec.order_eta_label && rec.order_eta_label !== 'Пока не точно');
+    return {
+      kind: 'ordered',
+      shortLabel: etaEnd ? `до ${formatShortRuDate(etaEnd)}` : 'Едет',
+      detailLabel: hasEta
+        ? `Едет в ПВЗ · примерно ${rec.order_eta_label}`
+        : 'Едет в ПВЗ · дата доставки уточняется',
+      daysLeft: null,
+    };
+  }
+  if (rec.gift_status === 'picked_up') {
+    return {
+      kind: 'done',
+      shortLabel: 'Получен',
+      detailLabel: 'Подарок уже получен',
+      daysLeft: null,
+    };
+  }
+  if (rec.gift_status === 'code_sent') {
+    return {
+      kind: 'done',
+      shortLabel: 'Код открыт',
+      detailLabel: 'Код выдачи открыт',
+      daysLeft: null,
+    };
+  }
+
+  const effIso = getEffectivePvzDeadlineDate(rec);
+  const daysLeft = getDaysLeftUntilKrasnoyarskDate(effIso);
+  const isUrgent = daysLeft !== null && daysLeft <= 2 && !rec.early_rescue_state;
+  const daysSuffix = daysLeft !== null ? ` · ${daysLeft}д` : '';
+  if (isUrgent) {
+    return {
+      kind: 'urgent',
+      shortLabel: `ПВЗ${daysSuffix}`,
+      detailLabel: `В ПВЗ (до ${formatShortRuDate(effIso)})`,
+      daysLeft,
+    };
+  }
+  return {
+    kind: 'pvz',
+    shortLabel: `В ПВЗ${daysSuffix}`,
+    detailLabel: `В ПВЗ${daysLeft !== null ? ` · хранение ещё ${daysLeft} дн.` : ''}`,
+    daysLeft,
+  };
+}
+
 export async function buildWaveSummaryForParticipant(
   me: ParticipantRow,
   allRows?: ParticipantRow[],
@@ -2062,10 +2162,58 @@ export async function buildWaveSummaryForParticipant(
   }
 
   const byId = new Map((allRows ?? waveRows).map((r) => [r.id, r]));
+  const waveById = new Map(waveRows.map((r) => [r.id, r]));
   const myTarget = me.assigned_recipient_id
     ? (byId.get(me.assigned_recipient_id) ?? (await getParticipantRowById(me.assigned_recipient_id)))
     : undefined;
+
+  // Order cycle starting from `me` (slot 0) without exposing other participants' IDs or nicks
+  const orderedMembers: ParticipantRow[] = [];
+  const visited = new Set<string>();
+  let cursor: ParticipantRow | undefined = waveById.get(me.id) ?? me;
+  while (cursor && !visited.has(cursor.id)) {
+    orderedMembers.push(cursor);
+    visited.add(cursor.id);
+    const next: ParticipantRow | undefined = cursor.assigned_recipient_id
+      ? waveById.get(cursor.assigned_recipient_id)
+      : undefined;
+    cursor = next && !visited.has(next.id) ? next : undefined;
+  }
+  for (const r of waveRows) {
+    if (!visited.has(r.id)) {
+      orderedMembers.push(r);
+      visited.add(r.id);
+    }
+  }
+
+  const slotById = new Map(orderedMembers.map((m, idx) => [m.id, idx]));
+
+  let orderedCount = 0;
+  let latestEtaDateIso: string | null = null;
+  let rawFallbackEta: string | null = null;
+  let unknownEtaCount = 0;
+
+  for (const m of waveRows) {
+    if (m.covered_by_reserve_id || isGiftOrderedStatus(m)) {
+      orderedCount += 1;
+    }
+    if (m.gift_status === 'ordered') {
+      const endIso = inferOrderEtaEndDate(m.order_eta_label);
+      if (endIso) {
+        if (!latestEtaDateIso || endIso > latestEtaDateIso) {
+          latestEtaDateIso = endIso;
+        }
+      } else {
+        unknownEtaCount += 1;
+        if (!rawFallbackEta && m.order_eta_label && m.order_eta_label !== 'Пока не точно') {
+          rawFallbackEta = m.order_eta_label;
+        }
+      }
+    }
+  }
+
   const arrivedCount = waveRows.filter((m) => isGiftArrivedOrBeyond(m.gift_status)).length;
+  const pickedUpCount = waveRows.filter((m) => m.gift_status === 'picked_up').length;
   const votedCount = waveRows.filter((m) => Boolean(m.wave_vote)).length;
   const submittedCount = waveRows.filter(
     (m) =>
@@ -2092,10 +2240,60 @@ export async function buildWaveSummaryForParticipant(
       ? me.wave_vote
       : null;
 
+  const waveLabel = formatWaveLabelForAdmin(me.wave_group_id);
+  const latestEtaLabel = latestEtaDateIso
+    ? formatShortRuDate(latestEtaDateIso)
+    : rawFallbackEta;
+
+  const circleNodes: WaveCircleNodeSummary[] = orderedMembers.map((member, slot) => {
+    const outgoingTarget = member.assigned_recipient_id
+      ? (byId.get(member.assigned_recipient_id) ?? orderedMembers[(slot + 1) % orderedMembers.length])
+      : orderedMembers[(slot + 1) % orderedMembers.length];
+    const outgoingMissing = Boolean(
+      outgoingTarget && !outgoingTarget.covered_by_reserve_id && !isGiftOrderedStatus(outgoingTarget),
+    );
+    const outgoingCodeSubmitted = Boolean(
+      outgoingTarget &&
+        (outgoingTarget.wave_code_submitted_at ||
+          outgoingTarget.gift_status === 'code_sent' ||
+          outgoingTarget.gift_status === 'picked_up'),
+    );
+    const incomingVis = getAnonymizedGiftEdgeVisual(member);
+    return {
+      slot,
+      isMe: member.id === me.id,
+      label: member.id === me.id ? me.nick : `Сосед #${slot + 1}`,
+      outgoingMissing,
+      outgoingCodeSubmitted,
+      incomingKind: incomingVis.kind,
+      incomingDaysLeft: incomingVis.daysLeft,
+    };
+  });
+
+  const circleEdges: WaveCircleEdgeSummary[] = orderedMembers.map((santa, fromSlot) => {
+    const fallbackNextSlot = (fromSlot + 1) % orderedMembers.length;
+    const recipient =
+      (santa.assigned_recipient_id ? byId.get(santa.assigned_recipient_id) : undefined) ??
+      orderedMembers[fallbackNextSlot];
+    const matchedSlot = recipient ? slotById.get(recipient.id) : undefined;
+    const toSlot = matchedSlot !== undefined ? matchedSlot : fallbackNextSlot;
+    const vis = recipient ? getAnonymizedGiftEdgeVisual(recipient) : getAnonymizedGiftEdgeVisual(santa);
+    return {
+      fromSlot,
+      toSlot,
+      kind: vis.kind,
+      shortLabel: vis.shortLabel,
+      detailLabel: vis.detailLabel,
+    };
+  });
+
   return {
     waveGroupId: me.wave_group_id,
+    waveLabel,
     totalMembers: waveRows.length,
+    orderedCount,
     arrivedCount,
+    pickedUpCount,
     votedCount,
     submittedCount,
     day1Date,
@@ -2110,6 +2308,14 @@ export async function buildWaveSummaryForParticipant(
     recipientCodeSubmitted: Boolean(me.wave_code_submitted_at),
     unlocked,
     voteStartedAt,
+    latestEtaDateIso,
+    latestEtaLabel,
+    unknownEtaCount,
+    circle: {
+      waveLabel,
+      nodes: circleNodes,
+      edges: circleEdges,
+    },
   };
 }
 
@@ -2765,9 +2971,45 @@ export async function processSantaArrivedPvz(params: {
     }
 
     if (waveSummary) {
+      const waveMembers = (await getParticipantsByWaveGroupId(freshRec.wave_group_id)).filter(
+        (m) => !m.is_excluded && !m.is_reserve_santa,
+      );
+      const notArrived = waveMembers.filter((m) => !isGiftArrivedOrBeyond(m.gift_status));
+      const isLastGiftRemaining =
+        waveSummary.totalMembers >= 3 && notArrived.length === 1;
+      const lastTarget = isLastGiftRemaining ? notArrived[0] : null;
+      const lastGiftToken = lastTarget
+        ? `wave_last_gift:${freshRec.wave_group_id}:${lastTarget.id}`
+        : null;
+      const shouldBroadcastLastGift = Boolean(
+        lastTarget &&
+          lastGiftToken &&
+          !parseRemindedMask(lastTarget.wave_reminded_mask).has(lastGiftToken),
+      );
+
+      if (shouldBroadcastLastGift && lastTarget && lastGiftToken) {
+        await appendWaveRemindedToken(lastTarget.id, lastGiftToken);
+      }
+
+      const lastEtaText =
+        lastTarget?.gift_status === 'ordered' &&
+        lastTarget.order_eta_label &&
+        lastTarget.order_eta_label !== 'Пока не точно'
+          ? `Ориентировочная дата доставки последнего подарка: ${lastTarget.order_eta_label}.`
+          : lastTarget?.gift_status === 'ordered'
+            ? 'Дата доставки последнего подарка пока уточняется.'
+            : 'Последний подарок ещё оформляется.';
+
+      const freshCirclePng =
+        !blocker.blocked
+          ? renderAnonymizedWaveCirclePngDataUrl({ meNick: freshRec.nick, wave: waveSummary })
+          : null;
+
       await notifyParticipant({
         participantId: freshRec.id,
-        title: '📦 Ваш подарок приехал в ПВЗ!',
+        title: isLastGiftRemaining
+          ? `📦 Ваш подарок в ПВЗ! В кругу остался последний (${waveSummary.arrivedCount}/${waveSummary.totalMembers})`
+          : '📦 Ваш подарок приехал в ПВЗ!',
         body:
           (blocker.blocked
             ? `Подарок уже ждёт вас в ${mpLabel} (${shortPvz}).\n\n` +
@@ -2777,14 +3019,77 @@ export async function processSantaArrivedPvz(params: {
               `Оформите заказ до ${ORDER_DEADLINE_LABEL} и нажмите «Я заказал», иначе выбор дня в вашей волне не откроется.\n` +
               `━━━━━━━━━━━━━━`
             : `Пункт выдачи: ${mpLabel} · ${shortPvz}\n\n` +
-              `📌 Что будет дальше:\n` +
-              `1. В вашей волне выдачи прибыли ${waveSummary.arrivedCount} из ${waveSummary.totalMembers} подарков.\n` +
-              `2. Ждём прибытия последней посылки круга — как только она приедет, бот сразу пришлёт кнопки голосования за общий день выдачи.\n` +
-              `3. Затем утром выбранного дня ваш Санта пришлёт свежий код выдачи сюда (заранее ничего просить и идти в ПВЗ не нужно).`),
+              (isLastGiftRemaining
+                ? `🎉 В вашей волне уже в ПВЗ ${waveSummary.arrivedCount} из ${waveSummary.totalMembers} подарков — остался всего 1 последний!\n` +
+                  `${lastEtaText}\n\n` +
+                  `Как только он доедет, бот сразу пришлёт кнопки выбора общего дня выдачи. Заранее ничего делать не нужно!`
+                : `📌 Что будет дальше:\n` +
+                  `1. В вашей волне выдачи прибыли ${waveSummary.arrivedCount} из ${waveSummary.totalMembers} подарков.` +
+                  (waveSummary.latestEtaLabel
+                    ? ` Самая поздняя ожидаемая доставка: до ${waveSummary.latestEtaLabel}.`
+                    : '') +
+                  `\n2. Ждём прибытия оставшихся посылок круга — как только все доедут, бот сразу пришлёт кнопки голосования за общий день выдачи.\n` +
+                  `3. Затем утром выбранного дня ваш Санта пришлёт свежий код выдачи сюда (заранее ничего просить и идти в ПВЗ не нужно).`)),
+        circleImageDataUrl: freshCirclePng,
         buttons: blocker.blocked
           ? [[{ text: '🛒 Отметить заказ соседу', action: 'santa_target' }]]
-          : MAIN_MENU_BUTTONS,
+          : [
+              [{ text: '⭕ Схема моего круга', action: 'my_wave_circle' }],
+              ...MAIN_MENU_BUTTONS,
+            ],
       });
+
+      if (shouldBroadcastLastGift && lastTarget) {
+        const allRowsForWave = await getAllParticipantRows();
+        for (const member of waveMembers) {
+          if (member.id === freshRec.id) continue;
+          const memberSummary = await buildWaveSummaryForParticipant(member, allRowsForWave);
+          const memberPng = memberSummary
+            ? renderAnonymizedWaveCirclePngDataUrl({ meNick: member.nick, wave: memberSummary })
+            : null;
+          const isWaitingRecipient = member.id === lastTarget.id;
+          await notifyParticipant({
+            participantId: member.id,
+            title: isWaitingRecipient
+              ? `⏳ В вашем круге осталось дождаться только 1 подарок (${waveSummary.arrivedCount}/${waveSummary.totalMembers} в ПВЗ)`
+              : `🔥 В круге остался последний подарок (${waveSummary.arrivedCount} из ${waveSummary.totalMembers} в ПВЗ)!`,
+            body: isWaitingRecipient
+              ? `В вашей волне выдачи почти все подарки уже в ПВЗ (${waveSummary.arrivedCount} из ${waveSummary.totalMembers}). Ждём последний (ваш подарок).\n` +
+                `${lastEtaText}\n\n` +
+                `Как только он доедет до ПВЗ, откроем выбор общего дня для всей группы!`
+              : `В вашей волне выдачи уже ${waveSummary.arrivedCount} из ${waveSummary.totalMembers} подарков в ПВЗ — остался всего 1!\n` +
+                `${lastEtaText}\n\n` +
+                `Как только он приедет, бот сразу пришлёт кнопки голосования за общий день выдачи.`,
+            circleImageDataUrl: memberPng,
+            buttons: [
+              [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
+              [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+            ],
+          });
+        }
+
+        const lastSanta = await getActiveSantaForRecipient(lastTarget);
+        if (lastSanta && lastTarget.gift_status === 'ordered') {
+          const lastSantaEtaToken = `last_eta_nudge:${freshRec.wave_group_id}:${lastTarget.id}`;
+          const lastSantaMask = parseRemindedMask(lastSanta.wave_reminded_mask);
+          const hasEta = Boolean(lastTarget.order_eta_label && lastTarget.order_eta_label !== 'Пока не точно');
+          if (!hasEta && !lastSantaMask.has(lastSantaEtaToken)) {
+            await appendWaveRemindedToken(lastSanta.id, lastSantaEtaToken);
+            await notifyParticipant({
+              participantId: lastSanta.id,
+              title: `⏳ В круге все ждут только ваш заказ для ${lastTarget.nick}!`,
+              body:
+                `В вашей волне выдачи в ПВЗ уже ${waveSummary.arrivedCount} из ${waveSummary.totalMembers} подарков — осталась только ваша посылка.\n\n` +
+                `Если она уже приехала — нажмите «Подарок приехал в ПВЗ». Если ещё едет — укажите примерную дату доставки, чтобы группа понимала, до какого числа ждать:`,
+              buttons: [
+                [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
+                [{ text: '📅 Уточнить дату доставки', action: 'santa_edit_eta' }],
+              ],
+            });
+          }
+        }
+      }
+
       return {
         ok: true,
         inWave: true,
@@ -3584,6 +3889,7 @@ export async function runWaveSchedulerTick(options?: {
     | 'tick_2200'
     | 'tick_1930'
     | 'tick_4d'
+    | 'tick_eta_overdue'
     | 'tick_fresh2h';
   onlyTest?: boolean;
   targetWaveId?: string;
@@ -3927,6 +4233,62 @@ export async function runWaveSchedulerTick(options?: {
       });
       actionsTriggered += 1;
       summary.push(`Проверка доставки 4д для Санты ${santa.nick}`);
+    }
+  }
+
+  // 4b. Overdue or missing ETA clarification check (daytime 11:00–20:59 Krasnoyarsk)
+  const doEtaCheck = sim === 'tick_eta_overdue' || (!sim && hour >= 11 && hour < 21);
+  if (doEtaCheck) {
+    for (const r of freshActive) {
+      if (r.gift_status !== 'ordered') continue;
+      const orderedMs = r.ordered_at ? Date.parse(r.ordered_at) : NaN;
+      const etaEndIso = inferOrderEtaEndDate(r.order_eta_label, nowMs);
+      const santa = await getActiveSantaForRecipient(r);
+      if (!santa) continue;
+      const santaMask = parseRemindedMask(santa.wave_reminded_mask);
+
+      if (etaEndIso && (etaEndIso < todayIso || sim === 'tick_eta_overdue')) {
+        const past10h =
+          sim === 'tick_eta_overdue' ||
+          !Number.isFinite(orderedMs) ||
+          nowMs - orderedMs >= 10 * 3600_000;
+        if (!past10h) continue;
+        const token = `eta_overdue:${etaEndIso}`;
+        if (santaMask.has(token)) continue;
+        await appendWaveRemindedToken(santa.id, token);
+        await notifyParticipant({
+          participantId: santa.id,
+          title: `📦 Подарок для ${r.nick} уже в ПВЗ?`,
+          body:
+            `Вы указывали примерную дату доставки (${r.order_eta_label}), и этот срок уже прошёл.\n\n` +
+            `Если посылка уже готова к выдаче — нажмите «Подарок приехал в ПВЗ». Если доставка задерживается — обновите примерный срок, чтобы волна знала, сколько ещё ждать:`,
+          buttons: [
+            [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
+            [{ text: '📅 Уточнить дату доставки', action: 'santa_edit_eta' }],
+          ],
+        });
+        actionsTriggered += 1;
+        summary.push(`Уточнение просроченной даты доставки для Санты ${santa.nick}`);
+      } else if (!etaEndIso && r.wave_group_id) {
+        const past24h = Number.isFinite(orderedMs) && nowMs - orderedMs >= 24 * 3600_000;
+        if (!past24h) continue;
+        const waveHasArrived = freshActive.some(
+          (m) => m.wave_group_id === r.wave_group_id && isGiftArrivedOrBeyond(m.gift_status),
+        );
+        if (!waveHasArrived) continue;
+        const token = 'eta_missing_wave';
+        if (santaMask.has(token)) continue;
+        await appendWaveRemindedToken(santa.id, token);
+        await notifyParticipant({
+          participantId: santa.id,
+          title: `📅 Уточните примерную дату доставки для ${r.nick}`,
+          body:
+            `Часть подарков в вашем кругу уже в ПВЗ! Подскажите ориентировочно, когда приедет ваша посылка — это поможет соседям понимать сроки ожидания:`,
+          buttons: buildOrderEtaKeyboard('santa_set_eta', 'santa_target'),
+        });
+        actionsTriggered += 1;
+        summary.push(`Запрос примерной даты доставки в волне для Санты ${santa.nick}`);
+      }
     }
   }
 
@@ -5104,13 +5466,37 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
   const pvz = me.order_pvz_address ? getShortPvzLabel(me.order_pvz_address, myDistrict) : 'ПВЗ';
   const wave = await buildWaveSummaryForParticipant(me);
 
+  const formatWaveProgressBlock = (w: WaveStatusSummary): string => {
+    const orderedCnt = w.orderedCount ?? w.arrivedCount;
+    const inTransitCnt = Math.max(0, w.totalMembers - w.arrivedCount);
+    const lines: string[] = [
+      `👥 ${w.waveLabel || 'Ваш круг'} (${w.totalMembers} чел.):`,
+      `• Заказано: ${orderedCnt} из ${w.totalMembers}`,
+      `• Уже в ПВЗ: ${w.arrivedCount} из ${w.totalMembers}`,
+    ];
+    if (inTransitCnt > 0) {
+      if (w.latestEtaLabel) {
+        lines.push(`• Ещё в пути (${inTransitCnt}): ждём примерно до ${w.latestEtaLabel}`);
+      } else {
+        lines.push(`• Ещё в пути: ${inTransitCnt} шт.`);
+      }
+      if (w.unknownEtaCount && w.unknownEtaCount > 0) {
+        lines.push(`• Без точной даты: ${w.unknownEtaCount} шт.`);
+      }
+    }
+    return lines.join('\n');
+  };
+
   if (me.gift_status === 'pending') {
     return {
       text:
         `🎁 Статус: Ваш Тайный Санта выбирает и заказывает подарок!\n` +
         `Мы сразу напишем, когда заказ будет оформлен.\n\n` +
+        (wave ? `${formatWaveProgressBlock(wave)}\n\n` : '') +
         `Ваш PIN для сайта santa.cuddle.su: ${me.pin_code}`,
-      buttons: MAIN_MENU_BUTTONS,
+      buttons: wave
+        ? [[{ text: '⭕ Схема моего круга', action: 'my_wave_circle' }], ...MAIN_MENU_BUTTONS]
+        : MAIN_MENU_BUTTONS,
     };
   }
 
@@ -5120,8 +5506,13 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
         ? ` Примерно приедет: ${me.order_eta_label}.`
         : '';
     return {
-      text: `🛒 Статус: Подарок уже заказан (${mpLabel})!${myEta} Ждём прибытия в ПВЗ — напишем, чтобы выбрать день получения.`,
-      buttons: MAIN_MENU_BUTTONS,
+      text:
+        `🛒 Статус: Ваш подарок уже заказан (${mpLabel})!${myEta}\n` +
+        `Ждём прибытия в ПВЗ — напишем, чтобы выбрать день получения.` +
+        (wave ? `\n\n${formatWaveProgressBlock(wave)}` : ''),
+      buttons: wave
+        ? [[{ text: '⭕ Схема моего круга', action: 'my_wave_circle' }], ...MAIN_MENU_BUTTONS]
+        : MAIN_MENU_BUTTONS,
     };
   }
 
@@ -5153,9 +5544,12 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
         return {
           text:
             `📦 Ваш подарок приехал в ПВЗ (${mpLabel} · ${pvz})!\n\n` +
-            `В вашей волне выдачи прибыли ${wave.arrivedCount} из ${wave.totalMembers} подарков.\n` +
-            `Как только приедет последний, сразу откроем выбор общего дня и выдадим коды всем одновременно!`,
-          buttons: MAIN_MENU_BUTTONS,
+            `${formatWaveProgressBlock(wave)}\n\n` +
+            `Как только приедут остальные подарки круга, сразу откроем выбор общего дня и выдадим коды всем одновременно!`,
+          buttons: [
+            [{ text: '⭕ Схема моего круга', action: 'my_wave_circle' }],
+            ...MAIN_MENU_BUTTONS,
+          ],
         };
       }
       if (!wave.myVote) {
@@ -5167,13 +5561,17 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
             [{ text: `📅 День 1: ${formatWaveDayLabel(wave.day1Date)}`, action: 'wave_vote:day1' }],
             [{ text: `📅 День 2: ${formatWaveDayLabel(wave.day2Date)}`, action: 'wave_vote:day2' }],
             [{ text: '✅ Могу в любой из 2 дней', action: 'wave_vote:any' }],
+            [{ text: '⭕ Схема моего круга', action: 'my_wave_circle' }],
           ],
         };
       }
       return {
         text:
           `✅ Ваш голос учтён! Ждём голоса остальных участников волны (${wave.votedCount}/${wave.totalMembers}).`,
-        buttons: MAIN_MENU_BUTTONS,
+        buttons: [
+          [{ text: '⭕ Схема моего круга', action: 'my_wave_circle' }],
+          ...MAIN_MENU_BUTTONS,
+        ],
       };
     }
 
@@ -5236,6 +5634,7 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
           ...(!wave.myCodeSubmitted
             ? [[{ text: '🔑 Отправить код получателю', action: 'santa_send_code' }]]
             : []),
+          [{ text: '⭕ Схема моего круга', action: 'my_wave_circle' }],
           ...MAIN_MENU_BUTTONS,
         ],
       };
@@ -5446,6 +5845,42 @@ async function handleBotAction(
       if (ok) return;
     }
     await send(view.text, outButtons);
+    return;
+  }
+
+  if (action === 'my_wave_circle') {
+    const wave = await buildWaveSummaryForParticipant(me);
+    if (!wave || !wave.circle) {
+      await sendForMe(
+        'Вы сейчас не состоите в волновом круге выдачи (или круг ещё не сформирован).',
+        MAIN_MENU_BUTTONS,
+      );
+      return;
+    }
+    const pngDataUrl = renderAnonymizedWaveCirclePngDataUrl({ meNick: me.nick, wave });
+    const inTransitCnt = Math.max(0, wave.totalMembers - wave.arrivedCount);
+    const caption =
+      `⭕ ${wave.waveLabel || 'Ваш круг выдачи'} (${wave.totalMembers} чел.)\n` +
+      `На схеме показан только ваш ник — все остальные соседи скрыты.\n\n` +
+      `• Заказано: ${wave.orderedCount ?? wave.arrivedCount} из ${wave.totalMembers}\n` +
+      `• В ПВЗ: ${wave.arrivedCount} из ${wave.totalMembers}` +
+      (inTransitCnt > 0 && wave.latestEtaLabel
+        ? `\n• Ждём остальные примерно до: ${wave.latestEtaLabel}`
+        : inTransitCnt === 0
+          ? `\n• Все подарки круга уже в ПВЗ!`
+          : '');
+    const circleButtons: ButtonRows = [
+      [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }, { text: '🎁 Кому я дарю', action: 'santa_target' }],
+    ];
+    const outButtons = isMultiAccount ? prefixButtonsForParticipant(me.id, circleButtons) : circleButtons;
+    if (pngDataUrl) {
+      const ok =
+        channel === 'telegram'
+          ? await sendTelegramPhotoDataUrl(chatId, pngDataUrl, caption, toTgKeyboard(outButtons))
+          : await sendMaxPhotoDataUrl(chatId, pngDataUrl, caption, outButtons);
+      if (ok) return;
+    }
+    await send(caption, outButtons);
     return;
   }
 

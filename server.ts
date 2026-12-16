@@ -124,6 +124,7 @@ import {
   sendDrawPreviewToTelegram,
   sendMaxText,
   sendParticipantTgCardToAdmin,
+  sendPhotoToAdminTelegram,
   sendTelegramText,
   sendTelegramTextDetailed,
   sendWebPushToParticipant,
@@ -143,6 +144,7 @@ import {
   runAutoExcludeSweep,
   startAutoExcludeLoop,
 } from './server/automation.ts';
+import { renderAnonymizedWaveCirclePngDataUrl } from './server/waveCirclePng.ts';
 import {
   analyzeCatalogCoverage,
   matchGiftOffersForRecipient,
@@ -2975,11 +2977,12 @@ async function startServer() {
   });
 
   app.post('/api/admin/broadcast', requireAdmin, async (req, res) => {
-    const { audience, templateTitle, message, district } = req.body as {
+    const { audience, templateTitle, message, district, attachWaveCircle } = req.body as {
       audience: BroadcastAudience;
       templateTitle: string;
       message: string;
       district?: DistrictId | 'all';
+      attachWaveCircle?: boolean;
     };
 
     if (!message || !message.trim()) {
@@ -3043,14 +3046,27 @@ async function startServer() {
             target.pvzStorageDeadlineSource !== 'exact',
         );
       }
+      if (audience === 'wave_waiting') {
+        return (
+          !p.isReserveSanta &&
+          !p.isExcluded &&
+          Boolean(p.waveGroupId) &&
+          !p.waveVoteStartedAt &&
+          !p.waveAgreedDate &&
+          p.giftStatus !== 'picked_up'
+        );
+      }
       if (audience === 'waiting_for_order') return waitingForOrderIds.has(p.id);
       return false;
     });
 
     const cleanMessage = message.trim().slice(0, 1200);
     const title = templateTitle || 'Сообщение организатора';
+    const shouldAttachCircle = Boolean(attachWaveCircle);
+    const allRowsForCircles = shouldAttachCircle ? await getAllParticipantRows() : [];
+    const rowByIdForCircles = new Map(allRowsForCircles.map((r) => [r.id, r]));
 
-    const broadcastResults = await runInBatches(recipients, 8, (p) => {
+    const broadcastResults = await runInBatches(recipients, 8, async (p) => {
       let buttons = undefined as ReturnType<typeof buildOrderEtaKeyboard> | undefined;
       if (audience === 'ordered_no_eta') {
         buttons = buildOrderEtaKeyboard('santa_set_eta');
@@ -3058,10 +3074,36 @@ async function startServer() {
         const target = byId.get(p.assignedRecipientId);
         buttons = buildPvzStorageDeadlineKeyboard(target?.orderMarketplace);
       }
+
+      let circleImageDataUrl: string | null = null;
+      let recipientBody = cleanMessage;
+      if (shouldAttachCircle) {
+        const pRow = rowByIdForCircles.get(p.id);
+        if (pRow) {
+          const wave = await buildWaveSummaryForParticipant(pRow, allRowsForCircles);
+          if (wave && wave.circle) {
+            circleImageDataUrl = renderAnonymizedWaveCirclePngDataUrl({
+              meNick: p.nick,
+              wave,
+            });
+            const inTransitCnt = Math.max(0, wave.totalMembers - wave.arrivedCount);
+            const statTail =
+              `\n\n📊 ${wave.waveLabel || 'Ваш круг'}: в ПВЗ ${wave.arrivedCount} из ${wave.totalMembers}` +
+              (inTransitCnt > 0 && wave.latestEtaLabel
+                ? ` · ждём остальные примерно до ${wave.latestEtaLabel}`
+                : inTransitCnt === 0
+                  ? ' · все подарки круга в ПВЗ'
+                  : '');
+            recipientBody = `${cleanMessage.slice(0, 820)}${statTail}`;
+          }
+        }
+      }
+
       return notifyParticipant({
         participantId: p.id,
         title,
-        body: cleanMessage,
+        body: recipientBody,
+        ...(circleImageDataUrl ? { circleImageDataUrl } : {}),
         ...(buttons ? { buttons } : {}),
       });
     });
@@ -3087,6 +3129,172 @@ async function startServer() {
     });
 
     res.status(201).json(await buildAdminState());
+  });
+
+  app.post('/api/admin/broadcast/preview-circle', requireAdmin, async (req, res) => {
+    const {
+      participantId,
+      templateTitle,
+      message,
+      sendToAdminTelegram,
+    } = req.body as {
+      participantId?: string;
+      templateTitle?: string;
+      message?: string;
+      sendToAdminTelegram?: boolean;
+    };
+
+    const allRows = await getAllParticipantRows();
+    const candidates = allRows.filter(
+      (r) => !r.is_excluded && !r.is_reserve_santa && Boolean(r.wave_group_id),
+    );
+    const preferred =
+      (participantId ? candidates.find((c) => c.id === participantId) : undefined) ??
+      candidates.find((c) => !c.is_test) ??
+      candidates[0];
+
+    let meNick = preferred?.nick || '@пример_участника';
+    let wave = preferred ? await buildWaveSummaryForParticipant(preferred, allRows) : null;
+
+    if (!wave || !wave.circle) {
+      wave = {
+        waveGroupId: 'preview-1',
+        waveLabel: 'Круг №1 (пример)',
+        totalMembers: 4,
+        orderedCount: 4,
+        arrivedCount: 2,
+        pickedUpCount: 0,
+        votedCount: 0,
+        submittedCount: 0,
+        day1Date: null,
+        day2Date: null,
+        agreedDate: null,
+        myVote: null,
+        myCodeSubmitted: false,
+        recipientCodeSubmitted: false,
+        unlocked: false,
+        voteStartedAt: null,
+        latestEtaDateIso: '2026-12-21',
+        latestEtaLabel: '21 дек',
+        unknownEtaCount: 0,
+        circle: {
+          waveLabel: 'Круг №1 (пример)',
+          nodes: [
+            {
+              slot: 0,
+              isMe: true,
+              label: meNick,
+              outgoingMissing: false,
+              outgoingCodeSubmitted: false,
+              incomingKind: 'pvz',
+              incomingDaysLeft: 10,
+            },
+            {
+              slot: 1,
+              isMe: false,
+              label: 'Сосед #2',
+              outgoingMissing: false,
+              outgoingCodeSubmitted: false,
+              incomingKind: 'pvz',
+              incomingDaysLeft: 11,
+            },
+            {
+              slot: 2,
+              isMe: false,
+              label: 'Сосед #3',
+              outgoingMissing: false,
+              outgoingCodeSubmitted: false,
+              incomingKind: 'ordered',
+              incomingDaysLeft: null,
+            },
+            {
+              slot: 3,
+              isMe: false,
+              label: 'Сосед #4',
+              outgoingMissing: false,
+              outgoingCodeSubmitted: false,
+              incomingKind: 'ordered',
+              incomingDaysLeft: null,
+            },
+          ],
+          edges: [
+            {
+              fromSlot: 0,
+              toSlot: 1,
+              kind: 'pvz',
+              shortLabel: 'В ПВЗ · 11д',
+              detailLabel: 'В ПВЗ · хранение ещё 11 дн.',
+            },
+            {
+              fromSlot: 1,
+              toSlot: 2,
+              kind: 'ordered',
+              shortLabel: 'до 21 дек',
+              detailLabel: 'Едет в ПВЗ · примерно 19–21 дек',
+            },
+            {
+              fromSlot: 2,
+              toSlot: 3,
+              kind: 'ordered',
+              shortLabel: 'до 19 дек',
+              detailLabel: 'Едет в ПВЗ · примерно 17–19 дек',
+            },
+            {
+              fromSlot: 3,
+              toSlot: 0,
+              kind: 'pvz',
+              shortLabel: 'В ПВЗ · 10д',
+              detailLabel: 'В ПВЗ · хранение ещё 10 дн.',
+            },
+          ],
+        },
+      };
+    }
+
+    const imageDataUrl = renderAnonymizedWaveCirclePngDataUrl({ meNick, wave });
+    if (!imageDataUrl) {
+      res.status(500).json({ error: 'Не удалось сформировать PNG-схему круга.' });
+      return;
+    }
+
+    const cleanTitle = (templateTitle || 'Прогресс вашего круга').trim();
+    const cleanBody = (
+      message ||
+      'Делимся текущим прогрессом вашей волны «Тайного Санты». На схеме показан только ваш ник — остальные участники скрыты.'
+    )
+      .trim()
+      .slice(0, 820);
+    const inTransitCnt = Math.max(0, wave.totalMembers - wave.arrivedCount);
+    const statTail =
+      `📊 ${wave.waveLabel || 'Ваш круг'}: в ПВЗ ${wave.arrivedCount} из ${wave.totalMembers}` +
+      (inTransitCnt > 0 && wave.latestEtaLabel
+        ? ` · ждём остальные примерно до ${wave.latestEtaLabel}`
+        : inTransitCnt === 0
+          ? ' · все подарки круга в ПВЗ'
+          : '');
+    const caption = `${cleanTitle}\n\n${cleanBody}\n\n${statTail}`.slice(0, 990);
+
+    let sentToTelegram = false;
+    let telegramError: string | undefined;
+    if (sendToAdminTelegram) {
+      const tgResult = await sendPhotoToAdminTelegram({
+        photoDataUrl: imageDataUrl,
+        caption,
+      });
+      sentToTelegram = tgResult.ok;
+      telegramError = tgResult.error;
+    }
+
+    res.json({
+      ok: true,
+      imageDataUrl,
+      caption,
+      participantNick: meNick,
+      waveLabel: wave.waveLabel || 'Круг',
+      isSample: !preferred,
+      sentToTelegram,
+      ...(telegramError ? { telegramError } : {}),
+    });
   });
 
   app.post('/api/admin/seed-demo', requireAdmin, async (_req, res) => {
