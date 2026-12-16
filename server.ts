@@ -785,6 +785,7 @@ async function startServer() {
         waveUnlockedAt: row.wave_unlocked_at ?? null,
         freshCodeRequestedAt: row.fresh_code_requested_at ?? null,
         santaThanksSent: (row.wave_reminded_mask ?? '').split(',').includes('santa_thanks_sent'),
+        prePickupVerified: (row.wave_reminded_mask ?? '').split(',').includes('pvz_paid_ok'),
         isTest: Boolean(row.is_test),
       },
       recipient: recRow
@@ -1744,6 +1745,9 @@ async function startServer() {
       return;
     }
 
+    if (req.body?.verifiedPvzAndPaid === true) {
+      await appendWaveRemindedToken(row.id, 'pvz_paid_ok');
+    }
     const result = await processRecipientChooseDay({
       recipientId: row.id,
       offsetDays: offsetRaw,
@@ -1893,6 +1897,9 @@ async function startServer() {
       return;
     }
 
+    if (req.body?.verifiedPvzAndPaid === true) {
+      await appendWaveRemindedToken(row.id, 'pvz_paid_ok');
+    }
     const result = await processWaveVote({
       participantId: row.id,
       vote: voteRaw as WaveVoteChoice,

@@ -653,6 +653,8 @@ export function PublicResidentSite({
   const [qrPreview, setQrPreview] = useState<string | null>(null);
   const [showResendForm, setShowResendForm] = useState(false);
   const [editingOrderedPvz, setEditingOrderedPvz] = useState(false);
+  const [editingStep5Pvz, setEditingStep5Pvz] = useState(false);
+  const [prePickupConfirmed, setPrePickupConfirmed] = useState(false);
   const [storageDateDraft, setStorageDateDraft] = useState('');
   const [showStoragePicker, setShowStoragePicker] = useState(false);
   const [shortDeadlineConfirm, setShortDeadlineConfirm] = useState<{
@@ -915,6 +917,9 @@ export function PublicResidentSite({
     setActiveCabinetStepOverride(undefined);
     setOverviewStepOverride(undefined);
     setInboxExpanded(false);
+    setPrePickupConfirmed(false);
+    setEditingStep5Pvz(false);
+    setEditingOrderedPvz(false);
     localStorage.removeItem('santa_neighbor_session');
   };
 
@@ -3473,6 +3478,103 @@ export function PublicResidentSite({
                                                     Изменить дату «Забрать до»
                                                   </button>
                                                 )}
+                                                {!editingOrderedPvz ? (
+                                                  <div className="pt-1 border-t border-stone-200/60 flex items-center justify-between gap-2 text-[11px]">
+                                                    <span className="text-[#5E554F]">
+                                                      ПВЗ: <strong className="text-[#181412]">{formatMarketplace(rec.orderMarketplace)} · {rec.orderPvzAddress}</strong>
+                                                    </span>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => {
+                                                        setSelectedMp(rec.orderMarketplace ?? 'wb');
+                                                        setSelectedPvz(rec.orderPvzAddress ?? '');
+                                                        setEditingOrderedPvz(true);
+                                                      }}
+                                                      className="font-semibold text-[#D63348] hover:underline shrink-0"
+                                                    >
+                                                      Исправить ПВЗ
+                                                    </button>
+                                                  </div>
+                                                ) : (
+                                                  <div className="p-3 rounded-xl bg-white border border-stone-200 space-y-2.5">
+                                                    <div className="text-[11px] font-semibold text-[#181412]">
+                                                      Уточните правильный маркетплейс и ПВЗ (получателю придёт уведомление):
+                                                    </div>
+                                                    <div className="grid grid-cols-2 gap-1.5">
+                                                      {(
+                                                        [
+                                                          ['wb', 'Wildberries'],
+                                                          ['ozon', 'Ozon'],
+                                                        ] as const
+                                                      ).map(([mp, label]) => (
+                                                        <button
+                                                          key={mp}
+                                                          type="button"
+                                                          onClick={() => {
+                                                            setSelectedMp(mp);
+                                                            const allowed = getAllowedPvzAddresses(mp, rec.district);
+                                                            if (!allowed.includes(selectedPvz)) {
+                                                              setSelectedPvz('');
+                                                            }
+                                                          }}
+                                                          className={`py-1.5 px-2.5 text-xs font-bold rounded-lg border transition-colors ${
+                                                            selectedMp === mp
+                                                              ? 'border-[#181412] bg-[#181412] text-white'
+                                                              : 'border-stone-200 bg-[#F8F6F1] text-[#181412]'
+                                                          }`}
+                                                        >
+                                                          {label}
+                                                        </button>
+                                                      ))}
+                                                    </div>
+                                                    {selectedMp && (
+                                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                                        {getAllowedPvzAddresses(selectedMp, rec.district).map((addr) => (
+                                                          <button
+                                                            key={addr}
+                                                            type="button"
+                                                            onClick={() => setSelectedPvz(addr)}
+                                                            className={`py-1.5 px-2.5 text-[11px] font-semibold rounded-lg border text-left flex items-center gap-1.5 transition-colors ${
+                                                              selectedPvz === addr
+                                                                ? 'border-[#D63348] bg-[#D63348]/10 text-[#D63348]'
+                                                                : 'border-stone-200 bg-white text-[#181412]'
+                                                            }`}
+                                                          >
+                                                            <MapPin className="w-3 h-3 shrink-0" />
+                                                            <span>{addr}</span>
+                                                          </button>
+                                                        ))}
+                                                      </div>
+                                                    )}
+                                                    <div className="flex items-center gap-2">
+                                                      <button
+                                                        type="button"
+                                                        disabled={actionBusy || !selectedMp || !selectedPvz}
+                                                        onClick={async () => {
+                                                          await callGiftApi(
+                                                            '/api/public/gift/ordered',
+                                                            {
+                                                              marketplace: selectedMp,
+                                                              pvzAddress: selectedPvz,
+                                                            },
+                                                            'Адрес ПВЗ обновлён!',
+                                                          );
+                                                          setEditingOrderedPvz(false);
+                                                        }}
+                                                        className="flex-1 py-2 px-3 text-xs font-semibold text-white bg-[#181412] disabled:opacity-40 rounded-lg"
+                                                      >
+                                                        {actionBusy ? 'Сохраняем...' : 'Сохранить ПВЗ'}
+                                                      </button>
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => setEditingOrderedPvz(false)}
+                                                        className="py-2 px-3 text-xs font-semibold text-[#5E554F] bg-[#F8F6F1] border border-stone-200 rounded-lg"
+                                                      >
+                                                        Отмена
+                                                      </button>
+                                                    </div>
+                                                  </div>
+                                                )}
                                               </div>
                                             );
                                           })()}
@@ -3971,143 +4073,312 @@ export function PublicResidentSite({
                                       </button>
                                     </div>
                                   ) : myStatus === 'arrived_pvz' ? (
-                                    cabinet.wave ? (
-                                      !cabinet.wave.day1Date || !cabinet.wave.day2Date ? (
-                                        <div className="space-y-2.5 text-xs text-[#5E554F]">
-                                          {cabinet.participant.earlyRescueState === 'active_owed' && (
-                                            <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#145339] leading-relaxed">
-                                              <strong>Досрочная выдача активна:</strong> как только ваш Санта
-                                              отправит свежий код, он сразу откроется здесь и в боте.
-                                            </div>
-                                          )}
-                                          <div className="p-3.5 rounded-xl bg-[#F8F6F1] border border-stone-200/80 space-y-1.5">
-                                            <div className="font-bold text-[#181412]">
-                                              Ваш подарок уже в ПВЗ{' '}
-                                              {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
-                                              · {cabinet.participant.orderPvzAddress}!
-                                            </div>
-                                            {(() => {
-                                              const myEffIso =
-                                                cabinet.participant.pvzStorageDeadlineDate ||
-                                                computeEstimatedStorageDeadlineDate(
-                                                  cabinet.participant.orderMarketplace,
-                                                  cabinet.participant.pvzArrivedAt,
+                                    (() => {
+                                      if (
+                                        cabinet.wave &&
+                                        (!cabinet.wave.day1Date || !cabinet.wave.day2Date)
+                                      ) {
+                                        return (
+                                          <div className="space-y-2.5 text-xs text-[#5E554F]">
+                                            {cabinet.participant.earlyRescueState === 'active_owed' && (
+                                              <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#145339] leading-relaxed">
+                                                <strong>Досрочная выдача активна:</strong> как только ваш Санта
+                                                отправит свежий код, он сразу откроется здесь и в боте.
+                                              </div>
+                                            )}
+                                            <div className="p-3.5 rounded-xl bg-[#F8F6F1] border border-stone-200/80 space-y-1.5">
+                                              <div className="font-bold text-[#181412]">
+                                                Ваш подарок уже в ПВЗ{' '}
+                                                {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
+                                                · {cabinet.participant.orderPvzAddress}!
+                                              </div>
+                                              {(() => {
+                                                const myEffIso =
+                                                  cabinet.participant.pvzStorageDeadlineDate ||
+                                                  computeEstimatedStorageDeadlineDate(
+                                                    cabinet.participant.orderMarketplace,
+                                                    cabinet.participant.pvzArrivedAt,
+                                                  );
+                                                const myDaysLeft =
+                                                  getDaysLeftUntilKrasnoyarskDate(myEffIso);
+                                                return (
+                                                  <div className="text-[11px] font-semibold text-[#5E554F] tabular-nums">
+                                                    Хранение в ПВЗ: до {formatShortRuDate(myEffIso)}
+                                                    {myDaysLeft !== null
+                                                      ? ` (осталось ${myDaysLeft} дн.)`
+                                                      : ''}
+                                                  </div>
                                                 );
-                                              const myDaysLeft =
-                                                getDaysLeftUntilKrasnoyarskDate(myEffIso);
-                                              return (
-                                                <div className="text-[11px] font-semibold text-[#5E554F] tabular-nums">
-                                                  Хранение в ПВЗ: до {formatShortRuDate(myEffIso)}
-                                                  {myDaysLeft !== null
-                                                    ? ` (осталось ${myDaysLeft} дн.)`
-                                                    : ''}
-                                                </div>
-                                              );
-                                            })()}
-                                            <p className="leading-relaxed">
-                                              <strong>Что дальше:</strong> ждём прибытия оставшихся подарков вашей волны выдачи (сейчас в ПВЗ{' '}
-                                              <strong className="tabular-nums text-[#181412]">
-                                                {cabinet.wave.arrivedCount} из {cabinet.wave.totalMembers}
-                                              </strong>
-                                              ). Как только все доедут, здесь и в боте откроется голосование на 2 дня, а в выбранный день все обменяются свежими кодами одновременно. Заранее ничего делать не нужно!
-                                            </p>
-                                          </div>
-                                        </div>
-                                      ) : (
-                                        <div className="space-y-3">
-                                          <div className="text-xs text-[#181412] space-y-1">
-                                            <div className="font-bold">
-                                              Все подарки вашей волны приехали в ПВЗ! Выберите удобный день:
+                                              })()}
+                                              <p className="leading-relaxed">
+                                                <strong>Что дальше:</strong> ждём прибытия оставшихся подарков вашей волны выдачи (сейчас в ПВЗ{' '}
+                                                <strong className="tabular-nums text-[#181412]">
+                                                  {cabinet.wave.arrivedCount} из {cabinet.wave.totalMembers}
+                                                </strong>
+                                                ). Как только все доедут, здесь и в боте откроется голосование на 2 дня, а в выбранный день все обменяются свежими кодами одновременно. Заранее ничего делать не нужно!
+                                              </p>
                                             </div>
-                                            <p className="text-[#5E554F] leading-relaxed">
-                                              ПВЗ:{' '}
+                                          </div>
+                                        );
+                                      }
+                                      const hasOutgoingCheck = Boolean(
+                                        rec && rec.orderMarketplace && rec.orderPvzAddress,
+                                      );
+                                        const isPrePickupReady =
+                                          !hasOutgoingCheck ||
+                                          Boolean(cabinet.participant.prePickupVerified) ||
+                                          prePickupConfirmed;
+                                        const renderPrePickupChecklist = () =>
+                                          hasOutgoingCheck && rec ? (
+                                            <div className="p-3.5 rounded-2xl bg-[#FFF7ED] border border-amber-200 space-y-2.5 text-xs">
+                                              <div className="font-bold text-[#9A3412]">
+                                                Перед выбором дня проверьте ваш отправленный заказ (для {rec.nick}):
+                                              </div>
+                                              <div className="space-y-1 text-[#181412] bg-white/80 border border-amber-200/70 rounded-xl p-2.5">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                  <span>
+                                                    ПВЗ заказа:{' '}
+                                                    <strong>
+                                                      {formatMarketplace(rec.orderMarketplace)} ·{' '}
+                                                      {rec.orderPvzAddress}
+                                                    </strong>
+                                                  </span>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                      setSelectedMp(rec.orderMarketplace ?? 'wb');
+                                                      setSelectedPvz(rec.orderPvzAddress ?? '');
+                                                      setEditingStep5Pvz((v) => !v);
+                                                    }}
+                                                    className="text-[11px] font-semibold text-[#D63348] hover:underline shrink-0"
+                                                  >
+                                                    {editingStep5Pvz ? 'Скрыть' : 'Исправить ПВЗ'}
+                                                  </button>
+                                                </div>
+                                                <div className="text-[11px] text-[#5E554F]">
+                                                  В приложении {formatMarketplace(rec.orderMarketplace)} убедитесь, что адрес совпадает и товар <strong>уже оплачен</strong> (не «оплата при получении»).
+                                                </div>
+                                              </div>
+
+                                              {editingStep5Pvz && (
+                                                <div className="p-3 rounded-xl bg-white border border-stone-200 space-y-2">
+                                                  <div className="grid grid-cols-2 gap-1.5">
+                                                    {(
+                                                      [
+                                                        ['wb', 'Wildberries'],
+                                                        ['ozon', 'Ozon'],
+                                                      ] as const
+                                                    ).map(([mp, label]) => (
+                                                      <button
+                                                        key={mp}
+                                                        type="button"
+                                                        onClick={() => {
+                                                          setSelectedMp(mp);
+                                                          const allowed = getAllowedPvzAddresses(mp, rec.district);
+                                                          if (!allowed.includes(selectedPvz)) {
+                                                            setSelectedPvz('');
+                                                          }
+                                                        }}
+                                                        className={`py-1.5 px-2.5 text-xs font-bold rounded-lg border ${
+                                                          selectedMp === mp
+                                                            ? 'border-[#181412] bg-[#181412] text-white'
+                                                            : 'border-stone-200 bg-[#F8F6F1] text-[#181412]'
+                                                        }`}
+                                                      >
+                                                        {label}
+                                                      </button>
+                                                    ))}
+                                                  </div>
+                                                  {selectedMp && (
+                                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                                      {getAllowedPvzAddresses(selectedMp, rec.district).map((addr) => (
+                                                        <button
+                                                          key={addr}
+                                                          type="button"
+                                                          onClick={() => setSelectedPvz(addr)}
+                                                          className={`py-1.5 px-2.5 text-[11px] font-semibold rounded-lg border text-left flex items-center gap-1.5 ${
+                                                            selectedPvz === addr
+                                                              ? 'border-[#D63348] bg-[#D63348]/10 text-[#D63348]'
+                                                              : 'border-stone-200 bg-white text-[#181412]'
+                                                          }`}
+                                                        >
+                                                          <MapPin className="w-3 h-3 shrink-0" />
+                                                          <span>{addr}</span>
+                                                        </button>
+                                                      ))}
+                                                    </div>
+                                                  )}
+                                                  <div className="flex items-center gap-2">
+                                                    <button
+                                                      type="button"
+                                                      disabled={actionBusy || !selectedMp || !selectedPvz}
+                                                      onClick={async () => {
+                                                        await callGiftApi(
+                                                          '/api/public/gift/ordered',
+                                                          {
+                                                            marketplace: selectedMp,
+                                                            pvzAddress: selectedPvz,
+                                                          },
+                                                          'Адрес ПВЗ обновлён!',
+                                                        );
+                                                        setEditingStep5Pvz(false);
+                                                      }}
+                                                      className="flex-1 py-2 px-3 text-xs font-semibold text-white bg-[#181412] disabled:opacity-40 rounded-lg"
+                                                    >
+                                                      {actionBusy ? 'Сохраняем...' : 'Сохранить ПВЗ'}
+                                                    </button>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => setEditingStep5Pvz(false)}
+                                                      className="py-2 px-3 text-xs font-semibold text-[#5E554F] bg-[#F8F6F1] border border-stone-200 rounded-lg"
+                                                    >
+                                                      Отмена
+                                                    </button>
+                                                  </div>
+                                                </div>
+                                              )}
+
+                                              {!cabinet.participant.prePickupVerified && (
+                                                <label className="flex items-start gap-2.5 cursor-pointer select-none pt-0.5">
+                                                  <input
+                                                    type="checkbox"
+                                                    checked={prePickupConfirmed}
+                                                    onChange={(e) => setPrePickupConfirmed(e.target.checked)}
+                                                    className="mt-0.5 accent-[#D92638]"
+                                                  />
+                                                  <span className="text-[11.5px] font-semibold text-[#181412] leading-snug">
+                                                    Проверил(а) в приложении {formatMarketplace(rec.orderMarketplace)}: товар для {rec.nick} уже оплачен (не при получении) и ПВЗ указан верно
+                                                  </span>
+                                                </label>
+                                              )}
+
+                                              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                                {!isPrePickupReady && (
+                                                  <span className="text-[11px] font-medium text-[#9A3412]">
+                                                    Отметьте галочку выше, чтобы открыть выбор дня
+                                                  </span>
+                                                )}
+                                                <button
+                                                  type="button"
+                                                  disabled={actionBusy}
+                                                  onClick={() =>
+                                                    callGiftApi(
+                                                      '/api/public/issue',
+                                                      {
+                                                        issueNote: `Проверка перед выбором дня: заказ для ${rec.nick} (${formatMarketplace(rec.orderMarketplace)} · ${rec.orderPvzAddress}) не оплачен / нужна помощь`,
+                                                      },
+                                                      'Передали организатору @mondarink, он поможет с оплатой заказа до выдачи!',
+                                                    )
+                                                  }
+                                                  className="text-[11px] font-medium text-[#9A3412] hover:underline ml-auto"
+                                                >
+                                                  Товар не оплачен / нужна помощь
+                                                </button>
+                                              </div>
+                                            </div>
+                                          ) : null;
+
+                                        return cabinet.wave ? (
+                                          <div className="space-y-3">
+                                            <div className="text-xs text-[#181412] space-y-1">
+                                              <div className="font-bold">
+                                                Все подарки вашей волны приехали в ПВЗ! Выберите удобный день:
+                                              </div>
+                                              <p className="text-[#5E554F] leading-relaxed">
+                                                Ваш подарок в ПВЗ:{' '}
+                                                <strong>
+                                                  {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
+                                                  · {cabinet.participant.orderPvzAddress}
+                                                </strong>
+                                                . Побеждает большинство (проголосовало{' '}
+                                                <strong className="tabular-nums">
+                                                  {cabinet.wave.votedCount} из {cabinet.wave.totalMembers}
+                                                </strong>
+                                                ). Если большинство выберет другой день — просто отправьте код с телефона, а утром на следующий день запросите свежий код дома.
+                                              </p>
+                                            </div>
+
+                                            {renderPrePickupChecklist()}
+
+                                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                              {(
+                                                [
+                                                  {
+                                                    choice: 'day1' as const,
+                                                    label: formatWaveDayLabel(cabinet.wave.day1Date ?? ''),
+                                                  },
+                                                  {
+                                                    choice: 'day2' as const,
+                                                    label: formatWaveDayLabel(cabinet.wave.day2Date ?? ''),
+                                                  },
+                                                  {
+                                                    choice: 'any' as const,
+                                                    label: 'Любой из 2 дней',
+                                                  },
+                                                ] as const
+                                              ).map((opt) => {
+                                                const selected = cabinet.wave?.myVote === opt.choice;
+                                                return (
+                                                  <motion.button
+                                                    key={opt.choice}
+                                                    type="button"
+                                                    whileTap={{ scale: 0.98 }}
+                                                    disabled={actionBusy || (!selected && !isPrePickupReady)}
+                                                    onClick={() =>
+                                                      callGiftApi(
+                                                        '/api/public/gift/wave-vote',
+                                                        { vote: opt.choice, verifiedPvzAndPaid: true },
+                                                        `Ваш выбор записан: ${opt.label}`,
+                                                      )
+                                                    }
+                                                    className={`py-2.5 px-3 text-xs font-semibold rounded-full border transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                                                      selected
+                                                        ? 'bg-[#D92638] text-white border-[#D92638]'
+                                                        : 'bg-[#F7F6F2] text-[#1C1917] hover:bg-[#D92638] hover:text-white border-stone-200'
+                                                    }`}
+                                                  >
+                                                    {selected ? `✓ ${opt.label}` : opt.label}
+                                                  </motion.button>
+                                                );
+                                              })}
+                                            </div>
+                                          </div>
+                                        ) : (
+                                          <div className="space-y-3">
+                                            <p className="text-xs text-[#181412] font-medium">
+                                              Подарок приехал в ПВЗ{' '}
                                               <strong>
                                                 {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
                                                 · {cabinet.participant.orderPvzAddress}
                                               </strong>
-                                              . Побеждает большинство (проголосовало{' '}
-                                              <strong className="tabular-nums">
-                                                {cabinet.wave.votedCount} из {cabinet.wave.totalMembers}
-                                              </strong>
-                                              ). Если большинство выберет другой день — просто отправьте код с телефона, а утром на следующий день запросите свежий код дома.
+                                              ! Выберите день, когда зайдёте за ним:
                                             </p>
-                                          </div>
-                                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                            {(
-                                              [
-                                                {
-                                                  choice: 'day1' as const,
-                                                  label: formatWaveDayLabel(cabinet.wave.day1Date),
-                                                },
-                                                {
-                                                  choice: 'day2' as const,
-                                                  label: formatWaveDayLabel(cabinet.wave.day2Date),
-                                                },
-                                                {
-                                                  choice: 'any' as const,
-                                                  label: 'Любой из 2 дней',
-                                                },
-                                              ] as const
-                                            ).map((opt) => {
-                                              const selected = cabinet.wave?.myVote === opt.choice;
-                                              return (
+
+                                            {renderPrePickupChecklist()}
+
+                                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                              {pickupDayOptions.map((opt) => (
                                                 <motion.button
-                                                  key={opt.choice}
+                                                  key={opt.offsetDays}
                                                   type="button"
                                                   whileTap={{ scale: 0.98 }}
-                                                  disabled={actionBusy}
+                                                  disabled={actionBusy || !isPrePickupReady}
                                                   onClick={() =>
                                                     callGiftApi(
-                                                      '/api/public/gift/wave-vote',
-                                                      { vote: opt.choice },
-                                                      `Ваш выбор записан: ${opt.label}`,
+                                                      '/api/public/gift/choose-day',
+                                                      { offsetDays: opt.offsetDays, verifiedPvzAndPaid: true },
+                                                      `Записали выбранный день: ${opt.label}!`,
                                                     )
                                                   }
-                                                  className={`py-2.5 px-3 text-xs font-semibold rounded-full border transition-colors ${
-                                                    selected
-                                                      ? 'bg-[#D92638] text-white border-[#D92638]'
-                                                      : 'bg-[#F7F6F2] text-[#1C1917] hover:bg-[#D92638] hover:text-white border-stone-200'
-                                                  }`}
+                                                  className="py-2.5 px-3 text-xs font-semibold text-[#1C1917] bg-[#F7F6F2] hover:bg-[#D92638] hover:text-white border border-stone-200 rounded-full transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                                                 >
-                                                  {selected ? `✓ ${opt.label}` : opt.label}
+                                                  {opt.label}
                                                 </motion.button>
-                                              );
-                                            })}
+                                              ))}
+                                            </div>
                                           </div>
-                                        </div>
-                                      )
-                                    ) : (
-                                      <div className="space-y-3">
-                                        <p className="text-xs text-[#181412] font-medium">
-                                          Подарок приехал в ПВЗ{' '}
-                                          <strong>
-                                            {formatMarketplace(cabinet.participant.orderMarketplace)}{' '}
-                                            · {cabinet.participant.orderPvzAddress}
-                                          </strong>
-                                          ! Выберите день, когда зайдёте за ним:
-                                        </p>
-                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                          {pickupDayOptions.map((opt) => (
-                                            <motion.button
-                                              key={opt.offsetDays}
-                                              type="button"
-                                              whileTap={{ scale: 0.98 }}
-                                              disabled={actionBusy}
-                                              onClick={() =>
-                                                callGiftApi(
-                                                  '/api/public/gift/choose-day',
-                                                  { offsetDays: opt.offsetDays },
-                                                  `Записали выбранный день: ${opt.label}!`,
-                                                )
-                                              }
-                                              className="py-2.5 px-3 text-xs font-semibold text-[#1C1917] bg-[#F7F6F2] hover:bg-[#D92638] hover:text-white border border-stone-200 rounded-full transition-colors"
-                                            >
-                                              {opt.label}
-                                            </motion.button>
-                                          ))}
-                                        </div>
-                                      </div>
-                                    )
+                                        );
+                                      })()
                                   ) : myStatus === 'pickup_day_chosen' ? (
                                     <div className="space-y-2.5 text-xs text-[#5E554F]">
                                       <div className="flex items-start gap-2.5">

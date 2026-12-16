@@ -316,6 +316,7 @@ export interface NeighborLookupResponse {
     pvzStorageDeadlineSource?: 'exact' | 'estimated' | null;
     earlyRescueState?: string | null;
     santaThanksSent?: boolean;
+    prePickupVerified?: boolean;
     isTest?: boolean;
   };
   recipient: {

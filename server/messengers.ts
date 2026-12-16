@@ -49,6 +49,7 @@ import {
   tryAcquirePgPollerLock,
   unlockWaveMembers,
   updateGiftOrderEta,
+  updateGiftOrderPvzOnly,
   updateParticipantMessengerProfile,
   updatePvzStorageDeadline,
   upsertAffiliateOffer,
@@ -2500,28 +2501,118 @@ export async function evaluateWaveReadiness(waveGroupId: string): Promise<void> 
       await setParticipantWaveVote(m.id, 'any');
       continue;
     }
-    const myDistrict = normalizeDistrictId(m.district, Number(m.building));
-    const mpLabel = formatMarketplaceLabel(m.order_marketplace);
-    const shortPvz = m.order_pvz_address ? getShortPvzLabel(m.order_pvz_address, myDistrict) : 'ПВЗ';
-
+    const prompt = await buildWaveVotePromptPayload({
+      member: m,
+      day1Date,
+      day2Date,
+      mode: 'initial',
+    });
     await notifyParticipant({
       participantId: m.id,
-      title: '📦 Все подарки вашей волны прибыли в ПВЗ!',
-      body:
-        `Ваш подарок в ${mpLabel} (${shortPvz}), и посылки остальных соседей в вашей волне выдачи тоже уже на месте.\n\n` +
-        `📌 Как всё будет происходить дальше:\n` +
-        `1. Выберите удобный день кнопками ниже (победит большинство).\n` +
-        `2. ⚠️ НЕ делайте скриншот QR-кода заранее! На WB/Ozon код меняется каждые сутки.\n` +
-        `3. В день выдачи бот сам напомнит утром: тогда откроете WB/Ozon и сдадите свежий сегодняшний код (чем раньше — тем быстрее откроются подарки, ПВЗ работают до 21:00), и они откроются всем одновременно!\n` +
-        `(Если выбранный день вам не подойдёт — сдадите код с телефона, а свой подарок заберёте на следующий день, запросив свежий код дома с утра.)`,
-      buttons: [
-        [{ text: `📅 День 1: ${day1Label}`, action: 'wave_vote:day1' }],
-        [{ text: `📅 День 2: ${day2Label}`, action: 'wave_vote:day2' }],
-        [{ text: '✅ Могу в любой из 2 дней', action: 'wave_vote:any' }],
-      ],
+      title: prompt.title,
+      body: prompt.body,
+      buttons: prompt.buttons,
     });
   }
   await resolveWaveVoteIfComplete(waveGroupId);
+}
+
+export async function buildWaveVotePromptPayload(params: {
+  member: ParticipantRow;
+  day1Date: string;
+  day2Date: string;
+  mode: 'initial' | 'nudge' | 'reminder6h' | 'view';
+}): Promise<{ title: string; body: string; buttons: ButtonRows }> {
+  const { member, day1Date, day2Date, mode } = params;
+  const myDistrict = normalizeDistrictId(member.district, Number(member.building));
+  const myMpLabel = formatMarketplaceLabel(member.order_marketplace);
+  const myShortPvz = member.order_pvz_address
+    ? getShortPvzLabel(member.order_pvz_address, myDistrict)
+    : 'ПВЗ';
+
+  const rec = await getRecipientForSanta(member);
+  const recDistrict = rec ? normalizeDistrictId(rec.district, Number(rec.building)) : myDistrict;
+  const hasOutgoingOrder = Boolean(rec && rec.order_marketplace && rec.order_pvz_address);
+  const recMpLabel = rec ? formatMarketplaceLabel(rec.order_marketplace) : 'WB/Ozon';
+  const recShortPvz =
+    rec && rec.order_pvz_address ? getShortPvzLabel(rec.order_pvz_address, recDistrict) : 'ПВЗ';
+
+  const hasVerified = parseRemindedMask(member.wave_reminded_mask).has('pvz_paid_ok');
+  const day1Label = formatWaveDayLabel(day1Date);
+  const day2Label = formatWaveDayLabel(day2Date);
+  const needsCheck = hasOutgoingOrder && !hasVerified;
+
+  const title =
+    mode === 'initial'
+      ? '📦 Все подарки вашей волны прибыли в ПВЗ!'
+      : mode === 'reminder6h'
+        ? '⏰ Напоминание: выберите день получения подарка'
+        : '🔔 Напоминание: проголосуйте за день выдачи!';
+
+  if (needsCheck && rec) {
+    const intro =
+      mode === 'initial'
+        ? `Ваш подарок в ${myMpLabel} (${myShortPvz}), и посылки остальных соседей в кругу тоже уже на месте.\n\n`
+        : mode === 'reminder6h'
+          ? `Все подарки вашей волны в ПВЗ (${myMpLabel} · ${myShortPvz}).\n\n`
+          : `Все подарки вашей волны уже в ПВЗ (${myMpLabel} · ${myShortPvz}).\n\n`;
+
+    return {
+      title,
+      body:
+        intro +
+        `⚠️ Перед тем как выбрать день выдачи, откройте приложение ${recMpLabel} и проверьте ваш отправленный заказ для ${rec.nick}:\n` +
+        `1️⃣ Правильный ли ПВЗ указан: ${recMpLabel} · ${recShortPvz}\n` +
+        `2️⃣ Оплачен ли товар заранее (не «оплата при получении», чтобы при заборе не возникло проблем).\n\n` +
+        `Если всё верно — подтвердите кнопкой ниже и сразу выберете удобный день:`,
+      buttons: [
+        [{ text: '✅ Проверил: ПВЗ верный, товар оплачен', action: 'wave_check_ok' }],
+        [{ text: '📍 Исправить ПВЗ заказа', action: 'santa_change_pvz' }],
+        [{ text: '🆘 Товар не оплачен / проблема', action: 'santa_unpaid_help' }],
+        [{ text: '⭕ Схема моего круга', action: 'my_wave_circle' }],
+      ],
+    };
+  }
+
+  const outgoingCheckLine =
+    hasOutgoingOrder && rec
+      ? `✅ Ваш заказ для ${rec.nick}: ${recMpLabel} · ${recShortPvz}.\n`
+      : '';
+
+  const body =
+    mode === 'initial'
+      ? `Ваш подарок в ${myMpLabel} (${myShortPvz}), и посылки остальных соседей в вашей волне выдачи тоже уже на месте.\n` +
+        outgoingCheckLine +
+        `\n📌 Как всё будет происходить дальше:\n` +
+        `1. Выберите удобный день кнопками ниже (победит большинство).\n` +
+        `2. ⚠️ НЕ делайте скриншот QR-кода заранее! На WB/Ozon код меняется каждые сутки.\n` +
+        `3. В день выдачи бот сам напомнит утром: тогда откроете WB/Ozon и сдадите свежий сегодняшний код (чем раньше — тем быстрее откроются подарки, ПВЗ работают до 21:00), и они откроются всем одновременно!\n` +
+        `(Если выбранный день вам не подойдёт — сдадите код с телефона, а свой подарок заберёте на следующий день, запросив свежий код дома с утра.)`
+      : mode === 'reminder6h'
+        ? `Все подарки вашей волны в ПВЗ (${myMpLabel} · ${myShortPvz}).\n` +
+          outgoingCheckLine +
+          `\nНажмите один из вариантов ниже (через 6 ч. выбор автоматически засчитается как «Любой день»):`
+        : mode === 'view'
+          ? `📦 Все подарки вашей волны в ПВЗ (${myMpLabel} · ${myShortPvz})!\n` +
+            outgoingCheckLine +
+            `\nВыберите один из 2 дней (победит большинство):`
+          : `Все подарки вашей волны уже в ПВЗ (${myMpLabel} · ${myShortPvz}).\n` +
+            outgoingCheckLine +
+            `\nВыберите удобный день из 2 вариантов ниже:`;
+
+  return {
+    title,
+    body,
+    buttons: [
+      [{ text: `📅 День 1: ${day1Label}`, action: 'wave_vote:day1' }],
+      [{ text: `📅 День 2: ${day2Label}`, action: 'wave_vote:day2' }],
+      [{ text: '✅ Могу в любой из 2 дней', action: 'wave_vote:any' }],
+      ...(hasOutgoingOrder && rec?.gift_status !== 'picked_up'
+        ? [[{ text: '📍 Исправить ПВЗ заказа', action: 'santa_change_pvz' }]]
+        : []),
+      [{ text: '⭕ Схема моего круга', action: 'my_wave_circle' }],
+    ],
+  };
 }
 
 export async function processWaveVote(params: {
@@ -2669,15 +2760,17 @@ export async function processSantaNudgeRecipientDay(
           'Голосование за общий день в вашей волне откроется автоматически, как только приедут все подарки круга. Пока выбирать день рано!',
       };
     }
+    const prompt = await buildWaveVotePromptPayload({
+      member: rec,
+      day1Date: rec.wave_day1_date,
+      day2Date: rec.wave_day2_date,
+      mode: 'nudge',
+    });
     const delivery = await notifyParticipant({
       participantId: rec.id,
-      title: '🔔 Напоминание: проголосуйте за день выдачи!',
-      body: `Все подарки вашей волны уже в ПВЗ (${mpLabel} · ${pvz}). Выберите удобный день из 2 вариантов ниже:`,
-      buttons: [
-        [{ text: `📅 День 1: ${formatWaveDayLabel(rec.wave_day1_date)}`, action: 'wave_vote:day1' }],
-        [{ text: `📅 День 2: ${formatWaveDayLabel(rec.wave_day2_date)}`, action: 'wave_vote:day2' }],
-        [{ text: '✅ Могу в любой из 2 дней', action: 'wave_vote:any' }],
-      ],
+      title: prompt.title,
+      body: prompt.body,
+      buttons: prompt.buttons,
     });
     return { ok: true, unlinked: !delivery.deliveredTelegram && !delivery.deliveredMax };
   }
@@ -2725,10 +2818,10 @@ export async function processSantaOrdered(params: {
   const rec = await getRecipientForSanta(santa);
   if (!rec) return { ok: false, error: 'Получатель пока не назначен (ждём жеребьёвку 11 декабря).' };
 
-  if (rec.gift_status !== 'pending' && rec.gift_status !== 'ordered' && rec.gift_status !== 'issue') {
+  if (rec.gift_status === 'picked_up') {
     return {
       ok: false,
-      error: 'Подарок уже отмечен как приехавший в ПВЗ или выданный — изменить адрес ПВЗ нельзя.',
+      error: 'Подарок уже отмечен как полученный — изменить адрес ПВЗ нельзя.',
     };
   }
 
@@ -2741,17 +2834,29 @@ export async function processSantaOrdered(params: {
     };
   }
 
-  const wasAlreadyOrdered = rec.gift_status === 'ordered';
+  const isAlreadyInPvzOrLater =
+    rec.gift_status === 'arrived_pvz' ||
+    rec.gift_status === 'pickup_day_chosen' ||
+    rec.gift_status === 'code_sent';
+  const wasAlreadyOrdered = rec.gift_status === 'ordered' || isAlreadyInPvzOrLater;
   const changed =
     wasAlreadyOrdered &&
     (rec.order_marketplace !== params.marketplace || rec.order_pvz_address !== params.pvzAddress);
 
-  await markGiftOrdered({
-    recipientId: rec.id,
-    marketplace: params.marketplace,
-    pvzAddress: params.pvzAddress,
-    ...(params.etaLabel !== undefined ? { etaLabel: params.etaLabel } : {}),
-  });
+  if (isAlreadyInPvzOrLater) {
+    await updateGiftOrderPvzOnly({
+      recipientId: rec.id,
+      marketplace: params.marketplace,
+      pvzAddress: params.pvzAddress,
+    });
+  } else {
+    await markGiftOrdered({
+      recipientId: rec.id,
+      marketplace: params.marketplace,
+      pvzAddress: params.pvzAddress,
+      ...(params.etaLabel !== undefined ? { etaLabel: params.etaLabel } : {}),
+    });
+  }
 
   const mpLabel = formatMarketplaceLabel(params.marketplace);
   const shortPvz = getShortPvzLabel(params.pvzAddress, district);
@@ -2771,10 +2876,13 @@ export async function processSantaOrdered(params: {
   } else if (changed) {
     await notifyParticipant({
       participantId: rec.id,
-      title: '📍 Тайный Санта изменил ПВЗ ближе к вашему дому!',
-      body:
-        `Ваш Тайный Санта перезаказал подарок на более удобный пункт выдачи: ${mpLabel} · ${shortPvz}.\n\n` +
-        `Когда посылка приедет в этот ПВЗ, мы сразу напишем и откроем выбор дня получения.`,
+      title: isAlreadyInPvzOrLater
+        ? '📍 Тайный Санта уточнил адрес ПВЗ для вашего подарка'
+        : '📍 Тайный Санта изменил ПВЗ ближе к вашему дому!',
+      body: isAlreadyInPvzOrLater
+        ? `Ваш Тайный Санта поправил адрес пункта выдачи: ${mpLabel} · ${shortPvz}. Проверьте, что это удобный ПВЗ для получения.`
+        : `Ваш Тайный Санта перезаказал подарок на более удобный пункт выдачи: ${mpLabel} · ${shortPvz}.\n\n` +
+          `Когда посылка приедет в этот ПВЗ, мы сразу напишем и откроем выбор дня получения.`,
       buttons: MAIN_MENU_BUTTONS,
     });
   }
@@ -3952,15 +4060,17 @@ export async function runWaveSchedulerTick(options?: {
         const mask = parseRemindedMask(m.wave_reminded_mask);
         if (!m.wave_vote && !mask.has('vote6h')) {
           await appendWaveRemindedToken(m.id, 'vote6h');
+          const prompt = await buildWaveVotePromptPayload({
+            member: m,
+            day1Date: day1,
+            day2Date: day2,
+            mode: 'reminder6h',
+          });
           await notifyParticipant({
             participantId: m.id,
-            title: '⏰ Напоминание: выберите день получения подарка',
-            body: `Все подарки вашей волны в ПВЗ. Нажмите один из вариантов ниже (через 6 ч. выбор автоматически засчитается как «Любой день»):`,
-            buttons: [
-              [{ text: `📅 День 1: ${formatWaveDayLabel(day1)}`, action: 'wave_vote:day1' }],
-              [{ text: `📅 День 2: ${formatWaveDayLabel(day2)}`, action: 'wave_vote:day2' }],
-              [{ text: '✅ Могу в любой из 2 дней', action: 'wave_vote:any' }],
-            ],
+            title: prompt.title,
+            body: prompt.body,
+            buttons: prompt.buttons,
           });
           actionsTriggered += 1;
           summary.push(`Напомнили проголосовать ${m.nick} (6ч)`);
@@ -5311,7 +5421,10 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
             : recWave.day1Date && recWave.day2Date
               ? [[{ text: '🔔 Напомнить проголосовать за день', action: 'santa_nudge_day' }]]
               : []),
-          [{ text: '📆 Указать «Забрать до» из приложения', action: 'santa_edit_storage' }],
+          [
+            { text: '📆 Указать «Забрать до»', action: 'santa_edit_storage' },
+            { text: '📍 Исправить ПВЗ', action: 'santa_change_pvz' },
+          ],
           ...MAIN_MENU_BUTTONS,
         ],
       };
@@ -5328,7 +5441,10 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         ...(isUrgentRescueSend
           ? [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]]
           : [[{ text: '🔔 Напомнить выбрать день', action: 'santa_nudge_day' }]]),
-        [{ text: '📆 Указать «Забрать до» из приложения', action: 'santa_edit_storage' }],
+        [
+          { text: '📆 Указать «Забрать до»', action: 'santa_edit_storage' },
+          { text: '📍 Исправить ПВЗ', action: 'santa_change_pvz' },
+        ],
         ...MAIN_MENU_BUTTONS,
       ],
     };
@@ -5553,16 +5669,15 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
         };
       }
       if (!wave.myVote) {
+        const prompt = await buildWaveVotePromptPayload({
+          member: me,
+          day1Date: wave.day1Date,
+          day2Date: wave.day2Date,
+          mode: 'view',
+        });
         return {
-          text:
-            `📦 Все подарки вашей волны в ПВЗ (${mpLabel} · ${pvz})!\n\n` +
-            `Выберите один из 2 дней (победит большинство):`,
-          buttons: [
-            [{ text: `📅 День 1: ${formatWaveDayLabel(wave.day1Date)}`, action: 'wave_vote:day1' }],
-            [{ text: `📅 День 2: ${formatWaveDayLabel(wave.day2Date)}`, action: 'wave_vote:day2' }],
-            [{ text: '✅ Могу в любой из 2 дней', action: 'wave_vote:any' }],
-            [{ text: '⭕ Схема моего круга', action: 'my_wave_circle' }],
-          ],
+          text: prompt.body,
+          buttons: prompt.buttons,
         };
       }
       return {
@@ -5884,12 +5999,88 @@ async function handleBotAction(
     return;
   }
 
+  if (action === 'wave_check_ok') {
+    await appendWaveRemindedToken(me.id, 'pvz_paid_ok');
+    const freshMe = (await getParticipantRowById(me.id)) ?? me;
+    const wave = await buildWaveSummaryForParticipant(freshMe);
+    if (!wave || !wave.day1Date || !wave.day2Date) {
+      await sendForMe(
+        '✅ Проверка сохранена! Как только все подарки круга приедут в ПВЗ, откроется выбор дня выдачи.',
+        MAIN_MENU_BUTTONS,
+      );
+      return;
+    }
+    if (wave.agreedDate) {
+      await sendForMe(
+        `✅ Проверка сохранена! Общий день вашей волны уже зафиксирован: ${formatWaveDayLabel(wave.agreedDate)}.`,
+        MAIN_MENU_BUTTONS,
+      );
+      return;
+    }
+    if (wave.myVote) {
+      await sendForMe(
+        `✅ Проверка сохранена! Ваш голос уже учтён (${wave.votedCount}/${wave.totalMembers}).`,
+        MAIN_MENU_BUTTONS,
+      );
+      return;
+    }
+    const prompt = await buildWaveVotePromptPayload({
+      member: freshMe,
+      day1Date: wave.day1Date,
+      day2Date: wave.day2Date,
+      mode: 'view',
+    });
+    await sendForMe(prompt.body, prompt.buttons);
+    return;
+  }
+
+  if (action === 'santa_unpaid_help') {
+    const rec = await getRecipientForSanta(me);
+    const mpLabel = formatMarketplaceLabel(rec?.order_marketplace);
+    await sendForMe(
+      `⚠️ Что делать, если заказ для ${rec?.nick || 'соседа'} сейчас с «оплатой при получении» или не оплачен:\n\n` +
+        `1. Откройте приложение ${mpLabel} и оплатите этот заказ онлайн прямо сейчас — иначе при получении на ПВЗ у соседа попросят оплату.\n` +
+        `2. Если оплатить в приложении не получается (нет кнопки оплаты) — нажмите «🆘 Сообщить организатору», и @mondarink поможет решить до выдачи.`,
+      [
+        [{ text: '✅ Оплатил(а) — перейти к выбору дня', action: 'wave_check_ok' }],
+        [{ text: '🆘 Сообщить организатору', action: 'santa_unpaid_report' }],
+        [{ text: '↩️ Назад', action: 'santa_my_gift' }],
+      ],
+    );
+    return;
+  }
+
+  if (action === 'santa_unpaid_report') {
+    const rec = await getRecipientForSanta(me);
+    const recDistrict = normalizeDistrictId(rec?.district ?? me.district, Number(rec?.building ?? me.building));
+    const mpLabel = formatMarketplaceLabel(rec?.order_marketplace);
+    const pvz = rec?.order_pvz_address ? getShortPvzLabel(rec.order_pvz_address, recDistrict) : 'ПВЗ';
+    await reportIssueById(
+      me.id,
+      `Проверка перед выбором дня: заказ для ${rec?.nick || 'соседа'} (${mpLabel} · ${pvz}) не оплачен / нужна помощь`,
+    );
+    if (!me.is_test) {
+      void notifyAdminTelegram(
+        `🚨 Проверка ПВЗ/оплаты перед выбором дня!\n` +
+          `• Участник: ${me.nick}\n` +
+          `• Подарок для: ${rec?.nick || '—'} (${mpLabel} · ${pvz})\n` +
+          `• Проблема: товар не оплачен / нужна помощь организатора.`,
+      ).catch(() => {});
+    }
+    await sendForMe(
+      '🆘 Передали организатору @mondarink, что заказ требует проверки оплаты. Он свяжется с вами в ближайшее время!',
+      MAIN_MENU_BUTTONS,
+    );
+    return;
+  }
+
   if (action.startsWith('wave_vote:')) {
     const choice = action.split(':')[1];
     if (choice !== 'day1' && choice !== 'day2' && choice !== 'any') {
       await sendForMe('Некорректный выбор дня.');
       return;
     }
+    await appendWaveRemindedToken(me.id, 'pvz_paid_ok');
     const res = await processWaveVote({ participantId: me.id, vote: choice });
     if (!res.ok) {
       await sendForMe(res.error || 'Не удалось сохранить голос.');
@@ -5942,23 +6133,23 @@ async function handleBotAction(
       await sendForMe('🎲 Жеребьёвка пройдёт 11 декабря — сначала дождитесь распределения пар.');
       return;
     }
-    if (rec.gift_status !== 'pending' && rec.gift_status !== 'ordered' && rec.gift_status !== 'issue') {
-      await sendForMe('Заказ уже отмечен как приехавший в ПВЗ или выданный — изменить адрес ПВЗ нельзя.', MAIN_MENU_BUTTONS);
+    if (rec.gift_status === 'picked_up') {
+      await sendForMe('Подарок уже отмечен как полученный — изменить адрес ПВЗ нельзя.', MAIN_MENU_BUTTONS);
       return;
     }
     const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
     const currentLine =
-      rec.gift_status === 'ordered' && rec.order_pvz_address
+      rec.order_pvz_address
         ? `\n\nСейчас указан: ${formatMarketplaceLabel(rec.order_marketplace)} · ${getShortPvzLabel(rec.order_pvz_address, recDistrict)}`
         : '';
     await sendForMe(
-      `📍 Выберите маркетплейс нового заказа для ${rec.nick} — затем выберите нужный ПВЗ.${currentLine}`,
+      `📍 Выберите маркетплейс заказа для ${rec.nick} — затем выберите правильный ПВЗ.${currentLine}`,
       [
         [
           { text: '🛒 Wildberries', action: 'santa_mp:wb' },
           { text: '🛒 Ozon', action: 'santa_mp:ozon' },
         ],
-        [{ text: '↩️ Назад', action: 'santa_target' }],
+        [{ text: '↩️ Назад', action: rec.gift_status === 'arrived_pvz' ? 'santa_my_gift' : 'santa_target' }],
       ],
     );
     return;
@@ -6067,8 +6258,8 @@ async function handleBotAction(
       await sendForMe('🎲 Жеребьёвка пройдёт 11 декабря — сначала дождитесь распределения пар.');
       return;
     }
-    if (rec.gift_status !== 'pending' && rec.gift_status !== 'ordered' && rec.gift_status !== 'issue') {
-      await sendForMe('Этот этап уже пройден. Нажмите «🎁 Кому я дарю», чтобы увидеть текущий шаг.');
+    if (rec.gift_status === 'picked_up') {
+      await sendForMe('Этот подарок уже получен — изменить адрес ПВЗ нельзя. Нажмите «🎁 Кому я дарю», чтобы увидеть текущий шаг.');
       return;
     }
     const [, mpRaw, idxRaw] = action.split(':');
@@ -6082,11 +6273,37 @@ async function handleBotAction(
     }
     const shortPvz = getShortPvzLabel(pvz, recDistrict);
 
-    // If changing PVZ for an already-ordered gift, update PVZ immediately without re-asking ETA
-    if (rec.gift_status === 'ordered') {
+    const isAlreadyArrivedOrLater =
+      rec.gift_status === 'arrived_pvz' ||
+      rec.gift_status === 'pickup_day_chosen' ||
+      rec.gift_status === 'code_sent';
+
+    // If changing PVZ for an already-ordered or already-arrived gift, update PVZ immediately without re-asking ETA
+    if (rec.gift_status === 'ordered' || isAlreadyArrivedOrLater) {
       const res = await processSantaOrdered({ santaId: me.id, marketplace: mp, pvzAddress: pvz });
       if (!res.ok) {
         await sendForMe(res.error || 'Не удалось сохранить заказ.');
+        return;
+      }
+      if (isAlreadyArrivedOrLater) {
+        const myWave = await buildWaveSummaryForParticipant(me);
+        const canVoteNow = Boolean(myWave?.day1Date && myWave?.day2Date && !myWave.myVote && !myWave.agreedDate);
+        await sendForMe(
+          `✅ Адрес ПВЗ обновлён!\n` +
+            `• Новый ПВЗ для ${rec.nick}: ${formatMarketplaceLabel(mp)} · ${shortPvz}\n\n` +
+            (res.changed
+              ? 'Мы уже отправили вашему получателю уведомление о смене ПВЗ.\n'
+              : 'Адрес остался прежним.\n') +
+            (canVoteNow
+              ? 'Если заказ также уже полностью оплачен — нажмите кнопку ниже, чтобы сразу перейти к выбору дня выдачи:'
+              : 'Можете вернуться в меню или к карточке подарка:'),
+          canVoteNow
+            ? [
+                [{ text: '✅ ПВЗ верный, товар оплачен — выбрать день', action: 'wave_check_ok' }],
+                [{ text: '🆘 Товар не оплачен / проблема', action: 'santa_unpaid_help' }],
+              ]
+            : MAIN_MENU_BUTTONS,
+        );
         return;
       }
       await sendForMe(

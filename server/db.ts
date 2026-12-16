@@ -1679,6 +1679,31 @@ export async function markGiftOrdered(params: {
   }
 }
 
+export async function updateGiftOrderPvzOnly(params: {
+  recipientId: string;
+  marketplace: 'wb' | 'ozon';
+  pvzAddress: string;
+}): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET order_marketplace = $1,
+           order_pvz_address = $2
+       WHERE id = $3`,
+      [params.marketplace, params.pvzAddress, params.recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET order_marketplace = ?,
+             order_pvz_address = ?
+         WHERE id = ?`,
+      )
+      .run(params.marketplace, params.pvzAddress, params.recipientId);
+  }
+}
+
 export async function updateGiftOrderEta(
   recipientId: string,
   etaLabel: string | null,
