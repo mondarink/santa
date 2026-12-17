@@ -114,7 +114,11 @@ import type {
   WaveVoteChoice,
 } from '../src/types.ts';
 import { renderAnonymizedWaveCirclePngDataUrl } from './waveCirclePng.ts';
-import { renderPickupCardPngDataUrl } from './pickupCardPng.ts';
+import {
+  detectRasterMimeFromBuffer,
+  normalizePickupImageDataUrl,
+  renderPickupCardPngDataUrl,
+} from './pickupCardPng.ts';
 
 const TG_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
 export const TELEGRAM_BOT_USERNAME = process.env.TELEGRAM_BOT_USERNAME?.trim() || null;
@@ -480,14 +484,21 @@ async function downloadTelegramFileAsDataUrl(fileId: string): Promise<string | n
       });
     }
 
-    if (buf.length === 0 || buf.length > 5 * 1024 * 1024) return null;
+    if (buf.length === 0 || buf.length > 8 * 1024 * 1024) return null;
+    const normalized = normalizePickupImageDataUrl(buf);
+    if (normalized) return normalized;
     const lowerPath = filePath.toLowerCase();
-    const ext = lowerPath.endsWith('.png')
-      ? 'image/png'
-      : lowerPath.endsWith('.webp')
-        ? 'image/webp'
-        : 'image/jpeg';
-    return `data:${ext};base64,${buf.toString('base64')}`;
+    const magicMime = detectRasterMimeFromBuffer(buf);
+    const ext =
+      magicMime ||
+      (lowerPath.endsWith('.png')
+        ? 'image/png'
+        : lowerPath.endsWith('.webp')
+          ? 'image/webp'
+          : 'image/jpeg');
+    return ext === 'image/png' || ext === 'image/jpeg'
+      ? `data:${ext};base64,${buf.toString('base64')}`
+      : null;
   } catch (err) {
     console.error('[Telegram Bot] download file error:', err);
     return null;
@@ -572,7 +583,8 @@ function toMaxAttachments(rows: ButtonRows) {
 }
 
 function parseImageDataUrl(dataUrl: string): { mime: string; ext: string; buffer: Buffer } | null {
-  const match = /^data:(image\/(png|jpeg|jpg|webp));base64,(.+)$/i.exec(dataUrl.trim());
+  const normalized = normalizePickupImageDataUrl(dataUrl) ?? dataUrl.trim();
+  const match = /^data:(image\/(png|jpeg|jpg|webp));base64,(.+)$/i.exec(normalized);
   if (!match) return null;
   const rawSub = match[2].toLowerCase();
   const mime = rawSub === 'jpg' ? 'image/jpeg' : `image/${rawSub}`;
@@ -3663,6 +3675,7 @@ export function buildTicketPickupCardForRecipient(
 
   const buttons: ButtonRows = [
     [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+    ...(qrImage ? [[{ text: '📸 Открыть оригинал скрина', action: 'rec_raw_qr' }]] : []),
     [{ text: '🔁 Нужен свежий код (на другой день)', action: 'rec_bad_code' }],
     [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
   ];
@@ -7683,6 +7696,55 @@ async function handleBotAction(
     return;
   }
 
+  if (action === 'rec_raw_qr') {
+    const unlocked =
+      me.gift_status === 'code_sent' ||
+      me.gift_status === 'picked_up' ||
+      Boolean(me.wave_unlocked_at);
+    if (!unlocked) {
+      await sendForMe(
+        'Оригинал скриншота станет доступен после открытия кодов вашей волны.',
+        MAIN_MENU_BUTTONS,
+      );
+      return;
+    }
+    const rawQr = normalizePickupImageDataUrl(me.pickup_qr_image);
+    if (!rawQr) {
+      await sendForMe(
+        'Санта передал только цифровой код (без картинки) или скриншот пока ещё не загружен.',
+        MAIN_MENU_BUTTONS,
+      );
+      return;
+    }
+    const myDistrict = normalizeDistrictId(me.district, Number(me.building));
+    const mpLabel = formatMarketplaceLabel(me.order_marketplace);
+    const shortPvz = me.order_pvz_address
+      ? getShortPvzLabel(me.order_pvz_address, myDistrict)
+      : 'ПВЗ по заказу';
+    const cleanCode = sanitizePickupCodeText(me.pickup_code_text);
+    const caption =
+      `📸 Оригинал скриншота от вашего Санты\n` +
+      `• ПВЗ: ${mpLabel} · ${shortPvz} (09:00–21:00)\n` +
+      (cleanCode ? `• Код: ${cleanCode}\n` : '') +
+      `\nОткройте картинку на весь экран и покажите на кассе ПВЗ.`;
+    const outBtns: ButtonRows = [
+      [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+      [{ text: '🔁 Нужен свежий код (на другой день)', action: 'rec_bad_code' }],
+    ];
+    const finalBtns = isMultiAccount ? prefixButtonsForParticipant(me.id, outBtns) : outBtns;
+    const sentOk =
+      channel === 'telegram'
+        ? await sendTelegramPhotoDataUrl(chatId, rawQr, caption, toTgKeyboard(finalBtns))
+        : await sendMaxPhotoDataUrl(chatId, rawQr, caption, finalBtns);
+    if (!sentOk) {
+      await sendForMe(
+        'Не удалось отправить фото в чат — откройте оригинал скриншота в вашем личном кабинете на сайте santa.cuddle.su (Шаг 5).',
+        outBtns,
+      );
+    }
+    return;
+  }
+
   if (action === 'rec_bad_code') {
     if (me.gift_status === 'picked_up') {
       await sendForMe('Подарок уже отмечен как полученный!');
@@ -7735,29 +7797,6 @@ async function findImplicitCodeTargetSanta(
   return ready.length === 1 ? ready[0] : null;
 }
 
-function detectImageMimeFromBuffer(buf: Buffer): string | null {
-  if (buf.length < 12) return null;
-  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-    return 'image/png';
-  }
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return 'image/jpeg';
-  }
-  if (
-    buf[0] === 0x52 &&
-    buf[1] === 0x49 &&
-    buf[2] === 0x46 &&
-    buf[3] === 0x46 &&
-    buf[8] === 0x57 &&
-    buf[9] === 0x45 &&
-    buf[10] === 0x42 &&
-    buf[11] === 0x50
-  ) {
-    return 'image/webp';
-  }
-  return null;
-}
-
 type MaxAttachment = {
   type?: string;
   payload?: {
@@ -7781,7 +7820,7 @@ function extractMaxImageUrl(attachments?: MaxAttachment[]): string | undefined {
     if (att.type === 'image') return directUrl;
     if (att.type === 'file') {
       const fn = (att.filename || directUrl).toLowerCase();
-      if (/\.(png|jpe?g|webp|heic|bmp)(\?|$)/i.test(fn)) {
+      if (/\.(png|jpe?g|webp|heic|heif|avif|bmp|gif)(\?|$)/i.test(fn)) {
         return directUrl;
       }
     }
@@ -7805,15 +7844,18 @@ async function downloadMaxAttachmentAsDataUrl(imgUrl: string): Promise<string | 
     const imgRes = await fetch(imgUrl, { signal: AbortSignal.timeout(20_000) });
     if (!imgRes.ok) return null;
     const ab = await imgRes.arrayBuffer();
-    if (ab.byteLength === 0 || ab.byteLength > 8 * 1024 * 1024) return null;
+    if (ab.byteLength === 0 || ab.byteLength > 10 * 1024 * 1024) return null;
     const buf = Buffer.from(ab);
+    const normalized = normalizePickupImageDataUrl(buf);
+    if (normalized) return normalized;
+
     const headerCt = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    const magicMime = detectImageMimeFromBuffer(buf);
+    const magicMime = detectRasterMimeFromBuffer(buf);
     const mime =
       magicMime ||
       (headerCt.startsWith('image/') && headerCt !== 'image/*' ? headerCt : null);
     if (!mime) return null;
-    return `data:${mime};base64,${buf.toString('base64')}`;
+    return normalizePickupImageDataUrl(`data:${mime};base64,${buf.toString('base64')}`);
   } catch {
     return null;
   }

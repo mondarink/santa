@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { Resvg } from '@resvg/resvg-js';
 import type { MarketplaceType } from '../src/types.ts';
 
@@ -92,14 +93,79 @@ function buildSampleQrMatrix(seedText: string, sizePx: number, x0: number, y0: n
   return rects.join('');
 }
 
-function parseDataUrlImageDimensions(
-  dataUrl: string | null | undefined,
-): { width: number; height: number } | null {
-  if (!dataUrl) return null;
-  const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl.trim());
-  if (!m) return null;
-  const buf = Buffer.from(m[2], 'base64');
+export function detectRasterMimeFromBuffer(buf: Buffer): string | null {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return 'image/png';
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  if (buf.toString('ascii', 0, 3) === 'GIF') {
+    return 'image/gif';
+  }
+  if (buf[0] === 0x42 && buf[1] === 0x4d) {
+    return 'image/bmp';
+  }
+  if (buf.toString('ascii', 4, 8) === 'ftyp') {
+    const brand = buf.toString('ascii', 8, 12).toLowerCase();
+    if (['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand)) {
+      return 'image/heic';
+    }
+    if (['avif', 'avis'].includes(brand)) {
+      return 'image/avif';
+    }
+  }
+  return null;
+}
 
+function getJpegExifOrientation(buf: Buffer): number {
+  if (buf.length < 12 || buf[0] !== 0xff || buf[1] !== 0xd8) return 1;
+  let offset = 2;
+  while (offset + 4 < buf.length) {
+    if (buf[offset] !== 0xff) {
+      offset += 1;
+      continue;
+    }
+    const marker = buf[offset + 1];
+    offset += 2;
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (offset + 2 > buf.length) break;
+    const len = buf.readUInt16BE(offset);
+    if (marker === 0xe1 && offset + 10 < buf.length && buf.toString('ascii', offset + 2, offset + 6) === 'Exif') {
+      const tiff = offset + 8;
+      if (tiff + 8 > buf.length) break;
+      const endianMark = buf.toString('ascii', tiff, tiff + 2);
+      const le = endianMark === 'II';
+      const u16 = (pos: number) => (le ? buf.readUInt16LE(pos) : buf.readUInt16BE(pos));
+      const u32 = (pos: number) => (le ? buf.readUInt32LE(pos) : buf.readUInt32BE(pos));
+      const ifdOffset = tiff + u32(tiff + 4);
+      if (ifdOffset + 2 <= buf.length) {
+        const count = u16(ifdOffset);
+        for (let i = 0; i < count; i += 1) {
+          const entry = ifdOffset + 2 + i * 12;
+          if (entry + 12 > buf.length) break;
+          if (u16(entry) === 0x0112) {
+            return u16(entry + 8) || 1;
+          }
+        }
+      }
+      break;
+    }
+    if (len < 2) break;
+    offset += len;
+  }
+  return 1;
+}
+
+function parseBufferImageDimensions(buf: Buffer): { width: number; height: number } | null {
   // PNG
   if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
     const w = buf.readUInt32BE(16);
@@ -169,9 +235,129 @@ function parseDataUrlImageDimensions(
   return null;
 }
 
+/**
+ * Normalizes any uploaded/messenger screenshot (especially WebP from MAX Messenger, HEIC/AVIF,
+ * rotated JPEG EXIF, or mislabeled PNG/JPEG buffers) into clean sRGB PNG or JPEG that
+ * `@resvg/resvg-js`, Telegram, MAX, and browsers all decode identically.
+ */
+export function normalizePickupImageDataUrl(
+  input: string | Buffer | null | undefined,
+): string | null {
+  if (!input) return null;
+
+  let rawBuf: Buffer;
+  let declaredMime: string | null = null;
+
+  if (Buffer.isBuffer(input)) {
+    rawBuf = input;
+  } else {
+    const trimmed = input.trim();
+    const match = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
+    if (!match) return null;
+    declaredMime = match[1].toLowerCase();
+    try {
+      rawBuf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    } catch {
+      return null;
+    }
+  }
+
+  if (rawBuf.length === 0 || rawBuf.length > 10 * 1024 * 1024) return null;
+
+  const magicMime = detectRasterMimeFromBuffer(rawBuf);
+  const effectiveMime = magicMime || declaredMime;
+  if (!effectiveMime) return null;
+
+  const isSvgSafeNative = effectiveMime === 'image/png' || effectiveMime === 'image/jpeg';
+  const exifRot = effectiveMime === 'image/jpeg' ? getJpegExifOrientation(rawBuf) : 1;
+  const dims = isSvgSafeNative ? parseBufferImageDimensions(rawBuf) : null;
+  const tooHuge = Boolean(dims && (dims.width > 1800 || dims.height > 2800));
+
+  if (isSvgSafeNative && exifRot === 1 && !tooHuge && rawBuf.length <= 2_500_000) {
+    return `data:${effectiveMime};base64,${rawBuf.toString('base64')}`;
+  }
+
+  // Convert WebP / HEIC / AVIF / BMP / GIF / rotated JPEG / oversized images to PNG (fallback JPEG if large)
+  try {
+    const pngOut = execFileSync(
+      'convert',
+      ['-', '-auto-orient', '-colorspace', 'sRGB', '-strip', '-resize', '1400x2600>', 'png:-'],
+      {
+        input: rawBuf,
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 6000,
+      },
+    );
+    if (pngOut.length > 0 && pngOut.length <= 2_000_000) {
+      return `data:image/png;base64,${pngOut.toString('base64')}`;
+    }
+    const jpgOut = execFileSync(
+      'convert',
+      [
+        '-',
+        '-auto-orient',
+        '-colorspace',
+        'sRGB',
+        '-background',
+        'white',
+        '-alpha',
+        'remove',
+        '-strip',
+        '-resize',
+        '1400x2600>',
+        '-quality',
+        '90',
+        'jpeg:-',
+      ],
+      {
+        input: rawBuf,
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 6000,
+      },
+    );
+    if (jpgOut.length > 0) {
+      return `data:image/jpeg;base64,${jpgOut.toString('base64')}`;
+    }
+  } catch (err) {
+    console.warn(
+      '[PickupCardPng] ImageMagick convert failed, trying ffmpeg fallback:',
+      err instanceof Error ? err.message : err,
+    );
+    try {
+      const ffOut = execFileSync(
+        'ffmpeg',
+        ['-v', 'error', '-i', 'pipe:0', '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1'],
+        {
+          input: rawBuf,
+          maxBuffer: 16 * 1024 * 1024,
+          timeout: 6000,
+        },
+      );
+      if (ffOut.length > 0) {
+        return `data:image/png;base64,${ffOut.toString('base64')}`;
+      }
+    } catch {
+      // Fall through to safe check below
+    }
+  }
+
+  return isSvgSafeNative ? `data:${effectiveMime};base64,${rawBuf.toString('base64')}` : null;
+}
+
+function parseDataUrlImageDimensions(
+  dataUrl: string | null | undefined,
+): { width: number; height: number } | null {
+  if (!dataUrl) return null;
+  const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl.trim());
+  if (!m) return null;
+  return parseBufferImageDimensions(Buffer.from(m[2], 'base64'));
+}
+
 function getSafeImageDataUrl(qrImageDataUrl: string | null | undefined): string | null {
-  return qrImageDataUrl && /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(qrImageDataUrl.trim())
-    ? qrImageDataUrl.trim()
+  const normalized = normalizePickupImageDataUrl(qrImageDataUrl);
+  if (!normalized) return null;
+  return /^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+$/i.test(normalized)
+    ? normalized
     : null;
 }
 

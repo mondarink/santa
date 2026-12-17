@@ -52,7 +52,31 @@ interface PickupDeskViewProps {
   onNavigateToPairing: () => void;
 }
 
-type DeskFilter = 'all' | 'pending' | 'in_progress' | 'expiring_pvz' | 'picked_up' | 'issue';
+type DeskFilter =
+  | 'all'
+  | 'pending'
+  | 'in_progress'
+  | 'awaiting_qr'
+  | 'qr_in_safe'
+  | 'code_sent'
+  | 'picked_up'
+  | 'expiring_pvz'
+  | 'issue';
+
+function hasWaitingFreshOrMissingQr(p: Participant): boolean {
+  if (p.isExcluded || p.giftStatus === 'picked_up') return false;
+  if (p.freshCodeRequestedAt && p.giftStatus !== 'code_sent') return true;
+  return (
+    (p.giftStatus === 'arrived_pvz' || p.giftStatus === 'pickup_day_chosen') &&
+    !p.hasPickupQrImage &&
+    !p.waveCodeSubmittedAt
+  );
+}
+
+function hasQrInWaveSafe(p: Participant): boolean {
+  if (p.isExcluded || p.giftStatus !== 'pickup_day_chosen' || p.waveUnlockedAt) return false;
+  return Boolean(p.hasPickupQrImage || p.waveCodeSubmittedAt);
+}
 
 const EARLY_RESCUE_LABELS: Record<NonNullable<Participant['earlyRescueState']>, string> = {
   mutual_escrow: 'Взаимный сейф 1-на-1',
@@ -182,6 +206,9 @@ export function PickupDeskView({
       ),
     ).length;
     const pickedUp = activeMain.filter((p) => p.giftStatus === 'picked_up').length;
+    const codeSent = activeMain.filter((p) => p.giftStatus === 'code_sent').length;
+    const awaitingQr = activeMain.filter((p) => hasWaitingFreshOrMissingQr(p)).length;
+    const qrInSafe = activeMain.filter((p) => hasQrInWaveSafe(p)).length;
     const issue = mainParticipants.filter((p) => p.giftStatus === 'issue').length;
     const expiringPvz = activeMain.filter((p) => {
       const dl = getEffectivePvzDeadline(p);
@@ -204,6 +231,9 @@ export function PickupDeskView({
       all: mainParticipants.length,
       pending,
       inProgress,
+      awaitingQr,
+      qrInSafe,
+      codeSent,
       expiringPvz,
       pickedUp,
       issue,
@@ -235,6 +265,9 @@ export function PickupDeskView({
       ) {
         return false;
       }
+      if (statusFilter === 'awaiting_qr' && !hasWaitingFreshOrMissingQr(p)) return false;
+      if (statusFilter === 'qr_in_safe' && !hasQrInWaveSafe(p)) return false;
+      if (statusFilter === 'code_sent' && p.giftStatus !== 'code_sent') return false;
       if (statusFilter === 'expiring_pvz') {
         const dl = getEffectivePvzDeadline(p);
         const hasExpiring =
@@ -672,8 +705,11 @@ export function PickupDeskView({
               ['all', `Все (${counts.all})`],
               ['pending', `Ждут заказа (${counts.pending})`],
               ['in_progress', `В процессе (${counts.inProgress})`],
+              ['awaiting_qr', `Ждём скрин (${counts.awaitingQr})`],
+              ['qr_in_safe', `Скрин в сейфе (${counts.qrInSafe})`],
+              ['code_sent', `Код открыт — не забрал (${counts.codeSent})`],
+              ['picked_up', `Забрали подарки (${counts.pickedUp})`],
               ['expiring_pvz', `Срок ПВЗ (${counts.expiringPvz})`],
-              ['picked_up', `Получены (${counts.pickedUp})`],
               ['issue', `Проблемы (${counts.issue})`],
             ] as const
           ).map(([key, label]) => (
@@ -685,7 +721,9 @@ export function PickupDeskView({
                   ? 'bg-white text-slate-900 shadow-xs'
                   : key === 'expiring_pvz' && counts.expiringPvz > 0
                     ? 'text-red-700 hover:text-red-900 font-semibold'
-                    : 'text-slate-600 hover:text-slate-900'
+                    : key === 'picked_up' && counts.pickedUp > 0
+                      ? 'text-emerald-700 hover:text-emerald-900 font-semibold'
+                      : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               {label}
@@ -740,15 +778,15 @@ export function PickupDeskView({
 
                 <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-2.5 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-slate-500">Санта (кто дарит): </span>
+                    <span className="text-slate-500">Кто кому дарит: </span>
                     {reserveCover ? (
                       <span className="font-semibold text-orange-700">
-                        Резерв: {reserveCover.nick} (вместо {santa?.nick ?? '—'})
+                        Резерв {reserveCover.nick} → {recipient.nick} (вместо {santa?.nick ?? '—'})
                       </span>
                     ) : santa ? (
                       <>
-                        <span className="font-medium text-slate-900">
-                          {santa.nick} ({getHouseName(santa.building)})
+                        <span className="font-semibold text-slate-900">
+                          {santa.nick} → {recipient.nick} ({getHouseName(santa.building)})
                           {santa.isExcluded && (
                             <span className="text-red-700 font-semibold"> (исключён)</span>
                           )}
@@ -812,8 +850,9 @@ export function PickupDeskView({
                     )}
                   {(recipient.pickupDayLabel ||
                     recipient.pickupCodeText ||
-                    recipient.hasPickupQrImage) && (
-                    <div className="flex flex-wrap items-center gap-2">
+                    recipient.hasPickupQrImage ||
+                    ['arrived_pvz', 'pickup_day_chosen', 'code_sent'].includes(recipient.giftStatus)) && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       {recipient.pickupDayLabel && (
                         <span>
                           <span className="text-slate-500">Выдача: </span>
@@ -822,18 +861,43 @@ export function PickupDeskView({
                           </span>
                         </span>
                       )}
-                      {(recipient.pickupCodeText || recipient.hasPickupQrImage) && (
+                      {recipient.hasPickupQrImage ? (
                         <button
                           type="button"
                           onClick={() =>
                             setInspectTarget({ recipient, santa: santa ?? null })
                           }
-                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors whitespace-nowrap"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors whitespace-nowrap"
                         >
                           <QrCode className="w-3 h-3" />
-                          {recipient.pickupCodeText ?? 'QR-скрин'}
+                          {recipient.waveUnlockedAt || recipient.giftStatus === 'code_sent' || recipient.giftStatus === 'picked_up'
+                            ? `Открыть скрин от ${santa?.nick || 'Санты'}`
+                            : `Скрин в сейфе (от ${santa?.nick || 'Санты'})`}
+                          {recipient.pickupCodeText ? ` · ${recipient.pickupCodeText}` : ''}
                         </button>
-                      )}
+                      ) : recipient.pickupCodeText ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setInspectTarget({ recipient, santa: santa ?? null })
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-md transition-colors whitespace-nowrap"
+                        >
+                          <QrCode className="w-3 h-3" />
+                          Только цифры: {recipient.pickupCodeText} (нет скрина)
+                        </button>
+                      ) : ['arrived_pvz', 'pickup_day_chosen', 'code_sent'].includes(recipient.giftStatus) ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setInspectTarget({ recipient, santa: santa ?? null })
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors whitespace-nowrap"
+                        >
+                          <QrCode className="w-3 h-3 text-orange-600" />
+                          Нет скрина · загрузить за {santa?.nick || 'Санту'}
+                        </button>
+                      ) : null}
                     </div>
                   )}
                   {recipient.giftStatus === 'issue' && recipient.issueNote && (
@@ -1059,17 +1123,20 @@ export function PickupDeskView({
                       {reserveCover ? (
                         <div className="space-y-1">
                           <span className="font-semibold text-orange-700">
-                            Резерв: {reserveCover.nick}
+                            Резерв: {reserveCover.nick} → {recipient.nick}
                           </span>
                           <div className="text-slate-500">Вместо {santa?.nick ?? '—'}</div>
                         </div>
                       ) : santa ? (
                         <div className="space-y-1">
-                          <div className="font-medium text-slate-900">
+                          <div className="font-semibold text-slate-900">
                             {santa.nick}{' '}
                             {santa.isExcluded && (
                               <span className="text-red-700 font-semibold">(исключён)</span>
                             )}
+                          </div>
+                          <div className="text-[11px] font-medium text-orange-700">
+                            дарит → {recipient.nick}
                           </div>
                           <div className="text-slate-500 tabular-nums">
                             {getHouseName(santa.building)}
@@ -1170,24 +1237,68 @@ export function PickupDeskView({
                     <td className="py-3 px-4 align-top text-xs text-slate-700 whitespace-nowrap">
                       {recipient.pickupDayLabel ||
                       recipient.pickupCodeText ||
-                      recipient.hasPickupQrImage ? (
-                        <div className="space-y-1">
+                      recipient.hasPickupQrImage ||
+                      ['arrived_pvz', 'pickup_day_chosen', 'code_sent'].includes(recipient.giftStatus) ? (
+                        <div className="space-y-1.5">
                           {recipient.pickupDayLabel && (
                             <div className="font-medium text-slate-900">
                               {recipient.pickupDayLabel}
                             </div>
                           )}
-                          {recipient.pickupCodeText || recipient.hasPickupQrImage ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setInspectTarget({ recipient, santa: santa ?? null })
-                              }
-                              className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-mono text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md font-semibold tabular-nums transition-colors"
-                            >
-                              <QrCode className="w-3.5 h-3.5 text-emerald-700" />
-                              {recipient.pickupCodeText ?? 'QR-скрин'}
-                            </button>
+                          {recipient.hasPickupQrImage ? (
+                            <div className="space-y-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setInspectTarget({ recipient, santa: santa ?? null })
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md font-bold tabular-nums transition-colors"
+                              >
+                                <QrCode className="w-3.5 h-3.5 text-emerald-700" />
+                                {recipient.waveUnlockedAt ||
+                                recipient.giftStatus === 'code_sent' ||
+                                recipient.giftStatus === 'picked_up'
+                                  ? 'Открыть скрин'
+                                  : 'Скрин в сейфе'}
+                              </button>
+                              <div className="text-[11px] text-slate-500">
+                                {santa ? `От ${santa.nick}` : 'От Санты'}
+                                {recipient.pickupCodeText ? ` · ${recipient.pickupCodeText}` : ''}
+                              </div>
+                            </div>
+                          ) : recipient.pickupCodeText ? (
+                            <div className="space-y-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setInspectTarget({ recipient, santa: santa ?? null })
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-md font-bold tabular-nums transition-colors"
+                              >
+                                <QrCode className="w-3.5 h-3.5 text-amber-700" />
+                                {recipient.pickupCodeText}
+                              </button>
+                              <div className="text-[11px] text-amber-800 font-medium">
+                                Только цифры · без скрина
+                              </div>
+                            </div>
+                          ) : ['arrived_pvz', 'pickup_day_chosen', 'code_sent'].includes(recipient.giftStatus) ? (
+                            <div className="space-y-1">
+                              <span className="inline-block px-2 py-0.5 text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded">
+                                Нет скрина от {santa?.nick || 'Санты'}
+                              </span>
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setInspectTarget({ recipient, santa: santa ?? null })
+                                  }
+                                  className="text-[11px] font-semibold text-orange-700 hover:underline"
+                                >
+                                  Загрузить вручную
+                                </button>
+                              </div>
+                            </div>
                           ) : (
                             <div className="text-slate-500">Ждёт код от Санты</div>
                           )}
@@ -1357,6 +1468,7 @@ export function PickupDeskView({
         santa={inspectTarget?.santa ?? null}
         adminToken={adminToken}
         onClose={() => setInspectTarget(null)}
+        onUploaded={onStateUpdated}
       />
     </div>
   );

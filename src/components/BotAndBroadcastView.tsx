@@ -100,6 +100,12 @@ const ACTIVE_TEMPLATES: TemplateDef[] = [
     text: 'Друзья, небольшое уточнение, чтобы не было путаницы: когда бот спрашивает дату «Забрать до ...», это НЕ дата выдачи подарков, а крайний срок хранения в WB/Ozon перед возвратом на склад (обычно 12–14 дней от приезда). Не нужно выбирать ближайшие дни «чем быстрее, тем лучше» — если указали слишком раннюю дату по ошибке, поправьте её кнопкой ниже или в «Кому я дарю» → «Указать „Забрать до“»!',
   },
   {
+    id: 'check-pvz-and-payment',
+    title: 'Проверить ПВЗ, оплату и деньги на карте',
+    audience: 'active_orders',
+    text: 'Привет! Пока посылки едут или лежат в ПВЗ, проверьте, пожалуйста, в приложении WB / Ozon ваш отправленный подарок соседу по 3 пунктам, чтобы на выдаче не было накладок:\n\n1) Правильный ли ПВЗ указан (сверьте с карточкой «🎁 Кому я дарю» — если ошиблись, нажмите «Исправить ПВЗ»).\n2) Оплачен ли заказ.\n3) Если выбрана «оплата при получении» — проверьте, чтобы на привязанной карте к моменту выдачи лежала нужная сумма и списание прошло автоматически на кассе!',
+  },
+  {
     id: 'remind-code',
     title: 'День выдачи: отправьте код быстрее',
     audience: 'main',
@@ -275,6 +281,15 @@ export function BotAndBroadcastView({
           !p.waveVoteStartedAt &&
           !p.waveAgreedDate &&
           p.giftStatus !== 'picked_up'
+        );
+      }
+      if (audience === 'active_orders') {
+        if (p.isReserveSanta || p.isExcluded || !p.assignedRecipientId) return false;
+        const target = byId.get(p.assignedRecipientId);
+        return Boolean(
+          target &&
+            !target.coveredByReserveId &&
+            ['ordered', 'arrived_pvz', 'pickup_day_chosen', 'code_sent'].includes(target.giftStatus),
         );
       }
       if (audience === 'waiting_for_order') return waitingForOrderIds.has(p.id);
@@ -625,6 +640,7 @@ export function BotAndBroadcastView({
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
                   >
                     <option value="wave_waiting">Участники кругов (ждут доставки в ПВЗ)</option>
+                    <option value="active_orders">Заказали подарок: в пути / в ПВЗ (не получены)</option>
                     <option value="main">Все активные участники</option>
                     <option value="ordered_no_eta">Заказали без даты доставки (с кнопками)</option>
                     <option value="arrived_no_storage_date">В ПВЗ без точной даты «Забрать до» (с кнопками)</option>

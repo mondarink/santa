@@ -24,6 +24,7 @@ import {
   Lock,
   Mail,
   MapPin,
+  Maximize2,
   Menu,
   MessageCircle,
   Package,
@@ -669,6 +670,7 @@ export function PublicResidentSite({
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [rawQrModalOpen, setRawQrModalOpen] = useState(false);
 
   // Browser Web Push state
   const [pushSubscribed, setPushSubscribed] = useState(false);
@@ -4851,15 +4853,32 @@ export function PublicResidentSite({
                                           {/* Code & QR/Barcode Main Block (Full-width uncropped for Ozon barcodes & full phone screenshots) */}
                                           <div className="space-y-2.5">
                                             {cabinet.participant.pickupQrImage && (
-                                              <div className="p-2.5 bg-white border border-slate-200 rounded-2xl flex flex-col items-center justify-center gap-1.5">
-                                                <img
-                                                  src={cabinet.participant.pickupQrImage}
-                                                  alt="QR или штрих-код выдачи подарка"
-                                                  className="w-full max-h-[540px] rounded-xl object-contain"
-                                                />
-                                                <span className="text-[10px] text-slate-500">
-                                                  Покажите этот QR / штрих-код на сканере ПВЗ
-                                                </span>
+                                              <div className="p-2.5 bg-white border border-slate-200 rounded-2xl flex flex-col items-center justify-center gap-2">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setRawQrModalOpen(true)}
+                                                  className="w-full cursor-zoom-in rounded-xl overflow-hidden focus:outline-none focus:ring-2 focus:ring-[#D92638]"
+                                                  title="Нажмите, чтобы открыть оригинал во весь экран"
+                                                >
+                                                  <img
+                                                    src={cabinet.participant.pickupQrImage}
+                                                    alt="QR или штрих-код выдачи подарка"
+                                                    className="w-full max-h-[540px] rounded-xl object-contain"
+                                                  />
+                                                </button>
+                                                <div className="flex flex-wrap items-center justify-between gap-2 w-full px-1">
+                                                  <span className="text-[10px] text-slate-500">
+                                                    Покажите этот QR / штрих-код на сканере ПВЗ
+                                                  </span>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setRawQrModalOpen(true)}
+                                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold text-[#181412] bg-[#FAF8F4] hover:bg-stone-100 border border-stone-200 rounded-lg transition-colors"
+                                                  >
+                                                    <Maximize2 className="w-3.5 h-3.5 text-[#D92638]" />
+                                                    Открыть оригинал во весь экран
+                                                  </button>
+                                                </div>
                                               </div>
                                             )}
 
@@ -5478,6 +5497,54 @@ export function PublicResidentSite({
             </button>
           </div>
         </footer>
+
+        {rawQrModalOpen && cabinet?.participant.pickupQrImage && (
+          <div
+            className="fixed inset-0 z-50 bg-black/95 flex flex-col items-center justify-between p-4 sm:p-6"
+            onClick={() => setRawQrModalOpen(false)}
+          >
+            <div
+              className="w-full max-w-2xl flex items-center justify-between gap-3 text-white"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-rose-300 uppercase tracking-wide">
+                  Оригинал скриншота от Санты
+                </div>
+                <div className="text-sm font-bold truncate">
+                  {cabinet.participant.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'} ·{' '}
+                  {cabinet.participant.orderPvzAddress || 'ПВЗ по заказу'}
+                  {cabinet.participant.pickupCodeText
+                    ? ` · Код: ${cabinet.participant.pickupCodeText}`
+                    : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRawQrModalOpen(false)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#181412] bg-white hover:bg-stone-100 rounded-xl shrink-0"
+              >
+                <X className="w-4 h-4" />
+                Закрыть
+              </button>
+            </div>
+
+            <div
+              className="flex-1 w-full flex items-center justify-center my-3 overflow-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <img
+                src={cabinet.participant.pickupQrImage}
+                alt="Оригинал скриншота QR или штрих-кода"
+                className="max-h-[82vh] max-w-full w-auto object-contain rounded-xl bg-white p-1.5 shadow-2xl"
+              />
+            </div>
+
+            <div className="text-[11px] text-stone-300 text-center">
+              Прибавьте яркость экрана и покажите штрих-код / QR на сканере ПВЗ
+            </div>
+          </div>
+        )}
       </div>
     </MotionConfig>
   );

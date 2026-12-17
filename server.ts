@@ -149,6 +149,7 @@ import {
   startAutoExcludeLoop,
 } from './server/automation.ts';
 import { renderAnonymizedWaveCirclePngDataUrl } from './server/waveCirclePng.ts';
+import { normalizePickupImageDataUrl } from './server/pickupCardPng.ts';
 import {
   analyzeCatalogCoverage,
   matchGiftOffersForRecipient,
@@ -809,7 +810,9 @@ async function startServer() {
         pickupTargetDate: row.pickup_target_date ?? null,
         pickupDayLabel: row.pickup_day_label ?? null,
         pickupCodeText: waveLocked ? null : sanitizePickupCodeText(row.pickup_code_text),
-        pickupQrImage: waveLocked ? null : (row.pickup_qr_image ?? null),
+        pickupQrImage: waveLocked
+          ? null
+          : (normalizePickupImageDataUrl(row.pickup_qr_image) ?? row.pickup_qr_image ?? null),
         issueNote: row.issue_note,
         isExcluded: Boolean(row.is_excluded),
         waveGroupId: row.wave_group_id ?? null,
@@ -1848,17 +1851,25 @@ async function startServer() {
     );
     const rawQr = typeof req.body?.qrImage === 'string' ? req.body.qrImage.trim() : '';
 
+    let normalizedQr: string | null = null;
     if (rawQr) {
-      const validDataUrl = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(rawQr);
-      if (!validDataUrl || rawQr.length > 3_000_000) {
+      const validDataUrl = /^data:image\/(png|jpeg|jpg|webp|heic|heif|avif|bmp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(rawQr);
+      if (!validDataUrl || rawQr.length > 9_000_000) {
         res.status(400).json({
-          error: 'Некорректный файл QR-кода (разрешены PNG/JPG/WEBP до 2 МБ).',
+          error: 'Некорректный файл QR-кода (разрешены PNG/JPG/WEBP/HEIC до 6 МБ).',
+        });
+        return;
+      }
+      normalizedQr = normalizePickupImageDataUrl(rawQr);
+      if (!normalizedQr) {
+        res.status(400).json({
+          error: 'Не удалось обработать это изображение — попробуйте обычный скриншот экрана.',
         });
         return;
       }
     }
 
-    if (!rawQr) {
+    if (!normalizedQr) {
       res.status(400).json({
         error:
           'Прикрепите свежий скриншот QR-кода (WB) или штрих-кода (Ozon) — просто цифры без скриншота не принимаются.',
@@ -1869,7 +1880,7 @@ async function startServer() {
     const result = await processSantaSendCode({
       santaId: row.id,
       codeText: rawCode || null,
-      qrImage: rawQr || null,
+      qrImage: normalizedQr,
     });
     if (!result.ok) {
       res.status(400).json({ error: result.error || 'Не удалось отправить код.' });
@@ -2365,14 +2376,24 @@ async function startServer() {
       res.status(404).json({ error: 'Участник не найден.' });
       return;
     }
+    const cleanCode = sanitizePickupCodeText(row.pickup_code_text);
+    const normalizedQr = normalizePickupImageDataUrl(row.pickup_qr_image) ?? row.pickup_qr_image ?? null;
+    const cardImage =
+      normalizedQr || cleanCode
+        ? buildTicketPickupCardForRecipient(row, {
+            codeText: cleanCode,
+            qrImageDataUrl: normalizedQr,
+          }).cardImageDataUrl
+        : null;
     res.json({
       recipientId: row.id,
       nick: row.nick,
       giftStatus: row.gift_status,
       marketplace: row.order_marketplace ?? null,
       pvzAddress: row.order_pvz_address ?? null,
-      codeText: sanitizePickupCodeText(row.pickup_code_text),
-      qrImage: row.pickup_qr_image ?? null,
+      codeText: cleanCode,
+      qrImage: normalizedQr,
+      cardImage,
       submittedAt: row.wave_code_submitted_at ?? null,
       unlockedAt: row.wave_unlocked_at ?? null,
     });
@@ -2413,8 +2434,17 @@ async function startServer() {
     }
 
     const rawQr = typeof req.body?.qrImage === 'string' ? req.body.qrImage.trim() : '';
-    if (!rawQr || !/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(rawQr) || rawQr.length > 3_500_000) {
-      res.status(400).json({ error: 'Прикрепите корректное изображение QR / штрих-кода (PNG/JPG/WEBP до 2.5 МБ).' });
+    if (
+      !rawQr ||
+      !/^data:image\/(png|jpeg|jpg|webp|heic|heif|avif|bmp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(rawQr) ||
+      rawQr.length > 9_000_000
+    ) {
+      res.status(400).json({ error: 'Прикрепите корректное изображение QR / штрих-кода (PNG/JPG/WEBP/HEIC до 6 МБ).' });
+      return;
+    }
+    const normalizedQr = normalizePickupImageDataUrl(rawQr);
+    if (!normalizedQr) {
+      res.status(400).json({ error: 'Не удалось распознать изображение — попробуйте другой формат или скриншот.' });
       return;
     }
     const rawCode = sanitizePickupCodeText(
@@ -2435,7 +2465,7 @@ async function startServer() {
 
     const result = await processSantaSendCode({
       santaId: santa.id,
-      qrImage: rawQr,
+      qrImage: normalizedQr,
       codeText: rawCode || null,
       byAdmin: true,
     });
@@ -3234,6 +3264,15 @@ async function startServer() {
           !p.waveVoteStartedAt &&
           !p.waveAgreedDate &&
           p.giftStatus !== 'picked_up'
+        );
+      }
+      if (audience === 'active_orders') {
+        if (p.isReserveSanta || p.isExcluded || !p.assignedRecipientId) return false;
+        const target = byId.get(p.assignedRecipientId);
+        return Boolean(
+          target &&
+            !target.coveredByReserveId &&
+            ['ordered', 'arrived_pvz', 'pickup_day_chosen', 'code_sent'].includes(target.giftStatus),
         );
       }
       if (audience === 'waiting_for_order') return waitingForOrderIds.has(p.id);

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
-import { Check, Copy, ImagePlus, QrCode, Send, X } from 'lucide-react';
+import { Check, Copy, ImagePlus, Maximize2, QrCode, Send, X } from 'lucide-react';
 import type { AdminStateResponse, Participant } from '../types';
 
 interface PickupCodeInspectModalProps {
@@ -18,6 +18,7 @@ interface PickupQrPayload {
   pvzAddress: string | null;
   codeText: string | null;
   qrImage: string | null;
+  cardImage?: string | null;
   submittedAt: string | null;
   unlockedAt: string | null;
 }
@@ -60,6 +61,8 @@ export function PickupCodeInspectModal({
   const [error, setError] = useState<string | null>(null);
   const [payload, setPayload] = useState<PickupQrPayload | null>(null);
   const [copied, setCopied] = useState(false);
+  const [viewMode, setViewMode] = useState<'raw' | 'card'>('raw');
+  const [fullscreen, setFullscreen] = useState(false);
   const [uploadPreview, setUploadPreview] = useState<string | null>(null);
   const [uploadCodeText, setUploadCodeText] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -71,6 +74,8 @@ export function PickupCodeInspectModal({
       setPayload(null);
       setError(null);
       setLoading(false);
+      setViewMode('raw');
+      setFullscreen(false);
       setUploadPreview(null);
       setUploadCodeText('');
       setUploadMsg(null);
@@ -82,6 +87,8 @@ export function PickupCodeInspectModal({
     setLoading(true);
     setError(null);
     setPayload(null);
+    setViewMode('raw');
+    setFullscreen(false);
     setUploadPreview(null);
     setUploadCodeText('');
     setUploadMsg(null);
@@ -119,6 +126,8 @@ export function PickupCodeInspectModal({
 
   const codeText = payload?.codeText ?? recipient.pickupCodeText;
   const qrImage = payload?.qrImage ?? null;
+  const cardImage = payload?.cardImage ?? null;
+  const activePreviewImage = viewMode === 'card' && cardImage ? cardImage : qrImage || cardImage;
   const mpLabel =
     (payload?.marketplace ?? recipient.orderMarketplace) === 'ozon'
       ? 'Ozon'
@@ -192,17 +201,28 @@ export function PickupCodeInspectModal({
       if (!res.ok) {
         throw new Error(data.error || 'Не удалось загрузить скриншот.');
       }
-      setPayload((prev) => ({
-        recipientId: recipient.id,
-        nick: recipient.nick,
-        giftStatus: data.mode === 'escrow_pending' ? 'pickup_day_chosen' : 'code_sent',
-        marketplace: prev?.marketplace ?? recipient.orderMarketplace ?? null,
-        pvzAddress: prev?.pvzAddress ?? recipient.orderPvzAddress ?? null,
-        codeText: uploadCodeText.trim() || null,
-        qrImage: uploadPreview,
-        submittedAt: new Date().toISOString(),
-        unlockedAt: data.mode === 'escrow_pending' ? null : new Date().toISOString(),
-      }));
+      // Refresh payload from server so both normalized qrImage and rendered cardImage are shown
+      const refreshRes = await fetch(
+        `/api/admin/participants/${encodeURIComponent(recipient.id)}/pickup-qr`,
+        { headers: { Authorization: `Bearer ${adminToken}` } },
+      );
+      if (refreshRes.ok) {
+        const refreshed = await refreshRes.json();
+        setPayload(refreshed as PickupQrPayload);
+      } else {
+        setPayload((prev) => ({
+          recipientId: recipient.id,
+          nick: recipient.nick,
+          giftStatus: data.mode === 'escrow_pending' ? 'pickup_day_chosen' : 'code_sent',
+          marketplace: prev?.marketplace ?? recipient.orderMarketplace ?? null,
+          pvzAddress: prev?.pvzAddress ?? recipient.orderPvzAddress ?? null,
+          codeText: uploadCodeText.trim() || null,
+          qrImage: uploadPreview,
+          cardImage: null,
+          submittedAt: new Date().toISOString(),
+          unlockedAt: data.mode === 'escrow_pending' ? null : new Date().toISOString(),
+        }));
+      }
       setUploadPreview(null);
       setUploadCodeText('');
       setUploadMsg(
@@ -234,7 +254,7 @@ export function PickupCodeInspectModal({
             <div className="flex items-center gap-2 text-sm sm:text-base font-bold text-slate-900">
               <QrCode className="w-4 h-4 text-orange-600 shrink-0" />
               <span className="truncate">
-                {santa ? `${santa.nick} → ${recipient.nick}` : `Для ${recipient.nick}`}
+                {santa ? `Санта ${santa.nick} → ${recipient.nick}` : `Для ${recipient.nick}`}
               </span>
             </div>
             <div className="text-xs text-slate-500">
@@ -294,16 +314,89 @@ export function PickupCodeInspectModal({
           </div>
         )}
 
-        {!loading && !error && qrImage && (
-          <div className="space-y-1.5">
-            <div className="text-xs font-semibold text-slate-700">
-              Скриншот QR / штрих-кода, который прислал Санта:
+        {!loading && !error && activePreviewImage && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {qrImage && cardImage ? (
+                <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-[11px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('raw')}
+                    className={`px-2.5 py-1 rounded-md transition-colors ${
+                      viewMode === 'raw' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Оригинал от Санты
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('card')}
+                    className={`px-2.5 py-1 rounded-md transition-colors ${
+                      viewMode === 'card' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Талон в боте
+                  </button>
+                </div>
+              ) : (
+                <div className="text-xs font-semibold text-slate-700">
+                  {viewMode === 'card' || !qrImage
+                    ? 'Итоговый талон (цифры без скриншота):'
+                    : 'Скриншот QR / штрих-кода от Санты:'}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setFullscreen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+              >
+                <Maximize2 className="w-3.5 h-3.5 text-orange-600" />
+                Во весь экран
+              </button>
             </div>
+
             <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-center">
               <img
-                src={qrImage}
+                src={activePreviewImage}
                 alt={`QR / скриншот выдачи для ${recipient.nick}`}
-                className="max-h-[45vh] w-auto max-w-full rounded-lg object-contain bg-white"
+                onClick={() => setFullscreen(true)}
+                className="max-h-[45vh] w-auto max-w-full rounded-lg object-contain bg-white cursor-zoom-in"
+              />
+            </div>
+          </div>
+        )}
+
+        {fullscreen && activePreviewImage && (
+          <div
+            className="fixed inset-0 z-[60] bg-black/95 flex flex-col items-center justify-between p-4"
+            onClick={() => setFullscreen(false)}
+          >
+            <div
+              className="w-full max-w-3xl flex items-center justify-between text-white gap-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <span className="text-xs sm:text-sm font-bold truncate">
+                {santa ? `Санта ${santa.nick} → ${recipient.nick}` : recipient.nick} ·{' '}
+                {viewMode === 'card' ? 'Талон в боте' : 'Оригинал от Санты'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setFullscreen(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-900 bg-white rounded-lg"
+              >
+                <X className="w-4 h-4" />
+                Закрыть
+              </button>
+            </div>
+            <div
+              className="flex-1 w-full flex items-center justify-center overflow-auto my-2"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <img
+                src={activePreviewImage}
+                alt={`Скриншот для ${recipient.nick}`}
+                className="max-h-[85vh] max-w-full w-auto object-contain rounded-lg bg-white p-1"
               />
             </div>
           </div>
@@ -316,8 +409,8 @@ export function PickupCodeInspectModal({
         )}
 
         {!loading && !error && !qrImage && codeText && (
-          <div className="text-xs text-slate-500">
-            Санта отправил только цифры кода без скриншота QR.
+          <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
+            Санта отправил только цифры кода без скриншота QR/штрих-кода. Лучше попросить скриншот или загрузить его ниже.
           </div>
         )}
 

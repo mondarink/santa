@@ -222,7 +222,8 @@ export type BroadcastAudience =
   | 'waiting_for_order'
   | 'ordered_no_eta'
   | 'arrived_no_storage_date'
-  | 'wave_waiting';
+  | 'wave_waiting'
+  | 'active_orders';
 
 export interface BroadcastLog {
   id: string;
