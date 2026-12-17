@@ -2401,6 +2401,58 @@ async function startServer() {
     res.json(await buildAdminState());
   });
 
+  app.post('/api/admin/participants/:id/upload-qr', requireAdmin, async (req, res) => {
+    const rec = await getParticipantRowById(req.params.id);
+    if (!rec) {
+      res.status(404).json({ error: 'Получатель не найден.' });
+      return;
+    }
+    if (rec.gift_status === 'picked_up') {
+      res.status(400).json({ error: 'Подарок уже отмечен как полученный.' });
+      return;
+    }
+
+    const rawQr = typeof req.body?.qrImage === 'string' ? req.body.qrImage.trim() : '';
+    if (!rawQr || !/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(rawQr) || rawQr.length > 3_500_000) {
+      res.status(400).json({ error: 'Прикрепите корректное изображение QR / штрих-кода (PNG/JPG/WEBP до 2.5 МБ).' });
+      return;
+    }
+    const rawCode = sanitizePickupCodeText(
+      typeof req.body?.codeText === 'string' ? req.body.codeText.trim().slice(0, 60) : '',
+    );
+
+    const allRows = await getAllParticipantRows();
+    const santa =
+      (rec.covered_by_reserve_id
+        ? allRows.find((r) => r.id === rec.covered_by_reserve_id)
+        : undefined) ??
+      allRows.find((r) => !r.is_excluded && !r.is_reserve_santa && r.assigned_recipient_id === rec.id);
+
+    if (!santa) {
+      res.status(400).json({ error: 'Не найден активный Санта для этого получателя.' });
+      return;
+    }
+
+    const result = await processSantaSendCode({
+      santaId: santa.id,
+      qrImage: rawQr,
+      codeText: rawCode || null,
+      byAdmin: true,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось загрузить скриншот.' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      mode: result.mode ?? 'direct_sent',
+      submittedCount: result.submittedCount ?? null,
+      totalCount: result.totalCount ?? null,
+      state: await buildAdminState(),
+    });
+  });
+
   app.post('/api/admin/sync-messenger-profiles', requireAdmin, async (_req, res) => {
     const result = await syncConnectedTelegramUsernames(true);
     res.json({

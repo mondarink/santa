@@ -3701,6 +3701,7 @@ export async function processSantaSendCode(params: {
   santaId: string;
   codeText?: string | null;
   qrImage?: string | null;
+  byAdmin?: boolean;
 }): Promise<{
   ok: boolean;
   error?: string;
@@ -3734,6 +3735,7 @@ export async function processSantaSendCode(params: {
       rec.gift_status === 'code_sent');
 
   if (
+    !params.byAdmin &&
     rec.gift_status !== 'pickup_day_chosen' &&
     rec.gift_status !== 'code_sent' &&
     !canResendOnIssue &&
@@ -3751,9 +3753,12 @@ export async function processSantaSendCode(params: {
               : 'Подарок уже получен.',
     };
   }
+  if (params.byAdmin && rec.gift_status === 'picked_up') {
+    return { ok: false, error: 'Подарок уже отмечен как полученный.' };
+  }
 
   const qrWindow = isQrSubmissionWindowOpen();
-  if (!santa.is_test && !qrWindow.open) {
+  if (!santa.is_test && !params.byAdmin && !qrWindow.open) {
     return {
       ok: false,
       error: buildQrWindowClosedMessage(qrWindow.hour, qrWindow.minute),
@@ -7699,6 +7704,121 @@ async function handleBotAction(
   }
 }
 
+async function findImplicitCodeTargetSanta(
+  candidates: ParticipantRow[],
+): Promise<ParticipantRow | null> {
+  const todayIso = getKrasnoyarskTodayIso();
+  const ready: ParticipantRow[] = [];
+  for (const c of candidates) {
+    if (c.is_excluded || c.is_reserve_santa || !c.assigned_recipient_id) continue;
+    const rec = await getRecipientForSanta(c);
+    if (!rec || rec.is_excluded || rec.gift_status === 'picked_up') continue;
+    const isUrgent = Boolean(
+      rec.fresh_code_requested_at ||
+        (rec.early_rescue_state &&
+          ['mutual_escrow', 'pledge_required', 'active_owed', 'completed'].includes(
+            rec.early_rescue_state,
+          )) ||
+        c.early_rescue_state === 'mutual_escrow' ||
+        c.early_rescue_state === 'active_owed',
+    );
+    const dayReached = !rec.pickup_target_date || rec.pickup_target_date <= todayIso;
+    if (
+      isUrgent ||
+      (rec.gift_status === 'pickup_day_chosen' && dayReached) ||
+      rec.gift_status === 'code_sent' ||
+      (rec.gift_status === 'issue' && Boolean(rec.order_marketplace))
+    ) {
+      ready.push(c);
+    }
+  }
+  return ready.length === 1 ? ready[0] : null;
+}
+
+function detectImageMimeFromBuffer(buf: Buffer): string | null {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return 'image/png';
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x45 &&
+    buf[10] === 0x42 &&
+    buf[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+type MaxAttachment = {
+  type?: string;
+  payload?: {
+    url?: string;
+    photos?: Array<{ url?: string }>;
+  };
+  filename?: string;
+};
+
+function extractMaxImageUrl(attachments?: MaxAttachment[]): string | undefined {
+  if (!Array.isArray(attachments)) return undefined;
+  for (const att of attachments) {
+    if (!att) continue;
+    const directUrl =
+      typeof att.payload?.url === 'string'
+        ? att.payload.url
+        : typeof att.payload?.photos?.[0]?.url === 'string'
+          ? att.payload.photos[0].url
+          : undefined;
+    if (!directUrl) continue;
+    if (att.type === 'image') return directUrl;
+    if (att.type === 'file') {
+      const fn = (att.filename || directUrl).toLowerCase();
+      if (/\.(png|jpe?g|webp|heic|bmp)(\?|$)/i.test(fn)) {
+        return directUrl;
+      }
+    }
+  }
+  return undefined;
+}
+
+async function downloadMaxAttachmentAsDataUrl(imgUrl: string): Promise<string | null> {
+  try {
+    const parsed = new URL(imgUrl);
+    const host = parsed.hostname.toLowerCase();
+    const isPrivateHost =
+      host === 'localhost' ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+    if (parsed.protocol !== 'https:' || isPrivateHost) return null;
+
+    const imgRes = await fetch(imgUrl, { signal: AbortSignal.timeout(20_000) });
+    if (!imgRes.ok) return null;
+    const ab = await imgRes.arrayBuffer();
+    if (ab.byteLength === 0 || ab.byteLength > 8 * 1024 * 1024) return null;
+    const buf = Buffer.from(ab);
+    const headerCt = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const magicMime = detectImageMimeFromBuffer(buf);
+    const mime =
+      magicMime ||
+      (headerCt.startsWith('image/') && headerCt !== 'image/*' ? headerCt : null);
+    if (!mime) return null;
+    return `data:${mime};base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
 async function handlePendingBotCodeInput(
   channel: 'telegram' | 'max',
   chatId: string,
@@ -8541,22 +8661,52 @@ export function startTelegramPolling(): void {
               continue;
             }
 
+            const largestPhoto =
+              msg.photo && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1] : null;
+            const docImageId =
+              msg.document?.file_id && msg.document.mime_type?.startsWith('image/')
+                ? msg.document.file_id
+                : null;
+            const tgFileIdToFetch = largestPhoto?.file_id ?? docImageId;
+
             const awaitingMe = tgCandidates.find(
               (c) => c.awaiting_bot_input === 'awaiting_wb_code',
             );
             if (!isCommand && awaitingMe) {
-              const largestPhoto =
-                msg.photo && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1] : null;
-              const docImageId =
-                msg.document?.file_id && msg.document.mime_type?.startsWith('image/')
-                  ? msg.document.file_id
-                  : null;
-              const fileIdToFetch = largestPhoto?.file_id ?? docImageId;
-              const qrImage = fileIdToFetch
-                ? await downloadTelegramFileAsDataUrl(fileIdToFetch)
+              const qrImage = tgFileIdToFetch
+                ? await downloadTelegramFileAsDataUrl(tgFileIdToFetch)
                 : null;
-              if (text || qrImage || fileIdToFetch) {
+              if (tgFileIdToFetch && !qrImage) {
+                await sendTelegramText(
+                  chatId,
+                  '⚠️ Не удалось загрузить эту картинку (возможно, файл больше 5 МБ). Пожалуйста, отправьте обычный скриншот поменьше или загрузите его на сайте santa.cuddle.su.',
+                  toTgKeyboard(MAIN_MENU_BUTTONS),
+                );
+                continue;
+              }
+              if (text || qrImage || tgFileIdToFetch) {
                 await handlePendingBotCodeInput('telegram', chatId, awaitingMe, text || null, qrImage);
+                continue;
+              }
+            } else if (!isCommand && tgFileIdToFetch && tgCandidates.length > 0) {
+              const implicitSanta = await findImplicitCodeTargetSanta(tgCandidates);
+              if (implicitSanta) {
+                const qrImage = await downloadTelegramFileAsDataUrl(tgFileIdToFetch);
+                if (!qrImage) {
+                  await sendTelegramText(
+                    chatId,
+                    '⚠️ Не удалось загрузить эту картинку (возможно, файл больше 5 МБ). Пожалуйста, отправьте обычный скриншот поменьше или загрузите его на сайте santa.cuddle.su.',
+                    toTgKeyboard(MAIN_MENU_BUTTONS),
+                  );
+                  continue;
+                }
+                await handlePendingBotCodeInput(
+                  'telegram',
+                  chatId,
+                  { ...implicitSanta, awaiting_bot_input: 'awaiting_wb_code' },
+                  text || null,
+                  qrImage,
+                );
                 continue;
               }
             }
@@ -8891,7 +9041,7 @@ export function startMaxPolling(): void {
               };
               body?: {
                 text?: string;
-                attachments?: Array<{ type?: string; payload?: { url?: string } }>;
+                attachments?: MaxAttachment[];
               };
             };
           }>;
@@ -9048,48 +9198,49 @@ export function startMaxPolling(): void {
                 continue;
               }
 
+              const imgUrl = extractMaxImageUrl(upd.message?.body?.attachments);
+
               const awaitingMaxMe = maxCandidates.find(
                 (c) => c.awaiting_bot_input === 'awaiting_wb_code',
               );
               if (!isCommand && awaitingMaxMe) {
-                const imgUrl = upd.message?.body?.attachments?.find(
-                  (att) => att?.type === 'image' && typeof att?.payload?.url === 'string',
-                )?.payload?.url;
-
-                let maxQrImage: string | null = null;
-                if (imgUrl) {
-                  try {
-                    const parsed = new URL(imgUrl);
-                    const host = parsed.hostname.toLowerCase();
-                    const isPrivateHost =
-                      host === 'localhost' ||
-                      host.startsWith('127.') ||
-                      host.startsWith('10.') ||
-                      host.startsWith('192.168.') ||
-                      host.startsWith('169.254.') ||
-                      /^172\.(1[6-9]|2\d|3[01])\./.test(host);
-                    if (parsed.protocol === 'https:' && !isPrivateHost) {
-                      const imgRes = await fetch(imgUrl, { signal: AbortSignal.timeout(15_000) });
-                      if (imgRes.ok) {
-                        const ct = imgRes.headers.get('content-type') || 'image/jpeg';
-                        if (ct.startsWith('image/')) {
-                          const ab = await imgRes.arrayBuffer();
-                          if (ab.byteLength > 0 && ab.byteLength <= 5 * 1024 * 1024) {
-                            const mime = ct.split(';')[0];
-                            maxQrImage = `data:${mime};base64,${Buffer.from(ab).toString('base64')}`;
-                          }
-                        }
-                      }
-                    }
-                  } catch {
-                    // Fallback to text if attachment fetch fails
-                  }
+                const maxQrImage = imgUrl ? await downloadMaxAttachmentAsDataUrl(imgUrl) : null;
+                if (imgUrl && !maxQrImage) {
+                  await sendMaxText(
+                    rawChatId,
+                    '⚠️ Не удалось загрузить прикреплённое фото из MAX (файл слишком большой или формат не распознан). Пожалуйста, отправьте обычный скриншот поменьше или загрузите его на сайте santa.cuddle.su.',
+                  );
+                  continue;
                 }
-
                 if (text || maxQrImage || imgUrl) {
                   await handlePendingBotCodeInput('max', rawChatId, awaitingMaxMe, text || null, maxQrImage);
                   continue;
                 }
+              } else if (!isCommand && imgUrl && maxCandidates.length > 0) {
+                const implicitMaxSanta = await findImplicitCodeTargetSanta(maxCandidates);
+                if (implicitMaxSanta) {
+                  const maxQrImage = await downloadMaxAttachmentAsDataUrl(imgUrl);
+                  if (!maxQrImage) {
+                    await sendMaxText(
+                      rawChatId,
+                      '⚠️ Не удалось загрузить прикреплённое фото из MAX (файл слишком большой или формат не распознан). Пожалуйста, отправьте обычный скриншот поменьше или загрузите его на сайте santa.cuddle.su.',
+                    );
+                    continue;
+                  }
+                  await handlePendingBotCodeInput(
+                    'max',
+                    rawChatId,
+                    { ...implicitMaxSanta, awaiting_bot_input: 'awaiting_wb_code' },
+                    text || null,
+                    maxQrImage,
+                  );
+                  continue;
+                }
+                await sendMaxText(
+                  rawChatId,
+                  'Чтобы отправить скриншот QR-кода, сначала нажмите «🔑 Отправить код выдачи» в разделе «🎁 Кому я дарю» (или выберите анкету, если у вас их несколько).',
+                );
+                continue;
               }
 
               if (lower === '/target' || lower === '/give' || lower.includes('кому я дарю')) {

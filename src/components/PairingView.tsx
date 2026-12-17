@@ -1074,7 +1074,13 @@ export function PairingView({
                                 <span>
                                   Сейф: <span className={safe.tone}>{safe.label}</span>
                                 </span>
-                                {(rec.hasPickupQrImage || rec.pickupCodeText) && (
+                                {(rec.hasPickupQrImage ||
+                                  rec.pickupCodeText ||
+                                  rec.freshCodeRequestedAt ||
+                                  rec.giftStatus === 'arrived_pvz' ||
+                                  rec.giftStatus === 'pickup_day_chosen' ||
+                                  rec.giftStatus === 'code_sent') &&
+                                  rec.giftStatus !== 'picked_up' && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1084,7 +1090,11 @@ export function PairingView({
                                     className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-orange-800 bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded-md transition-colors whitespace-nowrap"
                                   >
                                     <QrCode className="w-3 h-3" />
-                                    {rec.hasPickupQrImage ? 'Скрин QR' : 'Открыть код'}
+                                    {rec.hasPickupQrImage
+                                      ? 'Скрин QR'
+                                      : rec.pickupCodeText
+                                        ? 'Открыть код'
+                                        : 'Загрузить QR'}
                                   </button>
                                 )}
                                 {earlyLabel && (
@@ -1486,6 +1496,7 @@ export function PairingView({
         santa={inspectCodeTarget?.santa ?? null}
         adminToken={adminToken}
         onClose={() => setInspectCodeTarget(null)}
+        onUploaded={(nextState) => onStateUpdated(nextState)}
       />
     </div>
   );

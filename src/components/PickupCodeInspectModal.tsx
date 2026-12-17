@@ -1,12 +1,13 @@
-import { useEffect, useState } from 'react';
-import { Check, Copy, QrCode, X } from 'lucide-react';
-import type { Participant } from '../types';
+import { useEffect, useState, type ChangeEvent } from 'react';
+import { Check, Copy, ImagePlus, QrCode, Send, X } from 'lucide-react';
+import type { AdminStateResponse, Participant } from '../types';
 
 interface PickupCodeInspectModalProps {
   recipient: Participant | null;
   santa?: Participant | null;
   adminToken: string;
   onClose: () => void;
+  onUploaded?: (next: AdminStateResponse) => void;
 }
 
 interface PickupQrPayload {
@@ -21,22 +22,59 @@ interface PickupQrPayload {
   unlockedAt: string | null;
 }
 
+async function compressAdminQrImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Не удалось прочитать файл.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Файл не похож на изображение.'));
+      img.onload = () => {
+        const maxWidth = 1080;
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export function PickupCodeInspectModal({
   recipient,
   santa,
   adminToken,
   onClose,
+  onUploaded,
 }: PickupCodeInspectModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [payload, setPayload] = useState<PickupQrPayload | null>(null);
   const [copied, setCopied] = useState(false);
+  const [uploadPreview, setUploadPreview] = useState<string | null>(null);
+  const [uploadCodeText, setUploadCodeText] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [uploadMsg, setUploadMsg] = useState<string | null>(null);
+  const [uploadErr, setUploadErr] = useState<string | null>(null);
 
   useEffect(() => {
     if (!recipient) {
       setPayload(null);
       setError(null);
       setLoading(false);
+      setUploadPreview(null);
+      setUploadCodeText('');
+      setUploadMsg(null);
+      setUploadErr(null);
       return;
     }
 
@@ -44,6 +82,10 @@ export function PickupCodeInspectModal({
     setLoading(true);
     setError(null);
     setPayload(null);
+    setUploadPreview(null);
+    setUploadCodeText('');
+    setUploadMsg(null);
+    setUploadErr(null);
 
     fetch(`/api/admin/participants/${encodeURIComponent(recipient.id)}/pickup-qr`, {
       headers: { Authorization: `Bearer ${adminToken}` },
@@ -93,9 +135,13 @@ export function PickupCodeInspectModal({
   const stateLabel =
     recipient.giftStatus === 'picked_up'
       ? 'Подарок получен'
-      : isUnlocked
-        ? 'Код открыт получателю'
-        : 'Код в сейфе (ждёт открытия)';
+      : recipient.freshCodeRequestedAt
+        ? 'Запрошен свежий код'
+        : isUnlocked
+          ? 'Код открыт получателю'
+          : qrImage || codeText
+            ? 'Код в сейфе (ждёт открытия)'
+            : 'Ожидает скрин QR от Санты';
 
   const handleCopyCode = async () => {
     if (!codeText) return;
@@ -105,6 +151,72 @@ export function PickupCodeInspectModal({
       setTimeout(() => setCopied(false), 1800);
     } catch {
       // Ignore clipboard failure
+    }
+  };
+
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadErr(null);
+    setUploadMsg(null);
+    try {
+      const compressed = await compressAdminQrImage(file);
+      setUploadPreview(compressed);
+    } catch (err) {
+      setUploadErr(err instanceof Error ? err.message : 'Не удалось обработать картинку.');
+    }
+  };
+
+  const handleAdminUpload = async () => {
+    if (!uploadPreview || uploading) return;
+    setUploading(true);
+    setUploadErr(null);
+    setUploadMsg(null);
+    try {
+      const res = await fetch(
+        `/api/admin/participants/${encodeURIComponent(recipient.id)}/upload-qr`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            qrImage: uploadPreview,
+            codeText: uploadCodeText.trim() || null,
+          }),
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Не удалось загрузить скриншот.');
+      }
+      setPayload((prev) => ({
+        recipientId: recipient.id,
+        nick: recipient.nick,
+        giftStatus: data.mode === 'escrow_pending' ? 'pickup_day_chosen' : 'code_sent',
+        marketplace: prev?.marketplace ?? recipient.orderMarketplace ?? null,
+        pvzAddress: prev?.pvzAddress ?? recipient.orderPvzAddress ?? null,
+        codeText: uploadCodeText.trim() || null,
+        qrImage: uploadPreview,
+        submittedAt: new Date().toISOString(),
+        unlockedAt: data.mode === 'escrow_pending' ? null : new Date().toISOString(),
+      }));
+      setUploadPreview(null);
+      setUploadCodeText('');
+      setUploadMsg(
+        data.mode === 'escrow_pending'
+          ? `Скриншот сохранён в сейф (${data.submittedCount}/${data.totalCount}).`
+          : 'Скриншот загружен и сразу отправлен получателю!',
+      );
+      if (data.state && onUploaded) {
+        onUploaded(data.state as AdminStateResponse);
+      }
+    } catch (err) {
+      setUploadErr(err instanceof Error ? err.message : 'Ошибка загрузки.');
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -171,7 +283,7 @@ export function PickupCodeInspectModal({
         )}
 
         {loading && (
-          <div className="py-10 text-center text-xs text-slate-500">
+          <div className="py-8 text-center text-xs text-slate-500">
             Загружаем скриншот от Санты...
           </div>
         )}
@@ -191,21 +303,88 @@ export function PickupCodeInspectModal({
               <img
                 src={qrImage}
                 alt={`QR / скриншот выдачи для ${recipient.nick}`}
-                className="max-h-[60vh] w-auto max-w-full rounded-lg object-contain bg-white"
+                className="max-h-[45vh] w-auto max-w-full rounded-lg object-contain bg-white"
               />
             </div>
           </div>
         )}
 
         {!loading && !error && !qrImage && !codeText && (
-          <div className="py-8 text-center text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl">
-            Санта ещё не загрузил код или скриншот выдачи.
+          <div className="py-5 text-center text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl">
+            Санта ещё не загрузил свежий скриншот. Если он прислал картинку вам в личку — загрузите её ниже:
           </div>
         )}
 
         {!loading && !error && !qrImage && codeText && (
           <div className="text-xs text-slate-500">
             Санта отправил только цифры кода без скриншота QR.
+          </div>
+        )}
+
+        {recipient.giftStatus !== 'picked_up' && (
+          <div className="pt-3 border-t border-slate-200 space-y-2.5">
+            <div className="text-xs font-bold text-slate-900">
+              Загрузить / заменить скриншот вручную (за {santa?.nick || 'Санту'})
+            </div>
+
+            {uploadMsg && (
+              <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium">
+                {uploadMsg}
+              </div>
+            )}
+            {uploadErr && (
+              <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                {uploadErr}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer transition-colors">
+                <ImagePlus className="w-4 h-4 text-orange-600" />
+                <span>{uploadPreview ? 'Выбрать другое фото' : 'Выбрать скриншот QR'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+              </label>
+              {uploadPreview && (
+                <button
+                  type="button"
+                  onClick={() => setUploadPreview(null)}
+                  className="text-xs text-red-600 hover:underline"
+                >
+                  Убрать
+                </button>
+              )}
+            </div>
+
+            {uploadPreview && (
+              <div className="space-y-2">
+                <img
+                  src={uploadPreview}
+                  alt="Предпросмотр загружаемого QR"
+                  className="max-h-48 w-auto max-w-full rounded-lg border border-slate-200 object-contain bg-white"
+                />
+                <input
+                  type="text"
+                  value={uploadCodeText}
+                  onChange={(e) => setUploadCodeText(e.target.value)}
+                  placeholder="Цифры кода (необязательно)"
+                  className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg"
+                />
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => void handleAdminUpload()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white bg-orange-600 hover:bg-orange-700 disabled:opacity-50 rounded-lg transition-colors"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {uploading ? 'Отправляем...' : `Сохранить и отправить для ${recipient.nick}`}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
