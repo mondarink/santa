@@ -176,7 +176,21 @@ export default function App() {
 
   useEffect(() => {
     fetchPublicStats();
-  }, [fetchPublicStats]);
+    if (routeIsAdmin) return;
+    const timer = setInterval(() => {
+      void fetchPublicStats();
+    }, 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchPublicStats();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [fetchPublicStats, routeIsAdmin]);
 
   useEffect(() => {
     if (routeIsAdmin || showCardShowcase || publicStats !== null || publicError !== null) {

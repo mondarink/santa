@@ -452,10 +452,22 @@ async function buildPublicStats(): Promise<PublicStatsResponse> {
       p.giftStatus === 'picked_up',
   ).length;
   const pickedUpCount = main.filter((p) => p.giftStatus === 'picked_up').length;
-  if (pickedUpCount >= 2 && !settings.virtualPickupStartedAt) {
-    settings.virtualPickupStartedAt = new Date().toISOString();
+  if (pickedUpCount >= 1 && !settings.virtualPickupStartedAt) {
+    const allRows = await getAllParticipantRows();
+    const earliestPickedAt = allRows
+      .filter(
+        (r) =>
+          !r.is_test &&
+          !r.is_reserve_santa &&
+          !r.is_excluded &&
+          r.gift_status === 'picked_up' &&
+          r.picked_up_at,
+      )
+      .map((r) => r.picked_up_at as string)
+      .sort()[0];
+    settings.virtualPickupStartedAt = earliestPickedAt || new Date().toISOString();
     await saveSettings(settings);
-  } else if (pickedUpCount < 2 && settings.virtualPickupStartedAt) {
+  } else if (pickedUpCount < 1 && settings.virtualPickupStartedAt) {
     settings.virtualPickupStartedAt = null;
     await saveSettings(settings);
   }

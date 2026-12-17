@@ -161,6 +161,11 @@ function computePublicStageProgress(
     VIRTUAL_POOL_BASE *
       easeSmootherstep(computeSmoothDaytimeProgress(nowMs, PAIRING_TARGET_MS, VIRTUAL_ORDERS_END_MS)),
   );
+  const arrivalProgressPostAnchor = computeSmoothDaytimeProgress(
+    nowMs,
+    PVZ_ARRIVAL_ANCHOR_MS,
+    PVZ_ARRIVAL_END_MS,
+  );
   const rawVirtualArrived =
     nowMs <= PVZ_ARRIVAL_ANCHOR_MS
       ? Math.min(
@@ -173,28 +178,30 @@ function computePublicStageProgress(
       : PVZ_ARRIVAL_ANCHOR_COUNT +
         Math.round(
           (VIRTUAL_POOL_BASE - PVZ_ARRIVAL_ANCHOR_COUNT) *
-            easeSmootherstep(
-              computeSmoothDaytimeProgress(nowMs, PVZ_ARRIVAL_ANCHOR_MS, PVZ_ARRIVAL_END_MS),
-            ),
+            (1 - Math.pow(1 - arrivalProgressPostAnchor, 1.5)),
         );
   const virtualArrived = Math.min(virtualOrdered, rawVirtualArrived);
   const realPickedUp = stats.pickedUpCount ?? 0;
-  const virtualPickupStartMs = stats.virtualPickupStartedAt
+  const parsedPickupStartMs = stats.virtualPickupStartedAt
     ? Date.parse(stats.virtualPickupStartedAt)
     : NaN;
+  const virtualPickupStartMs = Number.isFinite(parsedPickupStartMs)
+    ? parsedPickupStartMs
+    : realPickedUp >= 1
+      ? nowMs
+      : NaN;
   const virtualPickupEndMs = Number.isFinite(virtualPickupStartMs)
     ? Math.max(EXCHANGE_END_MS, virtualPickupStartMs + 24 * 3600_000)
     : EXCHANGE_END_MS;
+  const pickupProgress =
+    realPickedUp >= 1 && Number.isFinite(virtualPickupStartMs)
+      ? computeSmoothDaytimeProgress(nowMs, virtualPickupStartMs, virtualPickupEndMs)
+      : 0;
   const virtualPickedUp =
-    realPickedUp >= 2 && Number.isFinite(virtualPickupStartMs)
+    realPickedUp >= 1 && Number.isFinite(virtualPickupStartMs)
       ? Math.min(
           virtualArrived,
-          Math.round(
-            VIRTUAL_POOL_BASE *
-              easeSmootherstep(
-                computeSmoothDaytimeProgress(nowMs, virtualPickupStartMs, virtualPickupEndMs),
-              ),
-          ),
+          3 + Math.round((VIRTUAL_POOL_BASE - 3) * Math.pow(pickupProgress, 1.08)),
         )
       : 0;
 
@@ -218,7 +225,7 @@ function computePublicStageProgress(
   }
 
   const shouldShowPickupStage =
-    realPickedUp >= 2 &&
+    realPickedUp >= 1 &&
     (nowMs >= PICKUP_STAGE_SWITCH_MS || pickedUpDisplay >= Math.round(totalDisplay * 0.25));
 
   if (!shouldShowPickupStage) {
