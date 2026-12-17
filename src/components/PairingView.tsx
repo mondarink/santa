@@ -1018,11 +1018,13 @@ export function PairingView({
                             {/* Line 1: Santa -> Recipient + Wishes Button */}
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-sm leading-snug">
+                                <span className="text-[11px] font-medium text-slate-500">Санта</span>
                                 <span className="font-bold text-slate-900">{santa.nick}</span>
                                 <span className="text-[11px] text-slate-500 tabular-nums">
                                   ({formatShortHouse(santa.building, santa.entrance)})
                                 </span>
                                 <ArrowRight className="w-3.5 h-3.5 text-slate-400 inline shrink-0 self-center" />
+                                <span className="text-[11px] font-medium text-slate-500">для</span>
                                 <span className="font-bold text-slate-900">{rec.nick}</span>
                                 <span className="text-[11px] text-slate-500 tabular-nums">
                                   ({formatShortHouse(rec.building, rec.entrance)})
@@ -1050,7 +1052,7 @@ export function PairingView({
 
                               {rec.orderMarketplace && (
                                 <div className="text-slate-600">
-                                  ПВЗ:{' '}
+                                  ПВЗ ({rec.nick}):{' '}
                                   <span className="font-medium text-slate-800">
                                     {rec.orderMarketplace === 'ozon' ? 'Ozon' : 'Wildberries'} ·{' '}
                                     {rec.orderPvzAddress}
@@ -1076,24 +1078,28 @@ export function PairingView({
                                 </span>
                                 {(rec.hasPickupQrImage ||
                                   rec.pickupCodeText ||
-                                  rec.freshCodeRequestedAt ||
-                                  rec.giftStatus === 'arrived_pvz' ||
-                                  rec.giftStatus === 'pickup_day_chosen' ||
-                                  rec.giftStatus === 'code_sent') &&
-                                  rec.giftStatus !== 'picked_up' && (
+                                  ((rec.freshCodeRequestedAt ||
+                                    rec.giftStatus === 'arrived_pvz' ||
+                                    rec.giftStatus === 'pickup_day_chosen' ||
+                                    rec.giftStatus === 'code_sent') &&
+                                    rec.giftStatus !== 'picked_up')) && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setInspectCodeTarget({ recipient: rec, santa });
                                     }}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-orange-800 bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded-md transition-colors whitespace-nowrap"
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold border rounded-md transition-colors whitespace-nowrap ${
+                                      rec.giftStatus === 'picked_up'
+                                        ? 'text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border-emerald-200'
+                                        : 'text-orange-800 bg-orange-50 hover:bg-orange-100 border-orange-200'
+                                    }`}
                                   >
                                     <QrCode className="w-3 h-3" />
                                     {rec.hasPickupQrImage
-                                      ? 'Скрин QR'
+                                      ? `Скрин для ${rec.nick}`
                                       : rec.pickupCodeText
-                                        ? 'Открыть код'
+                                        ? `Код для ${rec.nick}`
                                         : 'Загрузить QR'}
                                   </button>
                                 )}

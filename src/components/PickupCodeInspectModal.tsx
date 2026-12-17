@@ -254,7 +254,7 @@ export function PickupCodeInspectModal({
             <div className="flex items-center gap-2 text-sm sm:text-base font-bold text-slate-900">
               <QrCode className="w-4 h-4 text-orange-600 shrink-0" />
               <span className="truncate">
-                {santa ? `Санта ${santa.nick} → ${recipient.nick}` : `Для ${recipient.nick}`}
+                {santa ? `Скрин для ${recipient.nick} (от ${santa.nick})` : `Скрин для ${recipient.nick}`}
               </span>
             </div>
             <div className="text-xs text-slate-500">
@@ -262,6 +262,7 @@ export function PickupCodeInspectModal({
               <span className={isUnlocked ? 'text-emerald-700 font-semibold' : 'text-orange-700 font-semibold'}>
                 {stateLabel}
               </span>
+              {santa ? ` · загрузил(а) Санта ${santa.nick}` : ''}
             </div>
           </div>
           <button

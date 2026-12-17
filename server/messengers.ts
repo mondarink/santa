@@ -4352,12 +4352,12 @@ export async function processRecipientBadCode(
       body: options?.silentAuto
         ? `Вчерашний код выдачи для ${rec.nick} (${mpLabel}, ${pvz}) уже не действует и был удалён.\n\n` +
           `• Если в приложении ${mpLabel} посылка ещё ждёт в ПВЗ — отправьте свежий сегодняшний скриншот QR-кода / штрих-кода (принимаем с 08:00 до 20:00).\n` +
-          `• Если в приложении ${mpLabel} заказ уже выдан — нажмите «✅ Подарок уже забрали».`
+          `• Если в приложении ${mpLabel} заказ уже выдан — нажмите «📦 ${rec.nick} уже забрал(а) заказ».`
         : `Получатель ${rec.nick} запросил свежий код из дома перед походом в ПВЗ (${mpLabel}, ${pvz}).\n\n` +
           `Откройте приложение ${mpLabel} и отправьте свежий сегодняшний скриншот QR-кода или штрих-кода (принимаем с 08:00 до 20:00):`,
       buttons: [
-        [{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }],
-        [{ text: '✅ Подарок уже забрали', action: 'santa_confirm_picked' }],
+        [{ text: `🔑 Отправить свежий код для ${rec.nick}`, action: 'santa_send_code' }],
+        [{ text: `📦 ${rec.nick} уже забрал(а) заказ`, action: 'santa_confirm_picked' }],
       ],
     });
   }
@@ -5025,8 +5025,8 @@ export async function runWaveSchedulerTick(options?: {
                 `Ваш получатель ${r.nick} ещё не смог забрать подарок (вчерашний код не подошёл/устарел) и ждёт новый сегодняшний скриншот QR или штрих-кода.\n\n` +
                 `Откройте приложение и отправьте свежий скриншот (принимаются с 08:00 до 20:00):`,
               buttons: [
-                [{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }],
-                [{ text: '✅ Подарок уже забрали', action: 'santa_confirm_picked' }],
+                [{ text: `🔑 Отправить свежий код для ${r.nick}`, action: 'santa_send_code' }],
+                [{ text: `📦 ${r.nick} уже забрал(а) заказ`, action: 'santa_confirm_picked' }],
               ],
             });
           }
@@ -5046,8 +5046,8 @@ export async function runWaveSchedulerTick(options?: {
               body:
                 `Получатель ${r.nick} ждёт новый код выдачи для получения подарка в ПВЗ. Пожалуйста, откройте приложение и отправьте свежий сегодняшний скриншот (приём открыт до 20:00):`,
               buttons: [
-                [{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }],
-                [{ text: '✅ Подарок уже забрали', action: 'santa_confirm_picked' }],
+                [{ text: `🔑 Отправить свежий код для ${r.nick}`, action: 'santa_send_code' }],
+                [{ text: `📦 ${r.nick} уже забрал(а) заказ`, action: 'santa_confirm_picked' }],
               ],
             });
           }
@@ -5077,8 +5077,8 @@ export async function runWaveSchedulerTick(options?: {
           title: `⏰ ${r.nick} уже 2 часа ждёт свежий код!`,
           body: `Сосед запросил свежий код перед выходом в ПВЗ. Откройте приложение и отправьте свежий сегодняшний скриншот QR или штрих-кода (принимаются с 08:00 до 20:00):`,
           buttons: [
-            [{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }],
-            [{ text: '✅ Подарок уже забрали', action: 'santa_confirm_picked' }],
+            [{ text: `🔑 Отправить свежий код для ${r.nick}`, action: 'santa_send_code' }],
+            [{ text: `📦 ${r.nick} уже забрал(а) заказ`, action: 'santa_confirm_picked' }],
           ],
         });
       }
@@ -6277,12 +6277,12 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
     return {
       text:
         baseCard +
-        `🔑 Код передан получателю (${cleanSentCode || 'скриншот QR'}, ${mpLabel} · ${pvz}).\n` +
+        `🔑 Код для ${rec.nick} передан (${cleanSentCode || 'скриншот QR'}, ${mpLabel} · ${pvz}).\n` +
         storageLine +
-        `\nЕсли код обновился или заказ уже забрали — нажмите кнопку ниже:`,
+        `\nЕсли в приложении обновился код или ${rec.nick} уже забрал(а) посылку — выберите ниже:`,
       buttons: [
-        [{ text: '✅ Заказ уже забрали', action: 'santa_confirm_picked' }],
-        [{ text: '🔑 Отправить новый код', action: 'santa_send_code' }],
+        [{ text: `📦 ${rec.nick} уже забрал(а) заказ`, action: 'santa_confirm_picked' }],
+        [{ text: `🔑 Отправить новый код для ${rec.nick}`, action: 'santa_send_code' }],
       ],
     };
   }
@@ -7690,7 +7690,7 @@ async function handleBotAction(
     const res = await processConfirmPickedUp({ actorId: me.id, mode: 'santa' });
     await sendForMe(
       res.ok
-        ? 'Спасибо! Отметили подарок как вручённый. С наступающим Новым годом! 🎄'
+        ? `Спасибо! Отметили, что получатель ${rec.nick} уже забрал(а) ваш подарок. 🎄\n(Если нажали случайно вместо своего подарка — напишите @mondarink, а ваш собственный подарок открывается в «🎀 Мой подарок».)`
         : res.error || 'Не удалось подтвердить.',
     );
     return;
@@ -7920,15 +7920,15 @@ async function handlePendingBotCodeInput(
       `🎉 Вы сдали финальный код (${res.submittedCount}/${res.totalCount}) — вся группа открылась одновременно! Можете забирать и свой подарок.`,
       [
         [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
-        [{ text: '✅ Заказ уже забрали', action: 'santa_confirm_picked' }],
+        [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
       ],
     );
   } else {
     await send(
-      'Готово! Свежий код выдачи отправлен вашему получателю!\nКогда заказ заберут, можно нажать кнопку «✅ Заказ уже забрали».',
+      'Готово! Свежий код выдачи отправлен вашему получателю!',
       [
-        [{ text: '✅ Заказ уже забрали', action: 'santa_confirm_picked' }],
         [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+        [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
       ],
     );
   }
