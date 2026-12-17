@@ -36,6 +36,7 @@ import {
   releasePgPollerLock,
   releaseSingleRescueMember,
   reportIssueById,
+  resetNightUnlockedWaveToToday,
   resetWaveEscrowForTomorrow,
   resolveWaveAgreedDay,
   restartWaveVoteWindow,
@@ -55,6 +56,7 @@ import {
   updatePvzStorageDeadline,
   upsertAffiliateOffer,
   wipeExpiredCodesAtNight,
+  wipeStalePendingEscrowCode,
   type ParticipantRow,
 } from './db.ts';
 import {
@@ -94,9 +96,12 @@ import {
   getWaveVoteDayPair,
   inferOrderEtaEndDate,
   isAllowedPvzForMarketplace,
+  isQrSubmissionWindowOpen,
   normalizeDistrictId,
   ORDER_DEADLINE_LABEL,
   parseUserStorageDateInput,
+  QR_WINDOW_END_HOUR,
+  QR_WINDOW_START_HOUR,
   resolveOrderEtaLabel,
 } from '../src/lib/houses.ts';
 import type {
@@ -2148,12 +2153,16 @@ function getAnonymizedGiftEdgeVisual(rec: ParticipantRow): {
 }
 
 function hasParticipantCodeSubmitted(m: ParticipantRow): boolean {
-  return Boolean(
-    m.wave_code_submitted_at ||
-      m.gift_status === 'code_sent' ||
-      (m.gift_status === 'picked_up' &&
-        Boolean(m.wave_unlocked_at || m.pickup_code_text || m.pickup_qr_image)),
-  );
+  if (m.gift_status === 'picked_up') {
+    return Boolean(m.wave_unlocked_at || m.pickup_code_text || m.pickup_qr_image);
+  }
+  const hasFreshPending = m.is_test
+    ? Boolean(m.wave_code_submitted_at)
+    : isCodeTimestampFreshToday(m.wave_code_submitted_at);
+  if (m.gift_status === 'code_sent') {
+    return m.is_test ? true : hasFreshPending || isCodeTimestampFreshToday(m.wave_unlocked_at);
+  }
+  return hasFreshPending;
 }
 
 export async function buildWaveSummaryForParticipant(
@@ -2369,8 +2378,8 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
   });
 
   const todayIso = getKrasnoyarskTodayIso();
-  const hour = getKrasnoyarskHour();
-  const isTodayMorningReady = agreedDate === todayIso && hour >= 9;
+  const qrWindow = isQrSubmissionWindowOpen();
+  const isTodayMorningReady = agreedDate === todayIso && qrWindow.open;
 
   for (const m of members) {
     // Members who already got rescued early don't need instructions for receiving their own gift again
@@ -2390,22 +2399,22 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
     const votedLaterThanAgreed = Boolean(votedDate && votedDate > agreedDate);
     const votedLabel = votedDate ? formatWaveDayLabel(votedDate) : agreedLabel;
 
-    if (isTodayMorningReady) {
+    if (isTodayMorningReady && qrWindow.hour >= 9) {
       await appendWaveRemindedToken(m.id, `day0900:${agreedDate}`);
     }
 
     if (isMinority && votedLaterThanAgreed) {
       await notifyParticipant({
         participantId: m.id,
-        title: `📅 День вашей волны: ${agreedLabel} (по большинству)`,
+        title: `📅 День вашей группы: ${agreedLabel} (по большинству)`,
         body:
-          `Большинство участников вашей волны выбрало день: ${agreedLabel}.\n\n` +
-          `📌 Что делать дальше (без лишних проблем):\n` +
-          `1. ${isTodayMorningReady ? 'Прямо сейчас (ПВЗ открыты до 21:00)' : `Утром ${agreedLabel} (напоминание придёт в 09:00)`} не нужно идти в ПВЗ — просто откройте приложение WB/Ozon ПРЯМО В ЭТОТ ДЕНЬ и отправьте свежий код выдачи для вашего получателя с телефона (чем раньше, тем быстрее откроются подарки).\n` +
+          `Большинство участников вашей группы выбрало день: ${agreedLabel}.\n\n` +
+          `📌 Что делать дальше:\n` +
+          `1. ${isTodayMorningReady ? 'Сегодня (до 20:00)' : `Утром ${agreedLabel} (с 08:00 до 20:00, напоминание придёт в 09:00)`} в ПВЗ идти не нужно — просто откройте приложение WB/Ozon и отправьте свежий скриншот QR-кода / штрих-кода для вашего получателя.\n` +
           (isTodayMorningReady
             ? ''
-            : `⚠️ НЕ делайте скриншот QR и НЕ сохраняйте код заранее — на WB/Ozon он меняется каждые сутки!\n`) +
-          `2. Ваш собственный подарок спокойно подождёт в ПВЗ до ${votedLabel}. Утром ${votedLabel}, спокойно дома (не у ПВЗ на морозе!), нажмите «Нужен свежий код» — ваш Санта пришлёт свежий код, и заберёте!`,
+            : `⚠️ Заранее скриншот делать не нужно — на WB и Ozon коды обновляются каждые сутки.\n`) +
+          `2. Ваш собственный подарок спокойно подождёт в ПВЗ до ${votedLabel}. Утром ${votedLabel} спокойно из дома нажмите «Нужен свежий код» — ваш Санта пришлёт актуальный код, и вы заберёте подарок!`,
         buttons: isTodayMorningReady
           ? [
               [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
@@ -2416,41 +2425,41 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
     } else if (isMinority && isTodayMorningReady) {
       await notifyParticipant({
         participantId: m.id,
-        title: `📅 День вашей волны — СЕГОДНЯ (${agreedLabel}) по большинству`,
+        title: `📅 День вашей группы — сегодня (${agreedLabel}) по большинству`,
         body:
-          `Большинство участников волны выбрало ${agreedLabel} (вы голосовали за ${votedLabel}).\n\n` +
-          `📌 Что делать сейчас (ПВЗ работают до 21:00):\n` +
-          `1. Откройте приложение WB/Ozon ПРЯМО СЕЙЧАС и отправьте свежий код выдачи для вашего получателя (чем быстрее — тем раньше откроются подарки).\n` +
-          `2. Как только все сдадут коды, ваш подарок тоже откроется сегодня — сможете забрать сегодня или в любой ближайший день!`,
+          `Большинство участников выбрало ${agreedLabel} (вы голосовали за ${votedLabel}).\n\n` +
+          `📌 Что делать сейчас (приём скриншотов открыт с 08:00 до 20:00, ПВЗ работают до 21:00):\n` +
+          `1. Откройте приложение WB/Ozon и отправьте свежий сегодняшний скриншот QR-кода / штрих-кода для вашего получателя.\n` +
+          `2. Как только все сдадут коды, ваш подарок тоже откроется — сможете забрать сегодня или запросить свежий код утром другого дня!`,
         buttons: [
           [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
-          [{ text: '⏳ Заберу свои покупки позже', action: 'santa_personal_later' }],
+          [{ text: '⏳ Отправлю чуть позже', action: 'santa_personal_later' }],
         ],
       });
     } else if (isMinority) {
       await notifyParticipant({
         participantId: m.id,
-        title: `📅 День вашей волны зафиксирован: ${agreedLabel} (по большинству)`,
+        title: `📅 День вашей группы зафиксирован: ${agreedLabel} (по большинству)`,
         body:
-          `Вы голосовали за ${votedLabel}, но большинство участников вашей волны выбрало ${agreedLabel}.\n\n` +
+          `Вы голосовали за ${votedLabel}, но большинство участников группы выбрало ${agreedLabel}.\n\n` +
           `📌 Что делать дальше:\n` +
-          `1. Общий обмен кодами пройдёт ${agreedLabel} — заранее скриншот QR сохранять НЕ нужно (на WB/Ozon код меняется каждые сутки).\n` +
-          `2. Утром ${agreedLabel} в 09:00 бот пришлёт напоминание: отправите свежий код получателю и сразу после открытия сможете забрать свой подарок!`,
+          `1. Общий обмен кодами пройдёт ${agreedLabel} (приём скриншотов с 08:00 до 20:00) — заранее скриншот сохранять не нужно, код на WB/Ozon действует только один день.\n` +
+          `2. Утром ${agreedLabel} в 09:00 бот пришлёт напоминание: отправите свежий скриншот получателю, и после сдачи всех кодов откроется ваш подарок!`,
         buttons: MAIN_MENU_BUTTONS,
       });
     } else if (isTodayMorningReady) {
       await notifyParticipant({
         participantId: m.id,
-        title: `📅 День вашей волны — СЕГОДНЯ (${agreedLabel})!`,
+        title: `📅 День вашей группы — сегодня (${agreedLabel})!`,
         body:
-          `Все выбрали день выдачи: ${agreedLabel}!\n\n` +
-          `📌 Что делать сейчас (чем раньше — тем быстрее откроются подарки, ПВЗ до 21:00):\n` +
-          `1. Проверьте, что на этом ПВЗ нет ваших личных заказов.\n` +
-          `2. Откройте приложение WB/Ozon ПРЯМО СЕЙЧАС (не берите старый скриншот, код меняется каждый день!) и отправьте свежий скриншот QR-кода / штрих-кода (в приоритете — так удобнее на кассе) или цифры кнопкой ниже.\n` +
-          `3. Как только все в группе сдадут коды — подарки откроются всем одновременно!`,
+          `Группа выбрала день выдачи: ${agreedLabel}!\n\n` +
+          `📌 Что делать сейчас (приём скриншотов с 08:00 до 20:00, ПВЗ работают до 21:00):\n` +
+          `1. Убедитесь, что на этом ПВЗ нет ваших личных заказов.\n` +
+          `2. Откройте приложение WB/Ozon прямо сейчас и отправьте свежий сегодняшний скриншот QR-кода или штрих-кода кнопкой ниже.\n` +
+          `3. Как только все участники группы сдадут коды, подарки откроются всем одновременно!`,
         buttons: [
           [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
-          [{ text: '⏳ Заберу свои покупки позже', action: 'santa_personal_later' }],
+          [{ text: '⏳ Отправлю чуть позже', action: 'santa_personal_later' }],
         ],
       });
     } else {
@@ -2460,9 +2469,9 @@ export async function resolveWaveVoteIfComplete(waveGroupId: string): Promise<st
         body:
           `Голосование завершено — ваша группа выбрала ${agreedLabel}!\n\n` +
           `📌 Что делать дальше:\n` +
-          `1. Сейчас ничего отправлять и сохранять НЕ нужно!\n` +
-          `⚠️ НЕ делайте скриншот QR-кода заранее: на WB и Ozon коды выдачи обновляются каждые сутки, старый скриншот потом не сработает.\n` +
-          `2. Утром ${agreedLabel} в 09:00 бот сам пришлёт напоминание: откроете приложение в этот день, отправите свежий код (чем быстрее, тем раньше заберёте, ПВЗ до 21:00), и когда сдадут все — подарки откроются одновременно!`,
+          `1. Сейчас ничего отправлять и сохранять не нужно.\n` +
+          `⚠️ Не делайте скриншот QR-кода заранее: на WB и Ozon коды обновляются каждые сутки, и ночной или вчерашний скриншот утром уже не сработает.\n` +
+          `2. В нужный день с 08:00 до 20:00 (в 09:00 бот пришлёт напоминание) откройте приложение, отправьте свежий скриншот — и когда сдадут все, подарки откроются одновременно!`,
         buttons: MAIN_MENU_BUTTONS,
       });
     }
@@ -2734,9 +2743,9 @@ export async function buildWaveVotePromptPayload(params: {
           outgoingCheckLine +
           `\n📌 Как всё будет происходить дальше:\n` +
           `1. Выберите удобный день кнопками ниже (победит большинство).\n` +
-          `2. ⚠️ НЕ делайте скриншот QR-кода заранее! На WB/Ozon код меняется каждые сутки.\n` +
-          `3. В день выдачи бот сам напомнит утром (или сразу после голосования, если выбрали сегодня): тогда откроете WB/Ozon и сдадите свежий сегодняшний код (чем раньше — тем быстрее откроются подарки, ПВЗ работают до 21:00), и они откроются всем одновременно!\n` +
-          `(Если выбранный день вам не подойдёт — сдадите код с телефона, а свой подарок заберёте на следующий день, запросив свежий код дома с утра.)`
+          `2. ⚠️ НЕ делайте скриншот QR-кода заранее! На WB и Ozon код действует только один день.\n` +
+          `3. Приём скриншотов работает с 08:00 до 20:00 (ПВЗ открыты до 21:00). В выбранный день в 09:00 бот пришлёт напоминание (если выбрали «Сегодня» — можно отправить сразу, если сейчас с 08:00 до 20:00): откроете ${myMpLabel} и пришлёте свежий сегодняшний скриншот. Как только сдадут все — подарки откроются одновременно!\n` +
+          `(Если в этот день не сможете зайти в ПВЗ — всё равно отправьте код со своего телефона для соседа, а свой подарок заберёте на следующий день, нажав утром дома «Нужен свежий код».)`
         : mode === 'reminder6h'
           ? `Все подарки вашей волны в ПВЗ (${myMpLabel} · ${myShortPvz}).\n` +
             outgoingCheckLine +
@@ -3182,7 +3191,7 @@ export async function processSantaArrivedPvz(params: {
       participantId: santa.id,
       title: `🔑 Оба подарка в ПВЗ — отправьте код для ${freshRec.nick}!`,
       body:
-        `Вы отметили прибытие подарка для ${freshRec.nick}. Теперь, чтобы открылся ваш срочный подарок, отправьте для ${freshRec.nick} свежий скриншот QR-кода / штрих-кода (в приоритете) или цифры:`,
+        `Вы отметили прибытие подарка для ${freshRec.nick}. Теперь, чтобы открылся ваш срочный подарок, отправьте для ${freshRec.nick} свежий сегодняшний скриншот QR-кода / штрих-кода (принимаем с 08:00 до 20:00):`,
       buttons: [[{ text: `🔑 Отправить код для ${freshRec.nick}`, action: 'santa_send_code' }]],
     });
   } else if (santaHasOwedEarlyRescue) {
@@ -3471,16 +3480,21 @@ export async function processRecipientChooseDay(params: {
 
   if (santa) {
     if (chosen.offsetDays === 0) {
+      const qrWindow = isQrSubmissionWindowOpen();
       await notifyParticipant({
         participantId: santa.id,
-        title: `Получатель ${rec.nick} заберёт подарок СЕГОДНЯ!`,
-        body:
-          `Сосед выбрал день: ${chosen.label} (${mpLabel}, ${pvz}).\n\n` +
-          `Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС (не используйте вчерашний скриншот — код обновляется каждый день!) и пришлите свежий скриншот QR-кода / штрих-кода (в приоритете) или цифры кнопкой ниже:`,
-        buttons: [
-          [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
-          [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
-        ],
+        title: `Получатель ${rec.nick} планирует забрать подарок сегодня!`,
+        body: qrWindow.open
+          ? `Сосед выбрал день: ${chosen.label} (${mpLabel}, ${pvz}).\n\n` +
+            `Откройте приложение ${mpLabel} и отправьте свежий сегодняшний скриншот QR-кода или штрих-кода (приём открыт с 08:00 до 20:00, не используйте вчерашние скриншоты):`
+          : `Сосед выбрал день: ${chosen.label} (${mpLabel}, ${pvz}).\n\n` +
+            `Приём скриншотов работает с 08:00 до 20:00 (чтобы код не устарел за ночь). В 08:00 откроется отправка, а в 09:00 бот пришлёт напоминание.`,
+        buttons: qrWindow.open
+          ? [
+              [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
+              [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+            ]
+          : MAIN_MENU_BUTTONS,
       });
     } else {
       await notifyParticipant({
@@ -3489,9 +3503,8 @@ export async function processRecipientChooseDay(params: {
         body:
           `Он планирует зайти в ПВЗ (${mpLabel}, ${pvz}) в день: ${chosen.label}.\n\n` +
           `📌 Что делать дальше:\n` +
-          `1. Сейчас ничего отправлять и сохранять НЕ нужно!\n` +
-          `⚠️ НЕ делайте скриншот QR-кода заранее — на WB/Ozon коды меняются каждые сутки и старый скриншот протухнет.\n` +
-          `2. Утром нужного дня (в 09:00) бот сам пришлёт вам напоминание — тогда откроете ${mpLabel} и отправите свежий сегодняшний код.`,
+          `1. Сейчас ничего отправлять и сохранять не нужно — на WB и Ozon коды меняются каждые сутки.\n` +
+          `2. Утром нужного дня (с 08:00 до 20:00, напоминание придёт в 09:00) откройте ${mpLabel} и отправьте свежий сегодняшний скриншот.`,
         buttons: MAIN_MENU_BUTTONS,
       });
     }
@@ -3520,6 +3533,73 @@ function toKrasnoyarskHour(utcIso: string): number {
   return new Date(ms + 7 * 3600_000).getUTCHours();
 }
 
+const GRACE_MORNING_DATE_ISO = '2026-12-17';
+const GRACE_MORNING_START_HOUR = 5;
+
+export function isCodeTimestampFreshToday(
+  utcIso: string | null | undefined,
+  todayIso = getKrasnoyarskTodayIso(),
+): boolean {
+  if (!utcIso) return false;
+  const ms = Date.parse(utcIso);
+  if (!Number.isFinite(ms)) return false;
+  const dayIso = toKrasnoyarskIsoDate(utcIso);
+  const hr = toKrasnoyarskHour(utcIso);
+  const minHour =
+    todayIso === GRACE_MORNING_DATE_ISO ? GRACE_MORNING_START_HOUR : QR_WINDOW_START_HOUR;
+  return dayIso === todayIso && hr >= minHour && hr < QR_WINDOW_END_HOUR;
+}
+
+export function buildQrWindowClosedMessage(hour: number, minute = 0): string {
+  const timeStr = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+  if (hour < QR_WINDOW_START_HOUR) {
+    return (
+      `⏳ Сейчас ${timeStr} (по Красноярску) — приём скриншотов открывается в 08:00 и работает до 20:00.\n\n` +
+      `Коды на WB и Ozon обновляются каждые сутки, поэтому ночные скриншоты к утру не действуют. Отправьте свежий скриншот после 08:00 (в 09:00 бот ещё раз напомнит).`
+    );
+  }
+  return (
+    `🌙 Сейчас ${timeStr} (по Красноярску) — приём скриншотов работает с 08:00 до 20:00.\n\n` +
+    `Вечером и ночью скриншоты не принимаются: в 21:00 ПВЗ закрываются, а за ночь код WB/Ozon перестанет действовать. Отправьте свежий скриншот завтра утром с 08:00 (в 09:00 бот пришлёт напоминание).`
+  );
+}
+
+export function sanitizePickupCodeText(rawCode: string | null | undefined): string | null {
+  if (!rawCode) return null;
+  const normalized = rawCode.replace(/\s+/g, ' ').trim();
+  if (!normalized) return null;
+
+  const lower = normalized.toLowerCase();
+  const hasBoilerplate =
+    lower.includes('штрихкод') ||
+    lower.includes('штрих-код') ||
+    lower.includes('qr-код') ||
+    lower.includes('товаров') ||
+    lower.includes('действует') ||
+    lower.includes('покажите') ||
+    lower.includes('получения') ||
+    lower.includes('wildberries') ||
+    lower.includes('ozon') ||
+    lower.includes('сотрудник') ||
+    lower.includes('пункт') ||
+    lower.includes('кассе') ||
+    lower.includes('заказа') ||
+    lower.includes('http://') ||
+    lower.includes('https://');
+
+  if (hasBoilerplate) {
+    const match = /\b(\d{4,10}(?:-\d{3,6})?)\b/.exec(normalized);
+    return match ? match[1] : null;
+  }
+
+  const spaceCount = (normalized.match(/ /g) || []).length;
+  if (normalized.length > 24 || spaceCount > 2) {
+    return null;
+  }
+
+  return normalized;
+}
+
 export function buildTicketPickupCardForRecipient(
   member: ParticipantRow,
   overrides?: {
@@ -3542,8 +3622,9 @@ export function buildTicketPickupCardForRecipient(
   const mpLabel = formatMarketplaceLabel(member.order_marketplace);
   const pvz = member.order_pvz_address || 'ПВЗ по заказу';
   const shortPvz = getShortPvzLabel(pvz, recDistrict);
-  const codeText =
-    overrides?.codeText !== undefined ? overrides.codeText : member.pickup_code_text;
+  const codeText = sanitizePickupCodeText(
+    overrides?.codeText !== undefined ? overrides.codeText : member.pickup_code_text,
+  );
   const qrImage =
     overrides?.qrImageDataUrl !== undefined
       ? overrides.qrImageDataUrl
@@ -3576,7 +3657,7 @@ export function buildTicketPickupCardForRecipient(
   const caption =
     `• ПВЗ: ${mpLabel} · ${shortPvz} (09:00–21:00)\n` +
     (codeText ? `• Код выдачи: ${codeText}\n` : '') +
-    `\n⏳ Код действует ТОЛЬКО сегодня! Если пойдёте завтра — утром дома нажмите «Нужен свежий код».\n` +
+    `\n⏳ Код действует только сегодня! Если пойдёте в другой день — утром спокойно из дома нажмите «Нужен свежий код».\n` +
     `После получения нажмите «✅ Я забрал подарок!»` +
     (overrides?.extraCaption || '');
 
@@ -3671,6 +3752,14 @@ export async function processSantaSendCode(params: {
     };
   }
 
+  const qrWindow = isQrSubmissionWindowOpen();
+  if (!santa.is_test && !qrWindow.open) {
+    return {
+      ok: false,
+      error: buildQrWindowClosedMessage(qrWindow.hour, qrWindow.minute),
+    };
+  }
+
   const todayIso = getKrasnoyarskTodayIso();
   if (
     !allowRescueCodeSend &&
@@ -3680,17 +3769,17 @@ export async function processSantaSendCode(params: {
   ) {
     return {
       ok: false,
-      error: `Выдача запланирована на ${rec.pickup_day_label || rec.pickup_target_date}. Код WB/Ozon обновляется каждый день, поэтому отправить его нужно будет в этот день (напоминание придёт утром в 09:00).`,
+      error: `Выдача запланирована на ${rec.pickup_day_label || rec.pickup_target_date}. Код WB/Ozon действует один день, поэтому отправить его нужно будет в день выдачи (приём с 08:00 до 20:00, напоминание придёт в 09:00).`,
     };
   }
 
-  const cleanCode = params.codeText?.trim().slice(0, 60) || null;
+  const cleanCode = sanitizePickupCodeText(params.codeText);
   const cleanQr = params.qrImage?.trim() || null;
   if (!cleanQr && !santa.is_test) {
     return {
       ok: false,
       error:
-        'Нужен обязательно свежий скриншот QR-кода (WB) или штрих-кода (Ozon) — просто цифры без скриншота не принимаются.',
+        'Нужен обязательно свежий сегодняшний скриншот QR-кода (WB) или штрих-кода (Ozon) — просто цифры без скриншота не принимаются.',
     };
   }
   if (!cleanCode && !cleanQr) {
@@ -3710,17 +3799,23 @@ export async function processSantaSendCode(params: {
     const freshSanta = (await getParticipantRowById(santa.id)) ?? santa;
     const freshRec = (await getParticipantRowById(rec.id)) ?? rec;
 
-    if (freshSanta.wave_code_submitted_at || freshSanta.gift_status === 'code_sent') {
+    const santaHasFreshCode =
+      freshSanta.gift_status === 'code_sent' ||
+      (freshSanta.is_test
+        ? Boolean(freshSanta.wave_code_submitted_at)
+        : isCodeTimestampFreshToday(freshSanta.wave_code_submitted_at, todayIso));
+
+    if (santaHasFreshCode) {
       await releaseSingleRescueMember({ recipientId: freshSanta.id, unlockedAt: nowIso });
       await releaseSingleRescueMember({ recipientId: freshRec.id, unlockedAt: nowIso });
       await setParticipantEarlyRescueState(freshSanta.id, 'completed');
 
       const santaTicket = buildTicketPickupCardForRecipient(freshSanta, {
-        extraCaption: `\n\nВы сдали код для ${freshRec.nick}, а ваш Санта загрузил код для вас — оба подарка открыты одновременно!`,
+        extraCaption: `\n\nВы отправили код для ${freshRec.nick}, а ваш Санта загрузил код для вас — оба подарка открыты одновременно!`,
       });
       await notifyParticipant({
         participantId: freshSanta.id,
-        title: '🔓 Взаимный обмен кодами выполнен — ваш срочный подарок открыт!',
+        title: '🔓 Взаимный обмен выполнен — ваш срочный подарок открыт!',
         body: santaTicket.caption,
         qrImageDataUrl: santaTicket.cardImageDataUrl,
         buttons: santaTicket.buttons,
@@ -3748,9 +3843,9 @@ export async function processSantaSendCode(params: {
     if (santaOfRescued) {
       await notifyParticipant({
         participantId: santaOfRescued.id,
-        title: `⚡ ${freshSanta.nick} уже сдал код в сейф — отправьте код для него!`,
+        title: `⚡ ${freshSanta.nick} уже сдал код — отправьте код для него!`,
         body:
-          `${freshSanta.nick} честно загрузил свой код для ${freshRec.nick}. Чтобы срочный подарок для ${freshSanta.nick} не уехал обратно из ПВЗ, отправьте свежий скриншот QR-кода / штрих-кода кнопкой ниже:`,
+          `${freshSanta.nick} уже загрузил свой код для ${freshRec.nick}. Чтобы срочный подарок для ${freshSanta.nick} не уехал обратно из ПВЗ, отправьте свежий сегодняшний скриншот QR-кода / штрих-кода кнопкой ниже:`,
         buttons: [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
       });
     }
@@ -3771,9 +3866,11 @@ export async function processSantaSendCode(params: {
         : null;
       const recOutgoingSubmitted = Boolean(
         recOutgoing &&
-          (recOutgoing.wave_code_submitted_at ||
-            recOutgoing.gift_status === 'code_sent' ||
-            recOutgoing.gift_status === 'picked_up'),
+          (recOutgoing.gift_status === 'code_sent' ||
+            recOutgoing.gift_status === 'picked_up' ||
+            (recOutgoing.is_test
+              ? Boolean(recOutgoing.wave_code_submitted_at)
+              : isCodeTimestampFreshToday(recOutgoing.wave_code_submitted_at, todayIso))),
       );
 
       if (recOutgoing && recOutgoingSubmitted) {
@@ -3793,7 +3890,7 @@ export async function processSantaSendCode(params: {
         const recTicket = buildTicketPickupCardForRecipient(rec, {
           codeText: cleanCode,
           qrImageDataUrl: cleanQr,
-          extraCaption: `\n\nВы уже сдали код для ${recOutgoing.nick}, а ваш Санта загрузил код для вас — забирайте подарок!`,
+          extraCaption: `\n\nВы уже отправили код для ${recOutgoing.nick}, а ваш Санта загрузил код для вас — забирайте подарок!`,
         });
         await notifyParticipant({
           participantId: rec.id,
@@ -3809,8 +3906,8 @@ export async function processSantaSendCode(params: {
         participantId: rec.id,
         title: `🔐 Ваш Санта уже загрузил код от вашего срочного подарка!`,
         body:
-          `Срок хранения вашего подарка скоро закончится, и ваш Санта уже сдал код в сейф.\n\n` +
-          `🛡️ Правило честного обмена: ваш подарок для ${recOutgoing?.nick || 'соседа'} тоже уже лежит в ПВЗ — отправьте сначала свежий скриншот QR-кода / штрих-кода для ${recOutgoing?.nick || 'него'}, и сразу после этого оба подарка откроются одновременно!`,
+          `Срок хранения вашего подарка скоро закончится, и ваш Санта уже сдал код.\n\n` +
+          `🛡️ Правило честного обмена: ваш подарок для ${recOutgoing?.nick || 'соседа'} тоже уже лежит в ПВЗ — отправьте свежий сегодняшний скриншот QR-кода / штрих-кода для ${recOutgoing?.nick || 'него'}, и сразу после этого оба подарка откроются одновременно!`,
         buttons: [
           [{ text: `🔑 Отправить код для ${recOutgoing?.nick || 'соседа'}`, action: 'santa_send_code' }],
         ],
@@ -3829,9 +3926,9 @@ export async function processSantaSendCode(params: {
         });
         await notifyParticipant({
           participantId: rec.id,
-          title: '🔐 Код вашего срочного подарка уже в сейфе — подтвердите обязательство!',
+          title: '🔐 Код вашего срочного подарка уже загружен — подтвердите обязательство!',
           body:
-            `Ваш подарок скоро истекает по сроку хранения в ПВЗ, и ваш Санта уже отправил код.\n\n` +
+            `Срок хранения вашего подарка в ПВЗ скоро закончится, и ваш Санта уже отправил код.\n\n` +
             `Нажмите кнопку ниже, чтобы подтвердить, что обязательно выдадите код вашему получателю, как только его заказ доедет — сразу после нажатия ваш код откроется!`,
           buttons: [
             [{ text: '✅ Обязуюсь выдать код по приезду', action: 'rec_rescue_pledge' }],
@@ -3852,7 +3949,7 @@ export async function processSantaSendCode(params: {
     const rescueTicket = buildTicketPickupCardForRecipient(rec, {
       codeText: cleanCode,
       qrImageDataUrl: cleanQr,
-      extraCaption: '\n\n(Открыт досрочно вне волны, чтобы посылка не уехала обратно; не забудьте потом выдать код вашему получателю!)',
+      extraCaption: '\n\n(Открыт досрочно вне группы, чтобы посылка не уехала обратно; не забудьте потом выдать код вашему получателю!)',
     });
     await notifyParticipant({
       participantId: rec.id,
@@ -3878,6 +3975,20 @@ export async function processSantaSendCode(params: {
 
   // Escrow flow if recipient is in an active wave that has not yet unlocked simultaneously
   if (rec.wave_group_id && waveMembers.length >= 2 && !rec.wave_unlocked_at) {
+    // Before counting escrow submissions, wipe any stale yesterday/night codes from non-test wave members
+    if (!santa.is_test) {
+      for (const m of waveMembers) {
+        if (m.id === rec.id) continue;
+        if (m.gift_status === 'picked_up' || m.gift_status === 'code_sent') continue;
+        const hasAnySavedCode = Boolean(
+          m.wave_code_submitted_at || m.pickup_qr_image || m.pickup_code_text,
+        );
+        if (hasAnySavedCode && !isCodeTimestampFreshToday(m.wave_code_submitted_at, todayIso)) {
+          await wipeStalePendingEscrowCode({ recipientId: m.id });
+        }
+      }
+    }
+
     const alreadyUnlockedIds = new Set(
       waveMembers
         .filter((m) => Boolean(m.wave_unlocked_at) || m.gift_status === 'code_sent' || m.gift_status === 'picked_up')
@@ -3911,10 +4022,10 @@ export async function processSantaSendCode(params: {
         if (!pendingSanta || pendingSanta.id === santa.id) continue;
         await notifyParticipant({
           participantId: pendingSanta.id,
-          title: `🔐 В вашей волне уже сдано кодов: ${submittedCount} из ${totalCount}`,
+          title: `🔐 В вашей группе уже сдано кодов: ${submittedCount} из ${totalCount}`,
           body:
-            `Один из участников уже загрузил код выдачи в сейф!\n` +
-            `Отправьте для вашего получателя свежий скриншот QR-кода / штрих-кода кнопкой ниже (просто цифры не принимаются) — и как только сдадут все ${totalCount} человек, подарки откроются одновременно!`,
+            `Один из соседей уже загрузил свой код выдачи.\n\n` +
+            `Отправьте свежий сегодняшний скриншот QR-кода или штрих-кода для ${targetRec.nick} (приём открыт с 08:00 до 20:00). Как только коды сдадут все ${totalCount} участников, подарки откроются одновременно!`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
             [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
@@ -3953,7 +4064,7 @@ export async function processSantaSendCode(params: {
               : null;
       const minorityNote =
         votedDate && member.wave_agreed_date && votedDate > member.wave_agreed_date
-          ? `\n\n(Если вы пойдёте в свой выбранный день ${formatWaveDayLabel(votedDate)} — утром того дня спокойно дома нажмите «Нужен свежий код», дожидаться на ПВЗ не нужно.)`
+          ? `\n\nЕсли сегодня пойти в ПВЗ не получится — ничего страшного: утром в выбранный вами день (${formatWaveDayLabel(votedDate)}) спокойно из дома нажмите «Нужен свежий код».`
           : '';
 
       const ticket = buildTicketPickupCardForRecipient(member, {
@@ -3962,7 +4073,7 @@ export async function processSantaSendCode(params: {
 
       await notifyParticipant({
         participantId: member.id,
-        title: '🎉 Все участники волны сдали коды — сегодня за подарком!',
+        title: '🎉 Все участники группы сдали коды — сегодня можно за подарком!',
         body: ticket.caption,
         qrImageDataUrl: ticket.cardImageDataUrl,
         buttons: ticket.buttons,
@@ -4218,14 +4329,14 @@ export async function processRecipientBadCode(
     await notifyParticipant({
       participantId: santa.id,
       title: options?.silentAuto
-        ? `☀️ Доброе утро! ${rec.nick} вчера не отметил получение — нужен свежий QR`
-        : `🔄 Сосед ${rec.nick} сегодня идёт в ПВЗ — нужен свежий код`,
+        ? `☀️ Доброе утро! Для ${rec.nick} нужен свежий скриншот QR`
+        : `🔄 Сосед ${rec.nick} собирается в ПВЗ — нужен свежий код`,
       body: options?.silentAuto
-        ? `Вчерашний код выдачи для ${rec.nick} (${mpLabel}, ${pvz}) удалён в 22:00.\n\n` +
-          `• Если в приложении ${mpLabel} посылка ещё ждёт в ПВЗ — отправьте свежий сегодняшний скриншот QR-кода / штрих-кода кнопкой ниже (просто цифры без скриншота не принимаются).\n` +
-          `• Если в приложении ${mpLabel} заказ уже выдан — нажмите «✅ Подарок уже забрали»!`
-        : `Получатель ${rec.nick} запросил свежий код из дома перед походом в ПВЗ (${mpLabel}, ${pvz}).\n` +
-          `Откройте приложение ${mpLabel} и пришлите свежий сегодняшний скриншот QR-кода / штрих-кода картинкой кнопкой ниже (просто цифры без скриншота не принимаются):`,
+        ? `Вчерашний код выдачи для ${rec.nick} (${mpLabel}, ${pvz}) уже не действует и был удалён.\n\n` +
+          `• Если в приложении ${mpLabel} посылка ещё ждёт в ПВЗ — отправьте свежий сегодняшний скриншот QR-кода / штрих-кода (принимаем с 08:00 до 20:00).\n` +
+          `• Если в приложении ${mpLabel} заказ уже выдан — нажмите «✅ Подарок уже забрали».`
+        : `Получатель ${rec.nick} запросил свежий код из дома перед походом в ПВЗ (${mpLabel}, ${pvz}).\n\n` +
+          `Откройте приложение ${mpLabel} и отправьте свежий сегодняшний скриншот QR-кода или штрих-кода (принимаем с 08:00 до 20:00):`,
       buttons: [
         [{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }],
         [{ text: '✅ Подарок уже забрали', action: 'santa_confirm_picked' }],
@@ -4272,15 +4383,139 @@ export async function runWaveSchedulerTick(options?: {
 
   const byId = new Map(allRows.map((r) => [r.id, r]));
   const todayIso = getKrasnoyarskTodayIso();
+  const todayLabel = formatWaveDayLabel(todayIso);
   const { hour, minute } = getKrasnoyarskHourMinute();
   const nowMs = Date.now();
   const sim = options?.simulatePhase;
   let actionsTriggered = 0;
   const summary: string[] = [];
 
-  // Group active wave members by wave_group_id
+  // 0. Automatic cleanup of stale (yesterday or nighttime <08:00 / >=20:00) QR screenshots & codes
+  let staleCleanupRan = false;
+  if (!sim) {
+    const initialWaves = new Map<string, ParticipantRow[]>();
+    const initialSantaByRec = new Map<string, ParticipantRow>();
+    for (const r of allRows) {
+      if (!r.is_excluded && !r.is_reserve_santa && r.assigned_recipient_id) {
+        initialSantaByRec.set(r.assigned_recipient_id, r);
+      }
+    }
+    for (const r of activeRows) {
+      if (!r.wave_group_id) continue;
+      const list = initialWaves.get(r.wave_group_id) ?? [];
+      list.push(r);
+      initialWaves.set(r.wave_group_id, list);
+    }
+
+    // 0a. Reset waves that unlocked yesterday or overnight (no picked_up and no fresh today code)
+    for (const [waveId, members] of initialWaves.entries()) {
+      if (members.length < 2) continue;
+      const anyPickedUp = members.some((m) => m.gift_status === 'picked_up');
+      if (anyPickedUp) continue;
+      const anyUnlockedOrSent = members.some(
+        (m) => Boolean(m.wave_unlocked_at) || m.gift_status === 'code_sent',
+      );
+      if (!anyUnlockedOrSent) continue;
+
+      const hasAnyFreshToday = members.some((m) =>
+        isCodeTimestampFreshToday(m.code_sent_at || m.wave_code_submitted_at || m.wave_unlocked_at, todayIso),
+      );
+      if (hasAnyFreshToday) continue;
+
+      const memberIdsToReset = members.map((m) => m.id);
+      await resetNightUnlockedWaveToToday({
+        memberIds: memberIdsToReset,
+        todayIso,
+        todayLabel,
+      });
+      staleCleanupRan = true;
+      actionsTriggered += 1;
+      summary.push(`Очищен ночной/вчерашний круг ${waveId} — коды сброшены на ${todayLabel}`);
+      console.log(`[Stale QR Cleanup] Reset night/yesterday unlocked wave ${waveId} (${memberIdsToReset.length} members)`);
+    }
+
+    // 0b. Clear stale pending escrow codes (from yesterday or <08:00 / >=20:00) on individual recipients
+    const postWaveResetRows = staleCleanupRan ? await getAllParticipantRows() : allRows;
+    const postWaveActive = postWaveResetRows.filter((r) => {
+      if (r.is_excluded || r.is_reserve_santa) return false;
+      if (options?.onlyTest !== undefined && Boolean(r.is_test) !== options.onlyTest) return false;
+      if (options?.targetWaveId && r.wave_group_id !== options.targetWaveId) return false;
+      return true;
+    });
+
+    for (const r of postWaveActive) {
+      if (r.gift_status === 'picked_up') continue;
+
+      if (r.gift_status === 'code_sent') {
+        const sentIso = r.code_sent_at || r.wave_code_submitted_at || r.wave_unlocked_at || '';
+        const isYesterdayOrNight = !sentIso || !isCodeTimestampFreshToday(sentIso, todayIso);
+        if (isYesterdayOrNight) {
+          await wipeExpiredCodesAtNight([r.id]);
+          staleCleanupRan = true;
+          summary.push(`Удалён вчерашний/ночной QR у ${r.nick}`);
+        }
+        continue;
+      }
+
+      if (!r.wave_unlocked_at) {
+        const hasAnyCodeData = Boolean(
+          r.wave_code_submitted_at || r.pickup_qr_image || r.pickup_code_text,
+        );
+        if (hasAnyCodeData && !isCodeTimestampFreshToday(r.wave_code_submitted_at, todayIso)) {
+          const pastDate = Boolean(
+            (r.wave_agreed_date && r.wave_agreed_date < todayIso) ||
+              (r.pickup_target_date && r.pickup_target_date < todayIso),
+          );
+          await wipeStalePendingEscrowCode({
+            recipientId: r.id,
+            advanceToDate: pastDate ? todayIso : null,
+            advanceToLabel: pastDate ? todayLabel : null,
+          });
+          staleCleanupRan = true;
+          summary.push(`Удалён ночной/вчерашний скриншот в сейфе для ${r.nick}`);
+
+          // If daytime 09:00–19:59 and the 09:00 reminder token was already marked earlier today, notify Santa once
+          if (hour >= 9 && hour < QR_WINDOW_END_HOUR) {
+            const santaForRec = r.covered_by_reserve_id
+              ? postWaveResetRows.find((x) => x.id === r.covered_by_reserve_id)
+              : initialSantaByRec.get(r.id);
+            if (santaForRec) {
+              const mask = parseRemindedMask(santaForRec.wave_reminded_mask);
+              const staleToken = `stale_escrow_cleared:${todayIso}:${r.id}`;
+              if (mask.has(`day0900:${todayIso}`) && !mask.has(staleToken)) {
+                await appendWaveRemindedToken(santaForRec.id, staleToken);
+                const mpLabel = formatMarketplaceLabel(r.order_marketplace);
+                const pvz = r.order_pvz_address || 'ПВЗ';
+                await notifyParticipant({
+                  participantId: santaForRec.id,
+                  title: `☀️ Нужен свежий сегодняшний скриншот QR для ${r.nick}`,
+                  body:
+                    `Ваш предыдущий скриншот для ${r.nick} (${mpLabel}, ${pvz}) был отправлен вчера или ночью, поэтому к утру он уже не действует и был удалён.\n\n` +
+                    `Пожалуйста, откройте ${mpLabel} прямо сейчас и отправьте свежий сегодняшний скриншот (приём открыт с 08:00 до 20:00):`,
+                  buttons: [[{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }]],
+                });
+                actionsTriggered += 1;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Group active wave members by wave_group_id (using fresh data if cleanup ran)
+  const postCleanupRows = staleCleanupRan ? await getAllParticipantRows() : allRows;
+  const postCleanupActive = staleCleanupRan
+    ? postCleanupRows.filter((r) => {
+        if (r.is_excluded || r.is_reserve_santa) return false;
+        if (options?.onlyTest !== undefined && Boolean(r.is_test) !== options.onlyTest) return false;
+        if (options?.targetWaveId && r.wave_group_id !== options.targetWaveId) return false;
+        return true;
+      })
+    : activeRows;
+
   const waveGroups = new Map<string, ParticipantRow[]>();
-  for (const r of activeRows) {
+  for (const r of postCleanupActive) {
     if (!r.wave_group_id) continue;
     const list = waveGroups.get(r.wave_group_id) ?? [];
     list.push(r);
@@ -4341,8 +4576,8 @@ export async function runWaveSchedulerTick(options?: {
     }
   }
 
-  // 2. Wave Pickup Day schedule (09:00, 12:00, 13:45 требовательный к 14:00, 17:00, 19:00, 22:00 nightly reset after 21:00 PVZ close)
-  const freshWaveRows = options?.simulatePhase ? await getAllParticipantRows() : allRows;
+  // 2. Wave Pickup Day schedule (08:00-20:00 window; reminders at 09:00, 12:00, 13:45, 17:00, 19:00; 20:00 evening escrow reset)
+  const freshWaveRows = options?.simulatePhase || staleCleanupRan ? await getAllParticipantRows() : allRows;
   const freshActive = freshWaveRows.filter((r) => {
     if (r.is_excluded || r.is_reserve_santa) return false;
     if (options?.onlyTest !== undefined && Boolean(r.is_test) !== options.onlyTest) return false;
@@ -4379,46 +4614,49 @@ export async function runWaveSchedulerTick(options?: {
       : agreedDate <= todayIso;
     if (!dayDue) continue;
 
-    const do2200 =
+    const doEveningReset =
       sim === 'tick_2200' ||
       sim === 'tick_2130' ||
       sim === 'tick_1405' ||
-      (!sim && hour >= 22);
+      (!sim && hour >= QR_WINDOW_END_HOUR);
     const do1900Nudge =
       sim === 'tick_1930_nudge' ||
-      (!sim && !do2200 && hour >= 19);
-    const do1700 = sim === 'tick_1700' || (!sim && !do2200 && !do1900Nudge && hour >= 17);
+      (!sim && !doEveningReset && hour >= 19 && hour < QR_WINDOW_END_HOUR);
+    const do1700 = sim === 'tick_1700' || (!sim && !doEveningReset && !do1900Nudge && hour >= 17 && hour < QR_WINDOW_END_HOUR);
     const do1345 =
       sim === 'tick_1330' ||
-      (!sim && !do2200 && !do1900Nudge && !do1700 && (hour > 13 || (hour === 13 && minute >= 45)));
+      (!sim && !doEveningReset && !do1900Nudge && !do1700 && (hour > 13 || (hour === 13 && minute >= 45)) && hour < QR_WINDOW_END_HOUR);
     const do1200 =
       sim === 'tick_1200' ||
-      (!sim && !do2200 && !do1900Nudge && !do1700 && !do1345 && hour >= 12);
+      (!sim && !doEveningReset && !do1900Nudge && !do1700 && !do1345 && hour >= 12 && hour < QR_WINDOW_END_HOUR);
     const do0900 =
       sim === 'tick_0900' ||
-      (!sim && !do2200 && !do1900Nudge && !do1700 && !do1345 && !do1200 && hour >= 9);
+      (!sim && !doEveningReset && !do1900Nudge && !do1700 && !do1345 && !do1200 && hour >= 9 && hour < QR_WINDOW_END_HOUR);
 
-    if (do2200) {
+    if (doEveningReset) {
       const membersNeedingReset = members.filter(
         (m) => !m.wave_unlocked_at && m.gift_status !== 'code_sent' && m.gift_status !== 'picked_up',
       );
       if (membersNeedingReset.length === 0) continue;
 
-      const alreadyCutoff = membersNeedingReset.every((m) =>
-        parseRemindedMask(m.wave_reminded_mask).has(`cutoff2200:${todayIso}`),
-      );
+      const alreadyCutoff = membersNeedingReset.every((m) => {
+        const mask = parseRemindedMask(m.wave_reminded_mask);
+        return mask.has(`cutoff2000:${todayIso}`) || mask.has(`cutoff2200:${todayIso}`);
+      });
       if (!alreadyCutoff) {
         const laggardSantas: string[] = [];
         const honestSantas: ParticipantRow[] = [];
         const lazySantas: ParticipantRow[] = [];
 
         for (const recMember of membersNeedingReset) {
-          await appendWaveRemindedToken(recMember.id, `cutoff2200:${todayIso}`);
+          await appendWaveRemindedToken(recMember.id, `cutoff2000:${todayIso}`);
           const santaForRec = recMember.covered_by_reserve_id
             ? freshById.get(recMember.covered_by_reserve_id)
             : santaByRecId.get(recMember.id);
           if (!santaForRec) continue;
-          const targetSubmitted = Boolean(recMember.wave_code_submitted_at);
+          const targetSubmitted = sim
+            ? Boolean(recMember.wave_code_submitted_at)
+            : isCodeTimestampFreshToday(recMember.wave_code_submitted_at, todayIso);
           if (targetSubmitted) {
             honestSantas.push(santaForRec);
           } else {
@@ -4438,10 +4676,10 @@ export async function runWaveSchedulerTick(options?: {
         for (const h of honestSantas) {
           await notifyParticipant({
             participantId: h.id,
-            title: '🌙 22:00 — ПВЗ уже закрылись, переносим на завтра',
+            title: '🌙 20:00 — приём кодов на сегодня закрыт, переносим на завтра',
             body:
-              `Не все участники группы успели отправить код сегодня (ПВЗ работают до 21:00), поэтому ваш сегодняшний код НЕ был показан получателю и обнулён в 22:00, чтобы не устарел за ночь.\n\n` +
-              `Выдача перенесена на завтра (${tomorrowLabel}). Завтра с 09:00 отправьте свежий код!`,
+              `Сегодня до 20:00 не все участники вашей группы успели отправить коды. Чтобы вчерашние скриншоты не оказались недействительными утром, ваш сегодняшний код не показывался получателю и был сброшен.\n\n` +
+              `Выдача перенесена на завтра (${tomorrowLabel}). Приём свежих скриншотов откроется завтра в 08:00, а в 09:00 бот пришлёт напоминание.`,
             buttons: MAIN_MENU_BUTTONS,
           });
           actionsTriggered += 1;
@@ -4449,26 +4687,27 @@ export async function runWaveSchedulerTick(options?: {
         for (const l of lazySantas) {
           await notifyParticipant({
             participantId: l.id,
-            title: '⚠️ День выдачи закончился — группа ждёт ваш код завтра!',
+            title: '⚠️ Приём кодов на сегодня закрылся — группа ждёт ваш код завтра!',
             body:
-              `ПВЗ уже закрылись (работают до 21:00), а ваш код так и не пришёл до 22:00. Чтобы ни у кого не осталось вчерашних нерабочих кодов, сегодняшние коды сброшены, а выдача всей группы перенесена на завтра (${tomorrowLabel}).\n\n` +
-              `Пожалуйста, завтра с 09:00 отправьте свежий код как можно раньше — остальные соседи уже сдали свои и очень ждут!`,
-            buttons: [
-              [{ text: '🔑 Отправить код (завтра утром)', action: 'santa_target' }],
-            ],
+              `Приём скриншотов работает с 08:00 до 20:00, а ваш код сегодня так и не поступил. Чтобы ни у кого не осталось старых нерабочих кодов, все загруженные сегодня скриншоты сброшены, а выдача группы перенесена на завтра (${tomorrowLabel}).\n\n` +
+              `Завтра с 08:00 откроется отправка свежего скриншота (в 09:00 бот напомнит) — остальные соседи очень ждут!`,
+            buttons: MAIN_MENU_BUTTONS,
           });
           actionsTriggered += 1;
         }
         await notifyAdminTelegram(
-          `⏰ Ночной сброс 22:00 по группе ${waveId} (ПВЗ до 21:00):\n• Код не сдали: ${laggardSantas.join(', ') || '—'}\n• Коды остальных сброшены без утечки, перенос на ${tomorrowLabel}.`,
+          `⏰ Вечерний сброс 20:00 по группе ${waveId} (приём закрыт до 08:00):\n• Код не сдали: ${laggardSantas.join(', ') || '—'}\n• Коды остальных сброшены без показа, перенос на ${tomorrowLabel}.`,
         );
-        summary.push(`Сброс 22:00 по ${waveId}: перенос на ${tomorrowLabel}, не сдали: ${laggardSantas.join(', ')}`);
+        summary.push(`Сброс 20:00 по ${waveId}: перенос на ${tomorrowLabel}, не сдали: ${laggardSantas.join(', ')}`);
       }
       continue;
     }
 
     for (const target of members) {
-      if (target.wave_code_submitted_at || target.gift_status === 'code_sent' || target.gift_status === 'picked_up') {
+      const hasFreshSubmission = sim
+        ? Boolean(target.wave_code_submitted_at)
+        : isCodeTimestampFreshToday(target.wave_code_submitted_at, todayIso);
+      if (hasFreshSubmission || target.gift_status === 'code_sent' || target.gift_status === 'picked_up') {
         continue;
       }
       const santaForRec = target.covered_by_reserve_id
@@ -4483,52 +4722,51 @@ export async function runWaveSchedulerTick(options?: {
         await appendWaveRemindedToken(santaForRec.id, `cutoff1930:${todayIso}`);
         await notifyParticipant({
           participantId: santaForRec.id,
-          title: '🔥 Срочно: до закрытия ПВЗ (21:00) осталось 2 часа!',
+          title: '🔥 Срочно: через час (в 20:00) закроется приём кодов!',
           body:
-            `Вся ваша группа до сих пор не может забрать подарки, потому что не хватает только вашего кода для ${target.nick} (${mpLabel}, ${pvz})!\n\n` +
-            `Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС и отправьте свежий скриншот QR / штрих-кода картинкой — до закрытия ПВЗ (21:00) ещё успеете все!\n` +
-            `(В 22:00 сегодняшние коды обнулятся на ночь, и вся группа потеряет день до завтра.)`,
+            `Вся ваша группа не может забрать подарки, потому что не хватает только вашего кода для ${target.nick} (${mpLabel}, ${pvz}).\n\n` +
+            `Откройте ${mpLabel} прямо сейчас и отправьте свежий сегодняшний скриншот QR / штрих-кода — приём закроется в 20:00 (а ПВЗ работают до 21:00). Если не успеть до 20:00, сегодняшние коды сбросятся, и всё перенесётся на завтра.`,
           buttons: [
             [{ text: '🔑 Отправить код прямо сейчас', action: 'santa_send_code' }],
           ],
         });
         actionsTriggered += 1;
-        summary.push(`Срочный пинок 19:00 для ${santaForRec.nick}`);
+        summary.push(`Срочное напоминание 19:00 для ${santaForRec.nick}`);
       } else if (do1700 && !mask.has(`cutoff1700:${todayIso}`)) {
         await appendWaveRemindedToken(santaForRec.id, `cutoff1700:${todayIso}`);
         await notifyParticipant({
           participantId: santaForRec.id,
-          title: '🚨 17:00 — вся группа ждёт только ваш код!',
+          title: '🚨 17:00 — до закрытия приёма кодов осталось 3 часа!',
           body:
-            `Соседи из вашей группы уже отправили свои коды и ждут, пока приедет последний — ваш для ${target.nick} (${mpLabel}, ${pvz}).\n\n` +
-            `Рабочий день заканчивается, ПВЗ открыты до 21:00 — пожалуйста, откройте ${mpLabel} и скиньте свежий сегодняшний скриншот QR / штрих-кода картинкой прямо сейчас, чтобы все успели забрать подарки вечером!`,
+            `Соседи из вашей группы уже отправили свои коды и ждут только ваш код для ${target.nick} (${mpLabel}, ${pvz}).\n\n` +
+            `Приём скриншотов открыт до 20:00 (а ПВЗ работают до 21:00). Откройте ${mpLabel} и отправьте свежий сегодняшний скриншот прямо сейчас, чтобы все успели забрать подарки сегодня!`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
           ],
         });
         actionsTriggered += 1;
-        summary.push(`Вечерний пинок 17:00 для ${santaForRec.nick}`);
+        summary.push(`Вечернее напоминание 17:00 для ${santaForRec.nick}`);
       } else if (do1345 && !mask.has(`cutoff1330:${todayIso}`)) {
         await appendWaveRemindedToken(santaForRec.id, `cutoff1330:${todayIso}`);
         await notifyParticipant({
           participantId: santaForRec.id,
-          title: '⏰ Уже почти 14:00 — не задерживайте всю группу!',
+          title: '⏰ Уже почти 14:00 — группа ждёт ваш код!',
           body:
-            `Остальные участники уже сдают коды, а вы ещё не отправили код для ${target.nick} (ПВЗ: ${pvz}).\n\n` +
-            `Откройте ${mpLabel} ПРЯМО СЕЙЧАС и отправьте свежий сегодняшний скриншот QR / штрих-кода картинкой — чем быстрее сдадите, тем скорее вся группа сможет забрать подарки сегодня днём!`,
+            `Остальные участники уже сдают коды, а от вас ещё нет скриншота для ${target.nick} (${mpLabel}, ${pvz}).\n\n` +
+            `Откройте ${mpLabel} и отправьте свежий сегодняшний скриншот QR / штрих-кода — чем быстрее сдадите, тем скорее вся группа сможет забрать подарки сегодня!`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
           ],
         });
         actionsTriggered += 1;
-        summary.push(`Требовательный дожим 13:45 для ${santaForRec.nick}`);
+        summary.push(`Напоминание 13:45 для ${santaForRec.nick}`);
       } else if (do1200 && !mask.has(`cutoff1200:${todayIso}`)) {
         await appendWaveRemindedToken(santaForRec.id, `cutoff1200:${todayIso}`);
         await notifyParticipant({
           participantId: santaForRec.id,
-          title: '🔔 Полдень — вся группа ждёт ваш код выдачи!',
+          title: '🔔 Полдень — группа ждёт ваш код выдачи!',
           body:
-            `Другие участники уже отправляют коды. Пожалуйста, откройте ${mpLabel} ПРЯМО СЕЙЧАС (не используйте старый скриншот — нужен сегодняшний!) и отправьте свежий скриншот QR / штрих-кода картинкой для ${target.nick} (${pvz}). Чем быстрее сдадите, тем раньше откроются подарки!`,
+            `Другие участники уже отправляют коды. Пожалуйста, откройте ${mpLabel} прямо сейчас (не берите вчерашний скриншот — нужен сегодняшний!) и отправьте свежий скриншот QR / штрих-кода для ${target.nick} (${pvz}).`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
           ],
@@ -4541,12 +4779,12 @@ export async function runWaveSchedulerTick(options?: {
           participantId: santaForRec.id,
           title: `☀️ Доброе утро! Сегодня день выдачи вашей группы (${target.pickup_day_label || todayIso})`,
           body:
-            `⚠️ Важно: на ПВЗ ${mpLabel} (${pvz}) не должно быть ваших личных заказов!\n\n` +
-            `Откройте приложение ${mpLabel} и отправьте свежий сегодняшний скриншот QR-кода / штрих-кода картинкой (просто цифры без скриншота не принимаются; не берите вчерашний скриншот — коды меняются каждый день!).\n` +
-            `Чем раньше все сдадут коды, тем быстрее откроются подарки (ПВЗ работают до 21:00).`,
+            `⚠️ Проверьте, чтобы на ПВЗ ${mpLabel} (${pvz}) не было ваших личных заказов.\n\n` +
+            `Откройте приложение ${mpLabel} и отправьте свежий сегодняшний скриншот QR-кода или штрих-кода (принимаем с 08:00 до 20:00). Не используйте вчерашние скриншоты — коды меняются каждые сутки.\n\n` +
+            `Чем раньше все участники отправят коды, тем быстрее откроются подарки (ПВЗ работают до 21:00).`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
-            [{ text: '⏳ Заберу своё позже', action: 'santa_personal_later' }],
+            [{ text: '⏳ Отправлю чуть позже', action: 'santa_personal_later' }],
           ],
         });
         actionsTriggered += 1;
@@ -4569,7 +4807,7 @@ export async function runWaveSchedulerTick(options?: {
         title: '⏰ До закрытия ПВЗ осталось ~1,5 часа (до 21:00)',
         body:
           `Подарок ждёт вас в ПВЗ. Если сегодня уже не успеваете — ничего страшного!\n\n` +
-          `❄️ Не ходите завтра к ПВЗ на мороз без кода: **завтра утром спокойно дома** откройте бот, нажмите «Нужен свежий код», дождитесь нового кода от вашего Санты — и спокойно идите забирать!`,
+          `❄️ Не ходите завтра к ПВЗ на мороз без актуального кода: завтра утром спокойно из дома откройте бот, нажмите «Нужен свежий код», дождитесь нового кода от вашего Санты — и только потом идите забирать!`,
         buttons: [
           [{ text: '✅ Я уже забрал подарок!', action: 'rec_picked_up' }],
           [{ text: '🔁 Запросить свежий код', action: 'rec_bad_code' }],
@@ -4686,7 +4924,7 @@ export async function runWaveSchedulerTick(options?: {
         await appendWaveRemindedToken(r.id, `night_qr_wipe:${todayIso}`);
         await notifyParticipant({
           participantId: r.id,
-          title: '🌙 22:00 — ПВЗ закрылись, старый QR удалён',
+          title: '🌙 22:00 — ПВЗ закрылись, старый код удалён',
           body:
             `Срок действия сегодняшнего QR-кода закончился (ПВЗ работают до 21:00), поэтому мы удалили его на ночь, чтобы завтра никто не пошёл с нерабочим кодом.\n\n` +
             `Вы успели сегодня забрать свой подарок?`,
@@ -4701,8 +4939,8 @@ export async function runWaveSchedulerTick(options?: {
     }
   }
 
-  // 6. Morning 09:00 auto-request fresh QR if recipient was silent after 22:00 wipe
-  if (!sim && hour >= 9 && hour < 21) {
+  // 6. Morning 09:00 auto-request fresh QR if recipient was silent after yesterday/night wipe
+  if (!sim && hour >= 9 && hour < QR_WINDOW_END_HOUR) {
     const morningRefreshedRows = await getAllParticipantRows();
     for (const r of morningRefreshedRows) {
       if (r.is_excluded || r.is_reserve_santa) continue;
@@ -4717,8 +4955,8 @@ export async function runWaveSchedulerTick(options?: {
         const m = tok.match(/^night_qr_wipe:(\d{4}-\d{2}-\d{2})$/);
         return Boolean(m && m[1] < todayIso);
       });
-      const unlockedEarlierDay = toKrasnoyarskIsoDate(r.wave_unlocked_at) < todayIso;
-      if (!wipedOnEarlierDay && !unlockedEarlierDay) continue;
+      const unlockedNotFreshToday = !isCodeTimestampFreshToday(r.wave_unlocked_at, todayIso);
+      if (!wipedOnEarlierDay && !unlockedNotFreshToday) continue;
 
       await appendWaveRemindedToken(r.id, `silent_qr_auto:${todayIso}`);
       await appendWaveRemindedToken(r.id, `fresh_morning:${todayIso}`);
@@ -4727,19 +4965,19 @@ export async function runWaveSchedulerTick(options?: {
         participantId: r.id,
         title: '☀️ Доброе утро! Запросили для вас свежий QR-код',
         body:
-          `Вчерашний QR-код был удалён в 22:00, а ответ про получение не поступил — чтобы вы не остались без кода, мы уже запросили свежий QR на сегодня у вашего Санты!\n\n` +
-          `Как только Санта пришлёт скрин, новый код сразу придёт сюда. А если вчера вы уже забрали подарок — нажмите кнопку ниже:`,
+          `Вчерашний или ночной QR-код уже не действует, поэтому мы удалили его и сами запросили свежий код на сегодня у вашего Санты.\n\n` +
+          `Как только Санта пришлёт скриншот (приём с 08:00 до 20:00), новый код сразу придёт сюда. А если вчера вы уже забрали подарок — нажмите кнопку ниже:`,
         buttons: [
           [{ text: '✅ Я уже забрал подарок!', action: 'rec_picked_up' }],
           ...MAIN_MENU_BUTTONS,
         ],
       });
       actionsTriggered += 1;
-      summary.push(`Автозапрос свежего QR 09:00 для молчуна ${r.nick}`);
+      summary.push(`Автозапрос свежего QR 09:00 для ${r.nick}`);
     }
   }
 
-  // 7. Fresh code SLA escalation (2h same-day + 09:00 & 14:00 follow-ups until Santa sends fresh QR)
+  // 7. Fresh code SLA escalation (2h same-day + 09:00 & 14:00 follow-ups until Santa sends fresh QR within 08:00–20:00)
   const doFresh2h = sim === 'tick_fresh2h' || !sim;
   if (doFresh2h) {
     const latestActive = (await getAllParticipantRows()).filter((r) => {
@@ -4755,19 +4993,19 @@ export async function runWaveSchedulerTick(options?: {
       const santa = await getActiveSantaForRecipient(r);
       const mask = parseRemindedMask(r.wave_reminded_mask);
 
-      // 09:00 & 14:00 daytime follow-ups
-      if (!sim && hour >= 9 && hour < 21) {
+      // 09:00 & 14:00 daytime follow-ups (only 09:00–19:59)
+      if (!sim && hour >= 9 && hour < QR_WINDOW_END_HOUR) {
         const morningToken = `fresh_morning:${todayIso}`;
         const dayToken = `fresh_day:${todayIso}`;
-        if (reqDayIso < todayIso && !mask.has(morningToken)) {
+        if ((reqDayIso < todayIso || !isCodeTimestampFreshToday(r.fresh_code_requested_at, todayIso)) && !mask.has(morningToken)) {
           await appendWaveRemindedToken(r.id, morningToken);
           if (santa) {
             await notifyParticipant({
               participantId: santa.id,
-              title: `☀️ Доброе утро! ${r.nick} ждёт свежий скрин QR на сегодня`,
+              title: `☀️ Доброе утро! ${r.nick} ждёт свежий скриншот QR на сегодня`,
               body:
-                `Ваш получатель ${r.nick} ещё не смог забрать подарок (вчерашний код не подошёл/устарел) и ждёт новый сегодняшний скриншот QR / штрих-кода.\n\n` +
-                `Пожалуйста, откройте приложение и отправьте свежий скриншот картинкой кнопкой ниже (просто цифры не принимаются):`,
+                `Ваш получатель ${r.nick} ещё не смог забрать подарок (вчерашний код не подошёл/устарел) и ждёт новый сегодняшний скриншот QR или штрих-кода.\n\n` +
+                `Откройте приложение и отправьте свежий скриншот (принимаются с 08:00 до 20:00):`,
               buttons: [
                 [{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }],
                 [{ text: '✅ Подарок уже забрали', action: 'santa_confirm_picked' }],
@@ -4786,9 +5024,9 @@ export async function runWaveSchedulerTick(options?: {
           if (santa) {
             await notifyParticipant({
               participantId: santa.id,
-              title: `🔔 Напоминание: ${r.nick} всё ещё ждёт свежий скрин QR`,
+              title: `🔔 Напоминание: ${r.nick} всё ещё ждёт свежий скриншот QR`,
               body:
-                `Получатель ${r.nick} ждёт новый код выдачи для получения подарка в ПВЗ. Пожалуйста, откройте приложение и отправьте свежий сегодняшний скриншот QR / штрих-кода кнопкой ниже:`,
+                `Получатель ${r.nick} ждёт новый код выдачи для получения подарка в ПВЗ. Пожалуйста, откройте приложение и отправьте свежий сегодняшний скриншот (приём открыт до 20:00):`,
               buttons: [
                 [{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }],
                 [{ text: '✅ Подарок уже забрали', action: 'santa_confirm_picked' }],
@@ -4804,7 +5042,13 @@ export async function runWaveSchedulerTick(options?: {
         }
       }
 
-      const past2h = sim === 'tick_fresh2h' || (Number.isFinite(reqMs) && nowMs - reqMs >= 2 * 3600_000 && hour >= 9 && hour < 22);
+      const past2h =
+        sim === 'tick_fresh2h' ||
+        (Number.isFinite(reqMs) &&
+          nowMs - reqMs >= 2 * 3600_000 &&
+          hour >= 9 &&
+          hour < QR_WINDOW_END_HOUR &&
+          isCodeTimestampFreshToday(r.fresh_code_requested_at, todayIso));
       if (!past2h) continue;
       const token = `fresh2h:${r.fresh_code_requested_at}`;
       if (mask.has(token)) continue;
@@ -4813,7 +5057,7 @@ export async function runWaveSchedulerTick(options?: {
         await notifyParticipant({
           participantId: santa.id,
           title: `⏰ ${r.nick} уже 2 часа ждёт свежий код!`,
-          body: `Сосед запросил свежий код перед выходом в ПВЗ. Пожалуйста, отправьте свежий сегодняшний скриншот QR / штрих-кода картинкой кнопкой ниже (просто цифры не принимаются):`,
+          body: `Сосед запросил свежий код перед выходом в ПВЗ. Откройте приложение и отправьте свежий сегодняшний скриншот QR или штрих-кода (принимаются с 08:00 до 20:00):`,
           buttons: [
             [{ text: '🔑 Отправить свежий код', action: 'santa_send_code' }],
             [{ text: '✅ Подарок уже забрали', action: 'santa_confirm_picked' }],
@@ -5085,7 +5329,7 @@ export async function triggerPvzEarlyRescue(
         title: `🚨 Срочно: до конца хранения подарка для ${rec.nick} осталось ${daysLeftText} (до ${deadlineShort})`,
         body:
           `Волна ещё ждёт другие заказы, поэтому система автоматически включила безопасную досрочную выдачу для ${rec.nick} (${mpLabel} · ${shortPvz}).\n\n` +
-          `🛡️ Защита от обмана: мы НЕ покажем ваш код ${rec.nick}, пока ${rec.nick} сам не загрузит код от подарка для своего соседа (${recOutgoing.nick}). Отправьте свежий скриншот QR / штрих-кода (в приоритете) или цифры кнопкой ниже:`,
+          `🛡️ Защита от обмана: мы НЕ покажем ваш код ${rec.nick}, пока ${rec.nick} сам не загрузит код от подарка для своего соседа (${recOutgoing.nick}). Отправьте свежий сегодняшний скриншот QR / штрих-кода кнопкой ниже (принимаем с 08:00 до 20:00):`,
         buttons: [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
       });
     }
@@ -5106,7 +5350,7 @@ export async function triggerPvzEarlyRescue(
         title: `🚨 До возврата подарка для ${rec.nick} осталось ${daysLeftText} (до ${deadlineShort})`,
         body:
           `Чтобы подарок (${mpLabel} · ${shortPvz}) не уехал обратно на склад, система включила досрочную выдачу вне волны.\n\n` +
-          `Подарок, который дарит ${rec.nick}, ещё в пути, поэтому мы попросим его подтвердить обязательство выдать код по приезду. Отправьте свежий скриншот QR / штрих-кода (в приоритете) или цифры кнопкой ниже:`,
+          `Подарок, который дарит ${rec.nick}, ещё в пути, поэтому мы попросим его подтвердить обязательство выдать код по приезду. Отправьте свежий сегодняшний скриншот QR / штрих-кода кнопкой ниже (принимаем с 08:00 до 20:00):`,
         buttons: [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
       });
     }
@@ -5126,7 +5370,7 @@ export async function triggerPvzEarlyRescue(
         participantId: santaC.id,
         title: `🚨 Срочно: до конца хранения для ${rec.nick} осталось ${daysLeftText} (до ${deadlineShort})`,
         body:
-          `${rec.nick} свою часть уже выполнил(а). Чтобы подарок (${mpLabel} · ${shortPvz}) не уехал обратно, отправьте свежий скриншот QR / штрих-кода (в приоритете) или цифры прямо сейчас кнопкой ниже — код сразу откроется получателю!`,
+          `${rec.nick} свою часть уже выполнил(а). Чтобы подарок (${mpLabel} · ${shortPvz}) не уехал обратно, отправьте свежий сегодняшний скриншот QR / штрих-кода кнопкой ниже (с 08:00 до 20:00) — код сразу откроется получателю!`,
         buttons: [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]],
       });
     }
@@ -5152,7 +5396,7 @@ export async function triggerPvzEarlyRescue(
 
 export async function runPvzStorageMonitorTick(): Promise<void> {
   const { hour } = getKrasnoyarskHourMinute();
-  if (hour < 9 || hour >= 21) return;
+  if (hour < 9 || hour >= QR_WINDOW_END_HOUR) return;
 
   const allRows = await getAllParticipantRows();
   const byId = new Map(allRows.map((r) => [r.id, r]));
@@ -5201,7 +5445,7 @@ export async function runPvzStorageMonitorTick(): Promise<void> {
               title: `🔔 Подарок для ${recOutgoing.nick} уже в ПВЗ — отправьте код выдачи!`,
               body:
                 `Напоминаем: вы уже забрали свой подарок досрочно.\n` +
-                `Подарок для вашего получателя ${recOutgoing.nick} уже ждёт в ПВЗ — пожалуйста, откройте приложение и отправьте свежий скриншот QR / штрих-кода (в приоритете) или цифры кнопкой ниже:`,
+                `Подарок для вашего получателя ${recOutgoing.nick} уже ждёт в ПВЗ — пожалуйста, откройте приложение и отправьте свежий сегодняшний скриншот QR / штрих-кода кнопкой ниже (с 08:00 до 20:00):`,
               buttons: [[{ text: `🔑 Отправить код для ${recOutgoing.nick}`, action: 'santa_send_code' }]],
             });
           }
@@ -5390,7 +5634,7 @@ export function startPickupDayReminderLoop(): void {
 
       // Legacy fallback for non-wave / Reserve Santa recipients
       const hour = getKrasnoyarskHour();
-      if (hour < 9) return;
+      if (hour < 9 || hour >= QR_WINDOW_END_HOUR) return;
 
       const todayIso = getKrasnoyarskTodayIso();
       const dueRecipients = await getDuePickupReminders(todayIso);
@@ -5405,10 +5649,10 @@ export function startPickupDayReminderLoop(): void {
         const pvz = rec.order_pvz_address || 'ПВЗ';
         await notifyParticipant({
           participantId: santa.id,
-          title: `Доброе утро! Сегодня ${rec.nick} идёт за подарком`,
+          title: `☀️ Доброе утро! Сегодня ${rec.nick} идёт за подарком`,
           body:
             `Выбранный день получения (${rec.pickup_day_label || todayIso}) наступил! ПВЗ: ${mpLabel}, ${pvz}.\n\n` +
-            `Пожалуйста, откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС (не берите старый скриншот — нужен сегодняшний актуальный!) и отправьте получателю свежий скриншот QR-кода / штрих-кода картинкой (просто цифры без скриншота не принимаются):`,
+            `Пожалуйста, откройте приложение ${mpLabel} и отправьте получателю свежий сегодняшний скриншот QR-кода или штрих-кода (принимаем с 08:00 до 20:00):`,
           buttons: [
             [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
             [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
@@ -5896,8 +6140,8 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
           storageLine +
           `\n📌 Что делать дальше:\n` +
           waitNote +
-          `2. ⚠️ НЕ делайте скриншот QR и НЕ запоминайте цифры заранее! На WB/Ozon код меняется каждые сутки (старый скриншот протухнет).\n` +
-          `3. Утром дня выдачи бот сам пришлёт напоминание: тогда откроете ${mpLabel} и отправите свежий сегодняшний скриншот!`,
+          `2. Заранее скриншот QR-кода делать не нужно — на WB и Ozon он обновляется каждые сутки.\n` +
+          `3. В день выдачи (приём с 08:00 до 20:00, в 09:00 бот напомнит) откроете ${mpLabel} и отправите свежий сегодняшний скриншот.`,
         buttons: [
           ...(isUrgentRescueSend
             ? [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]]
@@ -5919,7 +6163,7 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         storageLine +
         `\n📌 Что дальше:\n` +
         `1. Ждём, пока получатель выберет удобный день — мы напишем, как только он ответит.\n` +
-        `2. ⚠️ Код и скриншот QR сейчас делать НЕ нужно (на WB/Ozon они обновляются каждые сутки). Свежий код отправите утром выбранного дня после напоминания!`,
+        `2. Заранее скриншот QR делать не нужно (на WB и Ozon коды обновляются каждые сутки). Свежий скриншот отправите в день выдачи с 08:00 до 20:00.`,
       buttons: [
         ...(isUrgentRescueSend
           ? [[{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }]]
@@ -5950,12 +6194,12 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
       return {
         text:
           baseCard +
-          `📅 День выдачи волны: ${rec.pickup_day_label || rec.pickup_target_date} (${mpLabel}, ${pvz}).\n` +
+          `📅 День выдачи группы: ${rec.pickup_day_label || rec.pickup_target_date} (${mpLabel}, ${pvz}).\n` +
           storageLine +
           `\n📌 Что делать дальше:\n` +
-          `1. Сейчас ничего отправлять и сохранять НЕ нужно!\n` +
-          `2. ⚠️ НЕ делайте скриншот QR-кода заранее — на WB/Ozon он меняется каждые сутки.\n` +
-          `3. Утром нужного дня (в 09:00) бот пришлёт напоминание: тогда откроете ${mpLabel} и отправите свежий код дня.`,
+          `1. Сейчас ничего отправлять и сохранять не нужно.\n` +
+          `2. Заранее скриншот QR-кода делать не нужно — на WB и Ozon он обновляется каждые сутки.\n` +
+          `3. В нужный день с 08:00 до 20:00 (в 09:00 бот пришлёт напоминание) откройте ${mpLabel} и отправьте свежий скриншот.`,
         buttons: [
           [{ text: '📆 Указать / продлить «Забрать до»', action: 'santa_edit_storage' }],
           ...MAIN_MENU_BUTTONS,
@@ -5963,14 +6207,32 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
       };
     }
 
-    if (rec.wave_code_submitted_at && !rec.wave_unlocked_at && !rec.fresh_code_requested_at) {
+    const hasFreshSavedCode = me.is_test
+      ? Boolean(rec.wave_code_submitted_at)
+      : isCodeTimestampFreshToday(rec.wave_code_submitted_at, todayIso);
+    if (hasFreshSavedCode && !rec.wave_unlocked_at && !rec.fresh_code_requested_at) {
       const waveSummary = await buildWaveSummaryForParticipant(me);
       return {
         text:
           baseCard +
-          `🔐 Вы уже сдали код выдачи в сейф (${waveSummary ? `${waveSummary.submittedCount}/${waveSummary.totalMembers}` : '1'})!\n` +
+          `🔐 Ваш свежий сегодняшний код уже загружен (${waveSummary ? `${waveSummary.submittedCount}/${waveSummary.totalMembers}` : '1'})!\n` +
           storageLine +
-          `\n📌 Что дальше: просто ждите — как только откроется выдача, получатель получит код!`,
+          `\n📌 Что дальше: просто ждите — как только все участники группы сдадут коды, получатели увидят их одновременно.`,
+        buttons: [
+          [{ text: '📆 Указать / продлить «Забрать до»', action: 'santa_edit_storage' }],
+          ...MAIN_MENU_BUTTONS,
+        ],
+      };
+    }
+
+    const qrWindow = isQrSubmissionWindowOpen();
+    if (!me.is_test && !qrWindow.open) {
+      return {
+        text:
+          baseCard +
+          `⏳ День выдачи: ${rec.pickup_day_label || 'сегодня'} (${mpLabel}, ${pvz}).\n` +
+          storageLine +
+          `\n${buildQrWindowClosedMessage(qrWindow.hour, qrWindow.minute)}`,
         buttons: [
           [{ text: '📆 Указать / продлить «Забрать до»', action: 'santa_edit_storage' }],
           ...MAIN_MENU_BUTTONS,
@@ -5983,7 +6245,7 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
         baseCard +
         `🔑 Пора отправить код выдачи (${rec.pickup_day_label || 'сегодня'} · ${mpLabel}, ${pvz})!\n` +
         storageLine +
-        `\n⚠️ Откройте приложение ${mpLabel} ПРЯМО СЕЙЧАС и пришлите свежий сегодняшний скриншот QR-кода / штрих-кода картинкой (просто цифры без скрина не принимаются; старый скриншот не подойдёт):`,
+        `\nОткройте приложение ${mpLabel} прямо сейчас и пришлите свежий сегодняшний скриншот QR-кода или штрих-кода (принимаем с 08:00 до 20:00):`,
       buttons: [
         [{ text: '🔑 Отправить код выдачи', action: 'santa_send_code' }],
         [{ text: '📆 Указать / продлить «Забрать до»', action: 'santa_edit_storage' }],
@@ -5993,10 +6255,11 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
   }
 
   if (rec.gift_status === 'code_sent') {
+    const cleanSentCode = sanitizePickupCodeText(rec.pickup_code_text);
     return {
       text:
         baseCard +
-        `🔑 Код передан получателю (${rec.pickup_code_text || 'QR-код'}, ${mpLabel} · ${pvz}).\n` +
+        `🔑 Код передан получателю (${cleanSentCode || 'скриншот QR'}, ${mpLabel} · ${pvz}).\n` +
         storageLine +
         `\nЕсли код обновился или заказ уже забрали — нажмите кнопку ниже:`,
       buttons: [
@@ -6120,7 +6383,7 @@ async function renderMyGiftView(me: ParticipantRow): Promise<{
       return {
         text:
           `🚨 Срок хранения вашего подарка в ПВЗ (${mpLabel} · ${pvz}) скоро заканчивается!\n\n` +
-          `Подарок, который дарите вы, уже тоже приехал в ПВЗ. Отправьте сначала свежий скриншот QR / штрих-кода (в приоритете) или код выдачи для вашего получателя — и ваш подарок сразу откроется вне волны:`,
+          `Подарок, который дарите вы, уже тоже приехал в ПВЗ. Отправьте сначала свежий сегодняшний скриншот QR / штрих-кода для вашего получателя (принимаем с 08:00 до 20:00) — и ваш подарок сразу откроется вне волны:`,
         buttons: [
           [{ text: '🔑 Отправить код получателю', action: 'santa_send_code' }],
           ...MAIN_MENU_BUTTONS,
@@ -7161,8 +7424,8 @@ async function handleBotAction(
         `✅ Отметили прибытие в ПВЗ — все подарки вашего круга (${res.waveTotal}/${res.waveTotal}) уже на месте!\n\n` +
           `📌 Что делать дальше:\n` +
           `1. Прямо сейчас вам пришли кнопки для выбора общего дня выдачи (победит большинство) — нажмите удобный день.\n` +
-          `2. ⚠️ НЕ делайте скриншот QR-кода и НЕ запоминайте цифры заранее! На WB и Ozon код обновляется каждые сутки, старый скриншот протухнет.\n` +
-          `3. В день выдачи бот сам пришлёт напоминание: тогда откроете ${mpLbl} и отправите свежий сегодняшний код!`,
+          `2. ⚠️ НЕ делайте скриншот QR-кода и НЕ запоминайте цифры заранее! На WB и Ozon код действует только один день — вчерашний скриншот утром уже не сработает.\n` +
+          `3. Приём скриншотов открыт с 08:00 до 20:00. В день выдачи в 09:00 бот сам пришлёт напоминание: тогда откроете ${mpLbl} и отправите свежий сегодняшний код!`,
       );
     } else if (res.inWave) {
       await sendForMe(
@@ -7260,11 +7523,18 @@ async function handleBotAction(
       rec.pickup_target_date > todayIso
     ) {
       await sendForMe(
-        `📅 День выдачи вашей волны: ${rec.pickup_day_label || rec.pickup_target_date}.\n\n` +
-          `⚠️ Заранее код отправлять и скриншотить НЕ нужно — у WB/Ozon код меняется каждые сутки. Утром ${rec.pickup_day_label || rec.pickup_target_date} (в 09:00) бот сам пришлёт напоминание и откроет ввод свежего кода!`,
+        `📅 День выдачи вашей группы: ${rec.pickup_day_label || rec.pickup_target_date}.\n\n` +
+          `Заранее скриншот делать не нужно — у WB и Ozon код меняется каждые сутки. В нужное утро (с 08:00 до 20:00, в 09:00 бот пришлёт напоминание) откроется отправка свежего скриншота.`,
       );
       return;
     }
+
+    const qrWindow = isQrSubmissionWindowOpen();
+    if (!me.is_test && !qrWindow.open) {
+      await sendForMe(buildQrWindowClosedMessage(qrWindow.hour, qrWindow.minute), MAIN_MENU_BUTTONS);
+      return;
+    }
+
     // Clear awaiting state on sibling accounts sharing this chat so the right account captures the next message
     for (const c of candidates) {
       if (c.id !== me.id && c.awaiting_bot_input) {
@@ -7274,11 +7544,11 @@ async function handleBotAction(
     await setAwaitingBotInput(me.id, 'awaiting_wb_code');
     const mpLbl = formatMarketplaceLabel(rec.order_marketplace);
     await sendForMe(
-      `📸 Откройте приложение ${mpLbl} ПРЯМО СЕЙЧАС и пришлите следующим сообщением:\n\n` +
-        `• Обязательно — свежий сегодняшний скриншот QR-кода (WB) или штрих-кода (Ozon) целиком картинкой!\n` +
-        `• Просто цифры без скриншота не принимаются (при желании можете добавить цифры в подпись к скриншоту).\n\n` +
+      `📸 Откройте приложение ${mpLbl} прямо сейчас и отправьте следующим сообщением:\n\n` +
+        `• Свежий сегодняшний скриншот QR-кода (WB) или штрих-кода (Ozon) картинкой!\n` +
+        `• Приём открыт с 08:00 до 20:00. Просто цифры без скриншота не принимаются.\n\n` +
         `Получатель: ${rec.nick}.\n` +
-        `⚠️ Не присылайте вчерашний скриншот — на WB/Ozon код обновляется каждый день, и старый скриншот на ПВЗ не примут!`,
+        `Не присылайте вчерашний или ночной скриншот — к утру такой код на ПВЗ уже не действует.`,
       [[{ text: '❌ Отмена', action: 'santa_cancel_input' }]],
     );
     return;
@@ -7452,10 +7722,17 @@ async function handlePendingBotCodeInput(
       : sendMaxText(chatId, text, finalBtns);
   };
 
+  const qrWindow = isQrSubmissionWindowOpen();
+  if (!me.is_test && !qrWindow.open) {
+    await setAwaitingBotInput(me.id, null);
+    await send(buildQrWindowClosedMessage(qrWindow.hour, qrWindow.minute), MAIN_MENU_BUTTONS);
+    return true;
+  }
+
   if (!qrImage && !me.is_test) {
     await send(
-      '📸 Просто цифры не принимаются — нужен обязательно свежий сегодняшний скриншот QR-кода (WB) или штрих-кода (Ozon) картинкой!\n\n' +
-        'Сделайте скриншот экрана в приложении и отправьте его фото сюда (при желании цифры можно указать в подписи к картинке):',
+      '📸 Просто цифры не принимаются — нужен свежий сегодняшний скриншот QR-кода (WB) или штрих-кода (Ozon) картинкой.\n\n' +
+        'Сделайте скриншот в приложении и отправьте его фото сюда:',
       [[{ text: '❌ Отмена', action: 'santa_cancel_input' }]],
     );
     return true;
@@ -7464,7 +7741,7 @@ async function handlePendingBotCodeInput(
   await setAwaitingBotInput(me.id, null);
   const res = await processSantaSendCode({
     santaId: me.id,
-    codeText,
+    codeText: sanitizePickupCodeText(codeText),
     qrImage,
   });
 
@@ -7472,13 +7749,13 @@ async function handlePendingBotCodeInput(
     await send(res.error || 'Не удалось отправить код. Попробуйте ещё раз через меню.');
   } else if (res.mode === 'escrow_pending') {
     await send(
-      `🔐 Готово! Ваш код сохранён в сейфе волны (${res.submittedCount}/${res.totalCount}).\n` +
-        `Как только остальные участники волны сдадут свои коды, подарки откроются всем одновременно!`,
+      `🔐 Готово! Ваш скриншот сохранён (${res.submittedCount} из ${res.totalCount}).\n` +
+        `Как только остальные участники группы сдадут свои коды, подарки откроются всем одновременно!`,
       MAIN_MENU_BUTTONS,
     );
   } else if (res.mode === 'wave_unlocked') {
     await send(
-      `🎉 Вы сдали финальный код (${res.submittedCount}/${res.totalCount}) — вся волна открылась одновременно! Можете забирать и свой подарок.`,
+      `🎉 Вы сдали финальный код (${res.submittedCount}/${res.totalCount}) — вся группа открылась одновременно! Можете забирать и свой подарок.`,
       [
         [{ text: '🎀 Мой подарок', action: 'santa_my_gift' }],
         [{ text: '✅ Заказ уже забрали', action: 'santa_confirm_picked' }],

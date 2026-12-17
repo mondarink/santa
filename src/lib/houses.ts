@@ -247,25 +247,41 @@ export function getKrasnoyarskTodayIso(nowMs = Date.now()): string {
   }).format(new Date(nowMs));
 }
 
-export function getKrasnoyarskHour(): number {
+export function getKrasnoyarskHour(nowMs = Date.now()): number {
   const str = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Krasnoyarsk',
     hour: '2-digit',
     hour12: false,
-  }).format(new Date());
+  }).format(new Date(nowMs));
   return Number(str) || 0;
 }
 
-export function getKrasnoyarskHourMinute(): { hour: number; minute: number } {
+export function getKrasnoyarskHourMinute(nowMs = Date.now()): { hour: number; minute: number } {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Krasnoyarsk',
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-  }).formatToParts(new Date());
+  }).formatToParts(new Date(nowMs));
   const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') || 0;
   const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0') || 0;
   return { hour, minute };
+}
+
+export const QR_WINDOW_START_HOUR = 8;
+export const QR_WINDOW_END_HOUR = 20;
+
+export function isQrSubmissionWindowOpen(nowMs = Date.now()): {
+  open: boolean;
+  hour: number;
+  minute: number;
+} {
+  const { hour, minute } = getKrasnoyarskHourMinute(nowMs);
+  return {
+    open: hour >= QR_WINDOW_START_HOUR && hour < QR_WINDOW_END_HOUR,
+    hour,
+    minute,
+  };
 }
 
 export function addDaysToIso(dateIso: string, days: number): string {

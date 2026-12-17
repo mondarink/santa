@@ -700,7 +700,47 @@ export async function initDatabase(): Promise<void> {
   }
 
   await backfillLegacyPvzArrivalTimestamps();
+  await sanitizeDirtyPickupCodeTexts();
   await seedDemoParticipants();
+}
+
+async function sanitizeDirtyPickupCodeTexts(): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET pickup_code_text = NULL
+       WHERE pickup_code_text IS NOT NULL
+         AND (
+           LOWER(pickup_code_text) LIKE '%штрихкод%'
+           OR LOWER(pickup_code_text) LIKE '%товаров%'
+           OR LOWER(pickup_code_text) LIKE '%действует%'
+           OR LOWER(pickup_code_text) LIKE '%покажите%'
+           OR LOWER(pickup_code_text) LIKE '%wildberries%'
+           OR LOWER(pickup_code_text) LIKE '%ozon%'
+           OR LENGTH(pickup_code_text) > 24
+         )`,
+    );
+  } else {
+    const sdb = getSqlite();
+    const rows = sdb
+      .prepare('SELECT id, pickup_code_text FROM participants WHERE pickup_code_text IS NOT NULL')
+      .all() as Array<{ id: string; pickup_code_text: string }>;
+    const clearStmt = sdb.prepare('UPDATE participants SET pickup_code_text = NULL WHERE id = ?');
+    for (const r of rows) {
+      const lower = r.pickup_code_text.toLowerCase();
+      if (
+        lower.includes('штрихкод') ||
+        lower.includes('товаров') ||
+        lower.includes('действует') ||
+        lower.includes('покажите') ||
+        lower.includes('wildberries') ||
+        lower.includes('ozon') ||
+        r.pickup_code_text.length > 24
+      ) {
+        clearStmt.run(r.id);
+      }
+    }
+  }
 }
 
 async function backfillLegacyPvzArrivalTimestamps(): Promise<void> {
@@ -2360,7 +2400,7 @@ export async function savePendingEscrowCode(params: {
   if (DB_ENGINE === 'postgres') {
     await getPg().query(
       `UPDATE participants
-       SET pickup_code_text = COALESCE($1, pickup_code_text),
+       SET pickup_code_text = $1,
            pickup_qr_image = COALESCE($2, pickup_qr_image),
            wave_code_submitted_at = $3,
            fresh_code_requested_at = NULL,
@@ -2372,7 +2412,7 @@ export async function savePendingEscrowCode(params: {
     getSqlite()
       .prepare(
         `UPDATE participants
-         SET pickup_code_text = COALESCE(?, pickup_code_text),
+         SET pickup_code_text = ?,
              pickup_qr_image = COALESCE(?, pickup_qr_image),
              wave_code_submitted_at = ?,
              fresh_code_requested_at = NULL,
@@ -2498,6 +2538,7 @@ export async function markFreshCodeRequested(
       `UPDATE participants
        SET gift_status = 'pickup_day_chosen',
            fresh_code_requested_at = $1,
+           wave_code_submitted_at = NULL,
            code_sent_at = NULL,
            pickup_code_text = NULL,
            pickup_qr_image = NULL
@@ -2510,6 +2551,7 @@ export async function markFreshCodeRequested(
         `UPDATE participants
          SET gift_status = 'pickup_day_chosen',
              fresh_code_requested_at = ?,
+             wave_code_submitted_at = NULL,
              code_sent_at = NULL,
              pickup_code_text = NULL,
              pickup_qr_image = NULL
@@ -2527,6 +2569,7 @@ export async function wipeExpiredCodesAtNight(recipientIds: string[]): Promise<v
        SET gift_status = 'pickup_day_chosen',
            pickup_code_text = NULL,
            pickup_qr_image = NULL,
+           wave_code_submitted_at = NULL,
            code_sent_at = NULL
        WHERE id = ANY($1::text[])
          AND gift_status = 'code_sent'`,
@@ -2538,12 +2581,123 @@ export async function wipeExpiredCodesAtNight(recipientIds: string[]): Promise<v
        SET gift_status = 'pickup_day_chosen',
            pickup_code_text = NULL,
            pickup_qr_image = NULL,
+           wave_code_submitted_at = NULL,
            code_sent_at = NULL
        WHERE id = ?
          AND gift_status = 'code_sent'`,
     );
     for (const id of recipientIds) {
       stmt.run(id);
+    }
+  }
+}
+
+export async function wipeStalePendingEscrowCode(params: {
+  recipientId: string;
+  advanceToDate?: string | null;
+  advanceToLabel?: string | null;
+}): Promise<void> {
+  const shouldAdvance = Boolean(params.advanceToDate && params.advanceToLabel);
+  if (DB_ENGINE === 'postgres') {
+    if (shouldAdvance) {
+      await getPg().query(
+        `UPDATE participants
+         SET pickup_code_text = NULL,
+             pickup_qr_image = NULL,
+             wave_code_submitted_at = NULL,
+             code_sent_at = NULL,
+             wave_agreed_date = $1,
+             pickup_target_date = $1,
+             pickup_day_label = $2,
+             santa_reminded_day = NULL
+         WHERE id = $3`,
+        [params.advanceToDate, params.advanceToLabel, params.recipientId],
+      );
+    } else {
+      await getPg().query(
+        `UPDATE participants
+         SET pickup_code_text = NULL,
+             pickup_qr_image = NULL,
+             wave_code_submitted_at = NULL,
+             code_sent_at = NULL,
+             santa_reminded_day = NULL
+         WHERE id = $1`,
+        [params.recipientId],
+      );
+    }
+  } else {
+    if (shouldAdvance) {
+      getSqlite()
+        .prepare(
+          `UPDATE participants
+           SET pickup_code_text = NULL,
+               pickup_qr_image = NULL,
+               wave_code_submitted_at = NULL,
+               code_sent_at = NULL,
+               wave_agreed_date = ?,
+               pickup_target_date = ?,
+               pickup_day_label = ?,
+               santa_reminded_day = NULL
+           WHERE id = ?`,
+        )
+        .run(params.advanceToDate!, params.advanceToDate!, params.advanceToLabel!, params.recipientId);
+    } else {
+      getSqlite()
+        .prepare(
+          `UPDATE participants
+           SET pickup_code_text = NULL,
+               pickup_qr_image = NULL,
+               wave_code_submitted_at = NULL,
+               code_sent_at = NULL,
+               santa_reminded_day = NULL
+           WHERE id = ?`,
+        )
+        .run(params.recipientId);
+    }
+  }
+}
+
+export async function resetNightUnlockedWaveToToday(params: {
+  memberIds: string[];
+  todayIso: string;
+  todayLabel: string;
+}): Promise<void> {
+  if (params.memberIds.length === 0) return;
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET pickup_code_text = NULL,
+           pickup_qr_image = NULL,
+           wave_code_submitted_at = NULL,
+           wave_unlocked_at = NULL,
+           code_sent_at = NULL,
+           fresh_code_requested_at = NULL,
+           wave_agreed_date = $1,
+           pickup_target_date = $1,
+           pickup_day_label = $2,
+           santa_reminded_day = NULL,
+           gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'pickup_day_chosen' END
+       WHERE id = ANY($3)`,
+      [params.todayIso, params.todayLabel, params.memberIds],
+    );
+  } else {
+    const stmt = getSqlite().prepare(
+      `UPDATE participants
+       SET pickup_code_text = NULL,
+           pickup_qr_image = NULL,
+           wave_code_submitted_at = NULL,
+           wave_unlocked_at = NULL,
+           code_sent_at = NULL,
+           fresh_code_requested_at = NULL,
+           wave_agreed_date = ?,
+           pickup_target_date = ?,
+           pickup_day_label = ?,
+           santa_reminded_day = NULL,
+           gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'pickup_day_chosen' END
+       WHERE id = ?`,
+    );
+    for (const id of params.memberIds) {
+      stmt.run(params.todayIso, params.todayIso, params.todayLabel, id);
     }
   }
 }
@@ -2560,7 +2714,7 @@ export async function clearFreshCodeRequestedAndSave(params: {
        SET gift_status = 'code_sent',
            pickup_code_text = $1,
            pickup_qr_image = COALESCE($2, pickup_qr_image),
-           wave_code_submitted_at = COALESCE(wave_code_submitted_at, $3),
+           wave_code_submitted_at = $3,
            wave_unlocked_at = COALESCE(wave_unlocked_at, $3),
            code_sent_at = $3,
            fresh_code_requested_at = NULL,
@@ -2575,7 +2729,7 @@ export async function clearFreshCodeRequestedAndSave(params: {
          SET gift_status = 'code_sent',
              pickup_code_text = ?,
              pickup_qr_image = COALESCE(?, pickup_qr_image),
-             wave_code_submitted_at = COALESCE(wave_code_submitted_at, ?),
+             wave_code_submitted_at = ?,
              wave_unlocked_at = COALESCE(wave_unlocked_at, ?),
              code_sent_at = ?,
              fresh_code_requested_at = NULL,

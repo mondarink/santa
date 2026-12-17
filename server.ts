@@ -103,6 +103,7 @@ import {
   getBotDiagnostics,
   getEffectiveMaxBotUsername,
   getPublicBaseUrl,
+  isCodeTimestampFreshToday,
   isMaxEnabled,
   isTelegramEnabled,
   notifyAdminTelegram,
@@ -122,6 +123,7 @@ import {
   resolveTelegramChatForUsername,
   restartWaveVoteWithToday,
   runWaveSchedulerTick,
+  sanitizePickupCodeText,
   sendDirectAdminMessageToParticipant,
   sendDrawPreviewToTelegram,
   sendMaxText,
@@ -806,7 +808,7 @@ async function startServer() {
             : null,
         pickupTargetDate: row.pickup_target_date ?? null,
         pickupDayLabel: row.pickup_day_label ?? null,
-        pickupCodeText: waveLocked ? null : (row.pickup_code_text ?? null),
+        pickupCodeText: waveLocked ? null : sanitizePickupCodeText(row.pickup_code_text),
         pickupQrImage: waveLocked ? null : (row.pickup_qr_image ?? null),
         issueNote: row.issue_note,
         isExcluded: Boolean(row.is_excluded),
@@ -861,10 +863,28 @@ async function startServer() {
                 : null,
             pickupTargetDate: recRow.pickup_target_date ?? null,
             pickupDayLabel: recRow.pickup_day_label ?? null,
-            pickupCodeText: recRow.pickup_code_text ?? null,
-            hasPickupQrImage: Boolean(recRow.pickup_qr_image),
+            pickupCodeText:
+              !row.is_test &&
+              recRow.gift_status === 'pickup_day_chosen' &&
+              recRow.wave_code_submitted_at &&
+              !isCodeTimestampFreshToday(recRow.wave_code_submitted_at)
+                ? null
+                : sanitizePickupCodeText(recRow.pickup_code_text),
+            hasPickupQrImage:
+              !row.is_test &&
+              recRow.gift_status === 'pickup_day_chosen' &&
+              recRow.wave_code_submitted_at &&
+              !isCodeTimestampFreshToday(recRow.wave_code_submitted_at)
+                ? false
+                : Boolean(recRow.pickup_qr_image),
             waveGroupId: recRow.wave_group_id ?? null,
-            waveCodeSubmittedAt: recRow.wave_code_submitted_at ?? null,
+            waveCodeSubmittedAt:
+              !row.is_test &&
+              recRow.gift_status === 'pickup_day_chosen' &&
+              recRow.wave_code_submitted_at &&
+              !isCodeTimestampFreshToday(recRow.wave_code_submitted_at)
+                ? null
+                : (recRow.wave_code_submitted_at ?? null),
             waveUnlockedAt: recRow.wave_unlocked_at ?? null,
             freshCodeRequestedAt: recRow.fresh_code_requested_at ?? null,
             waveVote:
@@ -1823,7 +1843,9 @@ async function startServer() {
       return;
     }
 
-    const rawCode = typeof req.body?.codeText === 'string' ? req.body.codeText.trim().slice(0, 60) : '';
+    const rawCode = sanitizePickupCodeText(
+      typeof req.body?.codeText === 'string' ? req.body.codeText.trim().slice(0, 60) : '',
+    );
     const rawQr = typeof req.body?.qrImage === 'string' ? req.body.qrImage.trim() : '';
 
     if (rawQr) {
@@ -2349,7 +2371,7 @@ async function startServer() {
       giftStatus: row.gift_status,
       marketplace: row.order_marketplace ?? null,
       pvzAddress: row.order_pvz_address ?? null,
-      codeText: row.pickup_code_text ?? null,
+      codeText: sanitizePickupCodeText(row.pickup_code_text),
       qrImage: row.pickup_qr_image ?? null,
       submittedAt: row.wave_code_submitted_at ?? null,
       unlockedAt: row.wave_unlocked_at ?? null,

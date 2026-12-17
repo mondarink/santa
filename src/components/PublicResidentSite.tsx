@@ -61,6 +61,7 @@ import {
   getMaxEntrances,
   getPickupDayOptions,
   inferOrderEtaEndDate,
+  isQrSubmissionWindowOpen,
   ORDER_DEADLINE_LABEL,
   parseUserStorageDateInput,
 } from '../lib/houses';
@@ -432,7 +433,7 @@ function buildFaqItems(district: DistrictId) {
     },
     {
       q: 'Для чего сделаны группы (волны) выдачи и одновременное открытие кодов?',
-      a: 'Главная цель групп — защитить всех участников от ситуации, когда кто-то первым забирает свой подарок, а затем забывает или отказывается прислать код своему получателю. Когда у всех в группе приезжают подарки, вы голосуете за удобный день (из 2 вариантов, побеждает большинство). В назначенный день каждый загружает код в бота — чем раньше все отправят, тем быстрее откроются подарки (ПВЗ работают до 21:00). Если кто-то не успел сдать до 22:00 (уже после закрытия ПВЗ), коды обнуляются, чтобы не протухли за ночь, а выдача переносится на завтра.',
+      a: 'Главная цель групп — защитить всех участников от ситуации, когда кто-то первым забирает свой подарок, а затем забывает или отказывается прислать код своему получателю. Когда у всех в группе приезжают подарки, вы голосуете за удобный день (из 2 вариантов, побеждает большинство). В день выдачи приём скриншотов работает с 08:00 до 20:00 (ПВЗ открыты до 21:00) — чем раньше все отправят, тем быстрее откроются подарки. Если кто-то не успел сдать до 20:00, вечерние коды сбрасываются, а сбор переносится на следующее утро (в 09:00 бот пришлёт напоминание).',
     },
     {
       q: 'В каких случаях и в какие даты участник выбывает из игры?',
@@ -3800,9 +3801,10 @@ export function PublicResidentSite({
                                                         Важно: не делайте скриншот QR-кода и не
                                                         переписывайте цифры заранее!
                                                       </strong>{' '}
-                                                      На WB и Ozon коды меняются каждые сутки — старый
-                                                      скриншот протухнет. Откроете приложение в сам
-                                                      день выдачи после утреннего напоминания!
+                                                      На WB и Ozon коды меняются каждые сутки —
+                                                      вчерашний скриншот утром уже не сработает.
+                                                      Откроете приложение в сам день выдачи с 08:00 до
+                                                      20:00 после утреннего напоминания в 09:00!
                                                     </div>
                                                   </div>
                                                 </div>
@@ -3831,15 +3833,22 @@ export function PublicResidentSite({
                                                 <div className="font-bold text-[#181412]">
                                                   Общий день выдачи: {rec.pickupDayLabel}
                                                 </div>
-                                                <p className="leading-relaxed">
-                                                  Утром выбранного дня в 09:00 придёт напоминание — нужно будет как можно раньше отправить код (ПВЗ работают до 21:00), и как только сдадут все, подарки откроются одновременно.
+                                                 <p className="leading-relaxed">
+                                                  Приём скриншотов открыт с 08:00 до 20:00 (в 09:00
+                                                  утра придёт напоминание в бот). Чем раньше все
+                                                  участники сдадут коды, тем быстрее подарки
+                                                  откроются одновременно (ПВЗ работают до 21:00).
                                                 </p>
                                                 <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-950 leading-relaxed">
-                                                  <strong>Не сохраняйте скриншот QR заранее:</strong> на WB и Ozon код действует 1 день. В нужное утро откроете приложение и возьмёте свежий код дня!
+                                                  <strong>Не сохраняйте скриншот QR заранее:</strong> на WB и Ozon код действует 1 день. В нужное утро с 08:00 откроете приложение и возьмёте свежий код дня!
                                                 </div>
                                               </div>
                                             </div>
-                                          ) : (
+                                          ) : (() => {
+                                            const qrWindow = isQrSubmissionWindowOpen(nowMs);
+                                            const isQrSubmitClosed = !cabinet.participant.isTest && !qrWindow.open;
+                                            const qrTimeStr = `${String(qrWindow.hour).padStart(2, '0')}:${String(qrWindow.minute).padStart(2, '0')}`;
+                                            return (
                                             <div className="space-y-3">
                                               {isRescueOutgoingAllowed ? (
                                                 <div className="p-3 rounded-xl bg-[#FFF1F2] border border-[#FECDD3] text-xs text-[#9F1239] space-y-1 leading-relaxed">
@@ -3852,13 +3861,23 @@ export function PublicResidentSite({
                                                   <p>
                                                     {rec.earlyRescueState === 'mutual_escrow' ||
                                                     cabinet.participant.earlyRescueState === 'mutual_escrow'
-                                                      ? 'Чтобы посылка не уехала обратно, включён взаимный сейф: как только вы и ваш Санта отправите коды, оба подарка откроются одновременно.'
-                                                      : 'Срок хранения посылки в ПВЗ подходит к концу. Откройте приложение маркетплейса и отправьте свежий сегодняшний код, чтобы подарок успели забрать.'}
+                                                      ? 'Чтобы посылка не уехала обратно, включён взаимный сейф: как только вы и ваш Санта отправите коды (с 08:00 до 20:00), оба подарка откроются одновременно.'
+                                                      : 'Срок хранения посылки в ПВЗ подходит к концу. Откройте приложение маркетплейса и отправьте свежий сегодняшний код (с 08:00 до 20:00), чтобы подарок успели забрать.'}
                                                   </p>
                                                 </div>
                                               ) : (
                                                 <div className="text-xs font-bold text-[#181412]">
-                                                  День выдачи ({rec.pickupDayLabel}) наступил! Откройте {formatMarketplace(rec.orderMarketplace)} прямо сейчас и отправьте свежий скриншот QR / штрих-кода (в приоритете):
+                                                  День выдачи ({rec.pickupDayLabel}) наступил! Откройте {formatMarketplace(rec.orderMarketplace)} и отправьте свежий скриншот QR / штрих-кода (принимаем с 08:00 до 20:00):
+                                                </div>
+                                              )}
+                                              {isQrSubmitClosed && (
+                                                <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1 leading-relaxed">
+                                                  <div className="font-bold">
+                                                    Приём скриншотов сейчас закрыт ({qrTimeStr} по Красноярску)
+                                                  </div>
+                                                  <p>
+                                                    Отправлять скриншоты QR и штрих-кодов можно строго с 08:00 до 20:00 — ночные и вечерние коды к утру перестают действовать. Прикрепите свежий скриншот завтра утром с 08:00 (в 09:00 бот пришлёт напоминание).
+                                                  </p>
                                                 </div>
                                               )}
                                               <div className="text-[11px] text-amber-950 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-2">
@@ -3902,7 +3921,13 @@ export function PublicResidentSite({
 
                                               <div className="space-y-2">
                                                 <div className="flex flex-wrap items-center gap-3">
-                                                  <label className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-3 text-xs font-bold text-[#181412] bg-[#FFF1F2] border border-[#FECDD3] rounded-xl cursor-pointer hover:bg-rose-100/70 transition-colors">
+                                                  <label
+                                                    className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-3 text-xs font-bold text-[#181412] bg-[#FFF1F2] border border-[#FECDD3] rounded-xl transition-colors ${
+                                                      isQrSubmitClosed
+                                                        ? 'opacity-50 cursor-not-allowed'
+                                                        : 'cursor-pointer hover:bg-rose-100/70'
+                                                    }`}
+                                                  >
                                                     <ImagePlus className="w-4 h-4 text-[#D63348] shrink-0" />
                                                     <span>
                                                       {qrPreview
@@ -3912,6 +3937,7 @@ export function PublicResidentSite({
                                                     <input
                                                       type="file"
                                                       accept="image/*"
+                                                      disabled={isQrSubmitClosed}
                                                       onChange={handleQrFileSelect}
                                                       className="hidden"
                                                     />
@@ -3939,15 +3965,16 @@ export function PublicResidentSite({
                                               <input
                                                 type="text"
                                                 value={codeInput}
+                                                disabled={isQrSubmitClosed}
                                                 onChange={(e) => setCodeInput(e.target.value)}
                                                 placeholder="Цифры кода — необязательно, только в дополнение к скрину"
-                                                className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#F8F6F1] border border-stone-200 rounded-xl"
+                                                className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#F8F6F1] border border-stone-200 rounded-xl disabled:opacity-50"
                                               />
 
                                               <motion.button
                                                 type="button"
                                                 whileTap={{ scale: 0.985 }}
-                                                disabled={actionBusy || !qrPreview}
+                                                disabled={actionBusy || !qrPreview || isQrSubmitClosed}
                                                 onClick={async () => {
                                                   await callGiftApi(
                                                     '/api/public/gift/send-code',
@@ -3961,12 +3988,15 @@ export function PublicResidentSite({
                                               >
                                                 {actionBusy
                                                   ? 'Отправляем...'
-                                                  : rec.waveCodeSubmittedAt
-                                                    ? 'Обновить код'
-                                                    : 'Отправить код выдачи'}
+                                                  : isQrSubmitClosed
+                                                    ? 'Приём открыт с 08:00 до 20:00'
+                                                    : rec.waveCodeSubmittedAt
+                                                      ? 'Обновить код'
+                                                      : 'Отправить код выдачи'}
                                               </motion.button>
                                             </div>
-                                          )}
+                                            );
+                                          })()}
                                         </div>
                                       ) : rec.giftStatus === 'code_sent' ? (
                                         <div className="space-y-3">
@@ -4002,10 +4032,22 @@ export function PublicResidentSite({
                                             </button>
                                           </div>
 
-                                          {showResendForm && (
+                                          {showResendForm && (() => {
+                                            const qrWindow = isQrSubmissionWindowOpen(nowMs);
+                                            const isQrSubmitClosed = !cabinet.participant.isTest && !qrWindow.open;
+                                            return (
                                             <div className="p-3 bg-[#F8F6F1] border border-stone-200 rounded-xl space-y-2.5">
+                                              {isQrSubmitClosed && (
+                                                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-950">
+                                                  Приём скриншотов работает с 08:00 до 20:00 (по Красноярску). Отправьте свежий скриншот утром с 08:00.
+                                                </div>
+                                              )}
                                               <div className="flex flex-wrap items-center gap-2">
-                                                <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[#FFF1F2] border border-[#FECDD3] text-[#181412] rounded-lg cursor-pointer">
+                                                <label
+                                                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-[#FFF1F2] border border-[#FECDD3] text-[#181412] rounded-lg ${
+                                                    isQrSubmitClosed ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                                                  }`}
+                                                >
                                                   <ImagePlus className="w-3.5 h-3.5 text-[#D63348]" />
                                                   <span>
                                                     {qrPreview ? 'Скрин QR / штрих-кода выбран' : 'Прикрепить скрин QR / штрих-кода *'}
@@ -4013,6 +4055,7 @@ export function PublicResidentSite({
                                                   <input
                                                     type="file"
                                                     accept="image/*"
+                                                    disabled={isQrSubmitClosed}
                                                     onChange={handleQrFileSelect}
                                                     className="hidden"
                                                   />
@@ -4021,14 +4064,15 @@ export function PublicResidentSite({
                                               <input
                                                 type="text"
                                                 value={codeInput}
+                                                disabled={isQrSubmitClosed}
                                                 onChange={(e) => setCodeInput(e.target.value)}
                                                 placeholder="Цифры кода — необязательно (в дополнение к скрину)..."
-                                                className="w-full px-3 py-2 text-sm font-mono bg-white border border-stone-200 rounded-xl"
+                                                className="w-full px-3 py-2 text-sm font-mono bg-white border border-stone-200 rounded-xl disabled:opacity-50"
                                               />
                                               <div>
                                                 <button
                                                   type="button"
-                                                  disabled={actionBusy || !qrPreview}
+                                                  disabled={actionBusy || !qrPreview || isQrSubmitClosed}
                                                   onClick={async () => {
                                                     await callGiftApi(
                                                       '/api/public/gift/send-code',
@@ -4041,11 +4085,12 @@ export function PublicResidentSite({
                                                   }}
                                                   className="px-4 py-1.5 text-xs font-bold text-white bg-[#D63348] rounded-lg disabled:opacity-40"
                                                 >
-                                                  Отправить
+                                                  {isQrSubmitClosed ? 'Приём с 08:00 до 20:00' : 'Отправить'}
                                                 </button>
                                               </div>
                                             </div>
-                                          )}
+                                            );
+                                          })()}
                                         </div>
                                       ) : (
                                         <div className="text-xs font-semibold text-[#166544]">
