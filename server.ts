@@ -539,7 +539,7 @@ async function startServer() {
 
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '8mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   // Express 4 does not catch rejected promises returned by async route handlers.
   // Wrap async route registrations so any unhandled rejection routes cleanly to error middleware
@@ -1865,10 +1865,10 @@ async function startServer() {
 
     let normalizedQr: string | null = null;
     if (rawQr) {
-      const validDataUrl = /^data:image\/(png|jpeg|jpg|webp|heic|heif|avif|bmp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(rawQr);
-      if (!validDataUrl || rawQr.length > 9_000_000) {
+      const validDataUrl = /^data:(?:image\/(?:png|jpeg|jpg|webp|heic|heif|avif|bmp|gif|tiff)|application\/octet-stream)?;base64,[A-Za-z0-9+/=\s]+$/i.test(rawQr);
+      if (!validDataUrl || rawQr.length > 28_000_000) {
         res.status(400).json({
-          error: 'Некорректный файл QR-кода (разрешены PNG/JPG/WEBP/HEIC до 6 МБ).',
+          error: 'Некорректный файл QR-кода (разрешены PNG/JPG/WEBP/HEIC до 20 МБ).',
         });
         return;
       }

@@ -484,7 +484,7 @@ async function downloadTelegramFileAsDataUrl(fileId: string): Promise<string | n
       });
     }
 
-    if (buf.length === 0 || buf.length > 8 * 1024 * 1024) return null;
+    if (buf.length === 0 || buf.length > 20 * 1024 * 1024) return null;
     const normalized = normalizePickupImageDataUrl(buf);
     if (normalized) return normalized;
     const lowerPath = filePath.toLowerCase();
@@ -7801,7 +7801,11 @@ type MaxAttachment = {
   type?: string;
   payload?: {
     url?: string;
-    photos?: Array<{ url?: string }>;
+    token?: string;
+    filename?: string;
+    name?: string;
+    mime_type?: string;
+    photos?: Array<{ url?: string; width?: number; height?: number }>;
   };
   filename?: string;
 };
@@ -7810,17 +7814,25 @@ function extractMaxImageUrl(attachments?: MaxAttachment[]): string | undefined {
   if (!Array.isArray(attachments)) return undefined;
   for (const att of attachments) {
     if (!att) continue;
-    const directUrl =
-      typeof att.payload?.url === 'string'
-        ? att.payload.url
-        : typeof att.payload?.photos?.[0]?.url === 'string'
-          ? att.payload.photos[0].url
-          : undefined;
+    let directUrl = typeof att.payload?.url === 'string' ? att.payload.url.trim() : undefined;
+    if (!directUrl && Array.isArray(att.payload?.photos) && att.payload.photos.length > 0) {
+      const sorted = [...att.payload.photos]
+        .filter((p) => typeof p?.url === 'string' && p.url.trim().length > 0)
+        .sort((a, b) => (b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0));
+      directUrl = sorted[0]?.url?.trim();
+    }
     if (!directUrl) continue;
     if (att.type === 'image') return directUrl;
     if (att.type === 'file') {
-      const fn = (att.filename || directUrl).toLowerCase();
-      if (/\.(png|jpe?g|webp|heic|heif|avif|bmp|gif)(\?|$)/i.test(fn)) {
+      const mimeHint = (att.payload?.mime_type || '').toLowerCase();
+      if (mimeHint.startsWith('image/')) return directUrl;
+      const fn = (att.filename || att.payload?.filename || att.payload?.name || directUrl).toLowerCase();
+      if (/\.(png|jpe?g|webp|heic|heif|avif|bmp|gif|tiff?)(\?|$)/i.test(fn)) {
+        return directUrl;
+      }
+      // Signed MAX CDN file URLs may omit filename extensions; allow unless clearly non-image
+      const nonImageExt = /\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z|txt|csv|mp4|mov|avi|mkv|mp3|ogg|wav|m4a)(\?|$)/i.test(fn);
+      if (!nonImageExt && (!att.filename && !att.payload?.filename || !/\.[a-z0-9]{2,5}(\?|$)/i.test(fn))) {
         return directUrl;
       }
     }
@@ -7839,24 +7851,67 @@ async function downloadMaxAttachmentAsDataUrl(imgUrl: string): Promise<string | 
       host.startsWith('192.168.') ||
       host.startsWith('169.254.') ||
       /^172\.(1[6-9]|2\d|3[01])\./.test(host);
-    if (parsed.protocol !== 'https:' || isPrivateHost) return null;
+    if (parsed.protocol !== 'https:' || isPrivateHost) {
+      console.warn('[MAX Bot] Rejected attachment URL protocol/host:', parsed.protocol, host);
+      return null;
+    }
 
-    const imgRes = await fetch(imgUrl, { signal: AbortSignal.timeout(20_000) });
-    if (!imgRes.ok) return null;
+    const baseHeaders: Record<string, string> = {
+      Accept: 'image/*,*/*;q=0.8',
+      'User-Agent': 'Mozilla/5.0 (compatible; SantaBot/1.0)',
+    };
+    let imgRes = await fetch(imgUrl, {
+      headers: baseHeaders,
+      signal: AbortSignal.timeout(25_000),
+    });
+    if (
+      (imgRes.status === 401 || imgRes.status === 403) &&
+      (host === 'max.ru' || host.endsWith('.max.ru')) &&
+      MAX_BOT_TOKEN
+    ) {
+      imgRes = await fetch(imgUrl, {
+        headers: { ...baseHeaders, Authorization: MAX_BOT_TOKEN },
+        signal: AbortSignal.timeout(25_000),
+      });
+    }
+    if (!imgRes.ok) {
+      console.warn('[MAX Bot] Attachment HTTP error:', imgRes.status, host);
+      return null;
+    }
+    const headerCt = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     const ab = await imgRes.arrayBuffer();
-    if (ab.byteLength === 0 || ab.byteLength > 10 * 1024 * 1024) return null;
+    if (ab.byteLength === 0 || ab.byteLength > 25 * 1024 * 1024) {
+      console.warn('[MAX Bot] Attachment empty or >25MB:', ab.byteLength, headerCt, host);
+      return null;
+    }
     const buf = Buffer.from(ab);
     const normalized = normalizePickupImageDataUrl(buf);
     if (normalized) return normalized;
 
-    const headerCt = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     const magicMime = detectRasterMimeFromBuffer(buf);
     const mime =
       magicMime ||
       (headerCt.startsWith('image/') && headerCt !== 'image/*' ? headerCt : null);
-    if (!mime) return null;
-    return normalizePickupImageDataUrl(`data:${mime};base64,${buf.toString('base64')}`);
-  } catch {
+    if (!mime) {
+      console.warn(
+        '[MAX Bot] Unrecognized attachment format:',
+        host,
+        'bytes=',
+        buf.length,
+        'ct=',
+        headerCt || 'none',
+        'head=',
+        buf.subarray(0, 16).toString('hex'),
+      );
+      return null;
+    }
+    const fallbackNorm = normalizePickupImageDataUrl(`data:${mime};base64,${buf.toString('base64')}`);
+    if (!fallbackNorm) {
+      console.warn('[MAX Bot] normalizePickupImageDataUrl failed:', mime, buf.length, host);
+    }
+    return fallbackNorm;
+  } catch (err) {
+    console.warn('[MAX Bot] downloadMaxAttachmentAsDataUrl error:', err instanceof Error ? err.message : err);
     return null;
   }
 }

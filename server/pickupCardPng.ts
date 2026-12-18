@@ -1,4 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Resvg } from '@resvg/resvg-js';
 import type { MarketplaceType } from '../src/types.ts';
 
@@ -113,9 +116,19 @@ export function detectRasterMimeFromBuffer(buf: Buffer): string | null {
   if (buf[0] === 0x42 && buf[1] === 0x4d) {
     return 'image/bmp';
   }
+  if (
+    (buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2a && buf[3] === 0x00) ||
+    (buf[0] === 0x4d && buf[1] === 0x4d && buf[2] === 0x00 && buf[3] === 0x2a)
+  ) {
+    return 'image/tiff';
+  }
   if (buf.toString('ascii', 4, 8) === 'ftyp') {
     const brand = buf.toString('ascii', 8, 12).toLowerCase();
-    if (['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand)) {
+    if (
+      ['heic', 'heix', 'hevc', 'hevx', 'heif', 'heim', 'heis', 'hevs', 'mif1', 'msf1', 'avic'].includes(
+        brand,
+      )
+    ) {
       return 'image/heic';
     }
     if (['avif', 'avis'].includes(brand)) {
@@ -252,9 +265,10 @@ export function normalizePickupImageDataUrl(
     rawBuf = input;
   } else {
     const trimmed = input.trim();
-    const match = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
+    const match = /^data:([^;,]*);base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
     if (!match) return null;
-    declaredMime = match[1].toLowerCase();
+    const rawMime = match[1].trim().toLowerCase();
+    declaredMime = rawMime.startsWith('image/') ? rawMime : null;
     try {
       rawBuf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
     } catch {
@@ -262,7 +276,7 @@ export function normalizePickupImageDataUrl(
     }
   }
 
-  if (rawBuf.length === 0 || rawBuf.length > 10 * 1024 * 1024) return null;
+  if (rawBuf.length === 0 || rawBuf.length > 25 * 1024 * 1024) return null;
 
   const magicMime = detectRasterMimeFromBuffer(rawBuf);
   const effectiveMime = magicMime || declaredMime;
@@ -277,67 +291,105 @@ export function normalizePickupImageDataUrl(
     return `data:${effectiveMime};base64,${rawBuf.toString('base64')}`;
   }
 
-  // Convert WebP / HEIC / AVIF / BMP / GIF / rotated JPEG / oversized images to PNG (fallback JPEG if large)
+  const runConvert = (sourceSpec: string, inputBuf?: Buffer): string | null => {
+    try {
+      const pngOut = execFileSync(
+        'convert',
+        [sourceSpec, '-auto-orient', '-colorspace', 'sRGB', '-depth', '8', '-strip', '-resize', '1400x2600>', 'png:-'],
+        {
+          ...(inputBuf ? { input: inputBuf } : {}),
+          maxBuffer: 48 * 1024 * 1024,
+          timeout: 20_000,
+        },
+      );
+      if (pngOut.length > 0 && pngOut.length <= 2_000_000) {
+        return `data:image/png;base64,${pngOut.toString('base64')}`;
+      }
+    } catch {
+      // Fall through to JPEG output (e.g. PNG exceeded size/buffer or took too long)
+    }
+    try {
+      const jpgOut = execFileSync(
+        'convert',
+        [
+          sourceSpec,
+          '-auto-orient',
+          '-colorspace',
+          'sRGB',
+          '-depth',
+          '8',
+          '-background',
+          'white',
+          '-alpha',
+          'remove',
+          '-strip',
+          '-resize',
+          '1400x2600>',
+          '-quality',
+          '90',
+          'jpeg:-',
+        ],
+        {
+          ...(inputBuf ? { input: inputBuf } : {}),
+          maxBuffer: 48 * 1024 * 1024,
+          timeout: 20_000,
+        },
+      );
+      if (jpgOut.length > 0) {
+        return `data:image/jpeg;base64,${jpgOut.toString('base64')}`;
+      }
+    } catch (err) {
+      console.warn(
+        '[PickupCardPng] ImageMagick convert failed for',
+        sourceSpec === '-[0]' ? 'stdin' : path.extname(sourceSpec),
+        err instanceof Error ? err.message : err,
+      );
+    }
+    return null;
+  };
+
+  // Convert WebP / HEIC / AVIF / TIFF / BMP / GIF / rotated JPEG / oversized images to sRGB PNG or JPEG.
+  // First try stdin single-frame decode ('-[0]'); for seekable containers like Apple HEIC/TIFF, retry via temp file.
+  const stdinResult = runConvert('-[0]', rawBuf);
+  if (stdinResult) return stdinResult;
+
+  const tempExt =
+    effectiveMime === 'image/heic' || effectiveMime === 'image/heif'
+      ? '.heic'
+      : effectiveMime === 'image/avif'
+        ? '.avif'
+        : effectiveMime === 'image/tiff'
+          ? '.tiff'
+          : effectiveMime === 'image/webp'
+            ? '.webp'
+            : '.img';
+  const tempPath = path.join(os.tmpdir(), `pickup-norm-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${tempExt}`);
   try {
-    const pngOut = execFileSync(
-      'convert',
-      ['-', '-auto-orient', '-colorspace', 'sRGB', '-strip', '-resize', '1400x2600>', 'png:-'],
-      {
-        input: rawBuf,
-        maxBuffer: 16 * 1024 * 1024,
-        timeout: 6000,
-      },
-    );
-    if (pngOut.length > 0 && pngOut.length <= 2_000_000) {
-      return `data:image/png;base64,${pngOut.toString('base64')}`;
-    }
-    const jpgOut = execFileSync(
-      'convert',
-      [
-        '-',
-        '-auto-orient',
-        '-colorspace',
-        'sRGB',
-        '-background',
-        'white',
-        '-alpha',
-        'remove',
-        '-strip',
-        '-resize',
-        '1400x2600>',
-        '-quality',
-        '90',
-        'jpeg:-',
-      ],
-      {
-        input: rawBuf,
-        maxBuffer: 16 * 1024 * 1024,
-        timeout: 6000,
-      },
-    );
-    if (jpgOut.length > 0) {
-      return `data:image/jpeg;base64,${jpgOut.toString('base64')}`;
-    }
-  } catch (err) {
-    console.warn(
-      '[PickupCardPng] ImageMagick convert failed, trying ffmpeg fallback:',
-      err instanceof Error ? err.message : err,
-    );
+    fs.writeFileSync(tempPath, rawBuf);
+    const fileResult = runConvert(`${tempPath}[0]`);
+    if (fileResult) return fileResult;
+
+    // Last resort: ffmpeg decode from seekable file to JPEG
     try {
       const ffOut = execFileSync(
         'ffmpeg',
-        ['-v', 'error', '-i', 'pipe:0', '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1'],
+        ['-v', 'error', '-y', '-i', tempPath, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', '3', 'pipe:1'],
         {
-          input: rawBuf,
-          maxBuffer: 16 * 1024 * 1024,
-          timeout: 6000,
+          maxBuffer: 32 * 1024 * 1024,
+          timeout: 15_000,
         },
       );
       if (ffOut.length > 0) {
-        return `data:image/png;base64,${ffOut.toString('base64')}`;
+        return `data:image/jpeg;base64,${ffOut.toString('base64')}`;
       }
     } catch {
       // Fall through to safe check below
+    }
+  } finally {
+    try {
+      fs.unlinkSync(tempPath);
+    } catch {
+      // Ignore cleanup error
     }
   }
 

@@ -463,27 +463,55 @@ function buildFaqItems(district: DistrictId) {
 }
 
 async function compressQrImageFile(file: File): Promise<string> {
+  if (file.size > 20 * 1024 * 1024) {
+    throw new Error('Файл слишком большой (максимум 20 МБ). Сделайте обычный скриншот экрана.');
+  }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Не удалось прочитать файл.'));
     reader.onload = () => {
+      const rawDataUrl = String(reader.result || '');
+      const isLikelyImage =
+        file.type.startsWith('image/') ||
+        /\.(png|jpe?g|webp|heic|heif|avif|bmp|gif|tiff?)$/i.test(file.name || '');
+
       const img = new Image();
-      img.onerror = () => reject(new Error('Файл не похож на изображение.'));
+      img.onerror = () => {
+        // iOS/WebView may pick HEIC/TIFF that <img> cannot decode directly — let server normalize it
+        if (isLikelyImage && rawDataUrl.startsWith('data:') && file.size <= 18 * 1024 * 1024) {
+          resolve(rawDataUrl);
+          return;
+        }
+        reject(new Error('Файл не похож на изображение. Попробуйте сделать обычный скриншот экрана.'));
+      };
       img.onload = () => {
-        const maxWidth = 1080;
-        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const maxWidth = 1280;
+        const maxHeight = 2400;
+        const scale = Math.min(1, maxWidth / Math.max(1, img.width), maxHeight / Math.max(1, img.height));
         const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
         const ctx = canvas.getContext('2d');
         if (!ctx) {
+          if (isLikelyImage && rawDataUrl.startsWith('data:') && file.size <= 18 * 1024 * 1024) {
+            resolve(rawDataUrl);
+            return;
+          }
           reject(new Error('Ошибка обработки изображения.'));
           return;
         }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.92));
+        try {
+          resolve(canvas.toDataURL('image/jpeg', 0.92));
+        } catch {
+          if (isLikelyImage && rawDataUrl.startsWith('data:') && file.size <= 18 * 1024 * 1024) {
+            resolve(rawDataUrl);
+            return;
+          }
+          reject(new Error('Ошибка сжатия изображения.'));
+        }
       };
-      img.src = String(reader.result);
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   });
@@ -3945,7 +3973,7 @@ export function PublicResidentSite({
                                                     </span>
                                                     <input
                                                       type="file"
-                                                      accept="image/*"
+                                                      accept="image/*,.heic,.heif"
                                                       disabled={isQrSubmitClosed}
                                                       onChange={handleQrFileSelect}
                                                       className="hidden"
@@ -3963,11 +3991,17 @@ export function PublicResidentSite({
                                                 </div>
 
                                                 {qrPreview && (
-                                                  <img
-                                                    src={qrPreview}
-                                                    alt="Предпросмотр QR или штрих-кода"
-                                                    className="max-h-72 w-auto max-w-full rounded-xl border border-stone-200 object-contain bg-white"
-                                                  />
+                                                  /^data:image\/(heic|heif|tiff)/i.test(qrPreview) ? (
+                                                    <div className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-xs text-emerald-900">
+                                                      Фото формата iPhone (HEIC) прикреплено — сервер сконвертирует его автоматически при отправке.
+                                                    </div>
+                                                  ) : (
+                                                    <img
+                                                      src={qrPreview}
+                                                      alt="Предпросмотр QR или штрих-кода"
+                                                      className="max-h-72 w-auto max-w-full rounded-xl border border-stone-200 object-contain bg-white"
+                                                    />
+                                                  )
                                                 )}
                                               </div>
 
@@ -4063,7 +4097,7 @@ export function PublicResidentSite({
                                                   </span>
                                                   <input
                                                     type="file"
-                                                    accept="image/*"
+                                                    accept="image/*,.heic,.heif"
                                                     disabled={isQrSubmitClosed}
                                                     onChange={handleQrFileSelect}
                                                     className="hidden"
