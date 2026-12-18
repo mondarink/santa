@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Resvg } from '@resvg/resvg-js';
+import sharp from 'sharp';
 import type { MarketplaceType } from '../src/types.ts';
 
 export type PickupCardVariant = 'ticket' | 'emerald' | 'pass';
@@ -394,6 +395,82 @@ export function normalizePickupImageDataUrl(
   }
 
   return isSvgSafeNative ? `data:${effectiveMime};base64,${rawBuf.toString('base64')}` : null;
+}
+
+/**
+ * Async normalizer powered by `sharp` (libvips — no external OS binaries required for
+ * PNG, JPEG, WebP, AVIF, TIFF, GIF), with automatic fallback to `normalizePickupImageDataUrl`
+ * (ImageMagick / ffmpeg) for Apple HEIC/HEIF and exotic containers.
+ */
+export async function normalizePickupImageDataUrlAsync(
+  input: string | Buffer | null | undefined,
+): Promise<string | null> {
+  if (!input) return null;
+
+  let rawBuf: Buffer;
+  let declaredMime: string | null = null;
+  if (Buffer.isBuffer(input)) {
+    rawBuf = input;
+  } else {
+    const trimmed = input.trim();
+    const match = /^data:([^;,]*);base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
+    if (!match) return null;
+    const rawMime = match[1].trim().toLowerCase();
+    declaredMime = rawMime.startsWith('image/') ? rawMime : null;
+    try {
+      rawBuf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    } catch {
+      return null;
+    }
+  }
+
+  if (rawBuf.length === 0 || rawBuf.length > 25 * 1024 * 1024) return null;
+
+  const magicMime = detectRasterMimeFromBuffer(rawBuf);
+  const effectiveMime = magicMime || declaredMime;
+  if (!effectiveMime) return null;
+
+  const isSvgSafeNative = effectiveMime === 'image/png' || effectiveMime === 'image/jpeg';
+  const exifRot = effectiveMime === 'image/jpeg' ? getJpegExifOrientation(rawBuf) : 1;
+  const dims = isSvgSafeNative ? parseBufferImageDimensions(rawBuf) : null;
+  const tooHuge = Boolean(dims && (dims.width > 1800 || dims.height > 2800));
+
+  if (isSvgSafeNative && exifRot === 1 && !tooHuge && rawBuf.length <= 2_500_000) {
+    return `data:${effectiveMime};base64,${rawBuf.toString('base64')}`;
+  }
+
+  try {
+    const basePipe = sharp(rawBuf, { failOn: 'none', limitInputPixels: 100_000_000 })
+      .rotate()
+      .resize(1400, 2600, { fit: 'inside', withoutEnlargement: true })
+      .toColorspace('srgb');
+
+    try {
+      const pngOut = await basePipe.clone().png({ compressionLevel: 9 }).toBuffer();
+      if (pngOut.length > 0 && pngOut.length <= 2_000_000) {
+        return `data:image/png;base64,${pngOut.toString('base64')}`;
+      }
+    } catch {
+      // Try JPEG next
+    }
+
+    const jpgOut = await basePipe
+      .clone()
+      .flatten({ background: '#ffffff' })
+      .jpeg({ quality: 90, mozjpeg: true })
+      .toBuffer();
+    if (jpgOut.length > 0) {
+      return `data:image/jpeg;base64,${jpgOut.toString('base64')}`;
+    }
+  } catch (err) {
+    console.warn(
+      '[PickupCardPng] sharp failed (falling back to convert/ffmpeg):',
+      effectiveMime,
+      err instanceof Error ? err.message : err,
+    );
+  }
+
+  return normalizePickupImageDataUrl(rawBuf);
 }
 
 function parseDataUrlImageDimensions(

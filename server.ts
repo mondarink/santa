@@ -149,7 +149,7 @@ import {
   startAutoExcludeLoop,
 } from './server/automation.ts';
 import { renderAnonymizedWaveCirclePngDataUrl } from './server/waveCirclePng.ts';
-import { normalizePickupImageDataUrl } from './server/pickupCardPng.ts';
+import { normalizePickupImageDataUrl, normalizePickupImageDataUrlAsync } from './server/pickupCardPng.ts';
 import {
   analyzeCatalogCoverage,
   matchGiftOffersForRecipient,
@@ -1872,7 +1872,7 @@ async function startServer() {
         });
         return;
       }
-      normalizedQr = normalizePickupImageDataUrl(rawQr);
+      normalizedQr = await normalizePickupImageDataUrlAsync(rawQr);
       if (!normalizedQr) {
         res.status(400).json({
           error: 'Не удалось обработать это изображение — попробуйте обычный скриншот экрана.',
@@ -2448,13 +2448,13 @@ async function startServer() {
     const rawQr = typeof req.body?.qrImage === 'string' ? req.body.qrImage.trim() : '';
     if (
       !rawQr ||
-      !/^data:image\/(png|jpeg|jpg|webp|heic|heif|avif|bmp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(rawQr) ||
-      rawQr.length > 9_000_000
+      !/^data:(?:image\/(?:png|jpeg|jpg|webp|heic|heif|avif|bmp|gif|tiff)|application\/octet-stream)?;base64,[A-Za-z0-9+/=\s]+$/i.test(rawQr) ||
+      rawQr.length > 28_000_000
     ) {
-      res.status(400).json({ error: 'Прикрепите корректное изображение QR / штрих-кода (PNG/JPG/WEBP/HEIC до 6 МБ).' });
+      res.status(400).json({ error: 'Прикрепите корректное изображение QR / штрих-кода (PNG/JPG/WEBP/HEIC до 20 МБ).' });
       return;
     }
-    const normalizedQr = normalizePickupImageDataUrl(rawQr);
+    const normalizedQr = await normalizePickupImageDataUrlAsync(rawQr);
     if (!normalizedQr) {
       res.status(400).json({ error: 'Не удалось распознать изображение — попробуйте другой формат или скриншот.' });
       return;

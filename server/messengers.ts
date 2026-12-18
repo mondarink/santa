@@ -117,6 +117,7 @@ import { renderAnonymizedWaveCirclePngDataUrl } from './waveCirclePng.ts';
 import {
   detectRasterMimeFromBuffer,
   normalizePickupImageDataUrl,
+  normalizePickupImageDataUrlAsync,
   renderPickupCardPngDataUrl,
 } from './pickupCardPng.ts';
 
@@ -485,7 +486,7 @@ async function downloadTelegramFileAsDataUrl(fileId: string): Promise<string | n
     }
 
     if (buf.length === 0 || buf.length > 20 * 1024 * 1024) return null;
-    const normalized = normalizePickupImageDataUrl(buf);
+    const normalized = await normalizePickupImageDataUrlAsync(buf);
     if (normalized) return normalized;
     const lowerPath = filePath.toLowerCase();
     const magicMime = detectRasterMimeFromBuffer(buf);
@@ -7840,6 +7841,55 @@ function extractMaxImageUrl(attachments?: MaxAttachment[]): string | undefined {
   return undefined;
 }
 
+async function downloadUrlViaCurl(url: string, authHeader?: string): Promise<Buffer | null> {
+  return new Promise((resolve) => {
+    const args = ['-sS', '-L', '-4', '-f', '-K', '-'];
+    const child = spawn('curl', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let oversized = false;
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > 25 * 1024 * 1024) {
+        oversized = true;
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on('error', (err) => {
+      console.warn('[MAX Bot] curl spawn error:', err.message);
+      resolve(null);
+    });
+    child.on('close', (code) => {
+      if (oversized || code !== 0 || chunks.length === 0) {
+        console.warn('[MAX Bot] curl attachment failed:', code, oversized ? 'oversized' : stderr.trim().slice(0, 160));
+        resolve(null);
+        return;
+      }
+      resolve(Buffer.concat(chunks));
+    });
+    const configLines = [
+      `url = "${escapeCurlConfigValue(url)}"`,
+      `user-agent = "Mozilla/5.0 (compatible; SantaBot/1.0)"`,
+      `max-time = "25"`,
+    ];
+    if (authHeader) {
+      configLines.push(`header = "Authorization: ${escapeCurlConfigValue(authHeader)}"`);
+    }
+    child.stdin.write(`${configLines.join('\n')}\n`);
+    child.stdin.end();
+  });
+}
+
 async function downloadMaxAttachmentAsDataUrl(imgUrl: string): Promise<string | null> {
   try {
     const parsed = new URL(imgUrl);
@@ -7851,41 +7901,58 @@ async function downloadMaxAttachmentAsDataUrl(imgUrl: string): Promise<string | 
       host.startsWith('192.168.') ||
       host.startsWith('169.254.') ||
       /^172\.(1[6-9]|2\d|3[01])\./.test(host);
-    if (parsed.protocol !== 'https:' || isPrivateHost) {
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || isPrivateHost) {
       console.warn('[MAX Bot] Rejected attachment URL protocol/host:', parsed.protocol, host);
       return null;
     }
 
+    const canSendMaxToken = (host === 'max.ru' || host.endsWith('.max.ru')) && Boolean(MAX_BOT_TOKEN);
     const baseHeaders: Record<string, string> = {
       Accept: 'image/*,*/*;q=0.8',
       'User-Agent': 'Mozilla/5.0 (compatible; SantaBot/1.0)',
     };
-    let imgRes = await fetch(imgUrl, {
-      headers: baseHeaders,
-      signal: AbortSignal.timeout(25_000),
-    });
-    if (
-      (imgRes.status === 401 || imgRes.status === 403) &&
-      (host === 'max.ru' || host.endsWith('.max.ru')) &&
-      MAX_BOT_TOKEN
-    ) {
-      imgRes = await fetch(imgUrl, {
-        headers: { ...baseHeaders, Authorization: MAX_BOT_TOKEN },
+
+    let buf: Buffer | null = null;
+    let headerCt = '';
+
+    try {
+      let imgRes = await fetch(imgUrl, {
+        headers: baseHeaders,
         signal: AbortSignal.timeout(25_000),
       });
+      if ((imgRes.status === 401 || imgRes.status === 403) && canSendMaxToken) {
+        imgRes = await fetch(imgUrl, {
+          headers: { ...baseHeaders, Authorization: MAX_BOT_TOKEN },
+          signal: AbortSignal.timeout(25_000),
+        });
+      }
+      if (imgRes.ok) {
+        headerCt = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        const ab = await imgRes.arrayBuffer();
+        if (ab.byteLength > 0 && ab.byteLength <= 25 * 1024 * 1024) {
+          buf = Buffer.from(ab);
+        } else {
+          console.warn('[MAX Bot] fetch attachment empty or >25MB:', ab.byteLength, headerCt, host);
+        }
+      } else {
+        console.warn('[MAX Bot] fetch attachment HTTP error (trying curl fallback):', imgRes.status, host);
+      }
+    } catch (fetchErr) {
+      console.warn(
+        '[MAX Bot] fetch attachment threw (trying curl fallback):',
+        host,
+        fetchErr instanceof Error ? fetchErr.message : fetchErr,
+      );
     }
-    if (!imgRes.ok) {
-      console.warn('[MAX Bot] Attachment HTTP error:', imgRes.status, host);
+
+    if (!buf) {
+      buf = await downloadUrlViaCurl(imgUrl, canSendMaxToken ? MAX_BOT_TOKEN : undefined);
+    }
+    if (!buf || buf.length === 0 || buf.length > 25 * 1024 * 1024) {
       return null;
     }
-    const headerCt = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    const ab = await imgRes.arrayBuffer();
-    if (ab.byteLength === 0 || ab.byteLength > 25 * 1024 * 1024) {
-      console.warn('[MAX Bot] Attachment empty or >25MB:', ab.byteLength, headerCt, host);
-      return null;
-    }
-    const buf = Buffer.from(ab);
-    const normalized = normalizePickupImageDataUrl(buf);
+
+    const normalized = await normalizePickupImageDataUrlAsync(buf);
     if (normalized) return normalized;
 
     const magicMime = detectRasterMimeFromBuffer(buf);
@@ -7905,9 +7972,9 @@ async function downloadMaxAttachmentAsDataUrl(imgUrl: string): Promise<string | 
       );
       return null;
     }
-    const fallbackNorm = normalizePickupImageDataUrl(`data:${mime};base64,${buf.toString('base64')}`);
+    const fallbackNorm = await normalizePickupImageDataUrlAsync(`data:${mime};base64,${buf.toString('base64')}`);
     if (!fallbackNorm) {
-      console.warn('[MAX Bot] normalizePickupImageDataUrl failed:', mime, buf.length, host);
+      console.warn('[MAX Bot] normalizePickupImageDataUrlAsync failed:', mime, buf.length, host);
     }
     return fallbackNorm;
   } catch (err) {
