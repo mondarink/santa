@@ -5,12 +5,16 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Gift,
   KeyRound,
   MapPin,
+  PackageCheck,
   Plus,
+  QrCode,
   RefreshCw,
   ShieldCheck,
   Trash2,
+  Truck,
   UserCheck,
   Users,
   X,
@@ -219,9 +223,53 @@ export function OverviewPlaybook({
     (p) => p.giftStatus !== 'pending' && !(p.giftStatus === 'issue' && !p.orderMarketplace),
   ).length;
   const arrivedCount = activeMain.filter((p) =>
-    ['arrived_pvz', 'pickup_day_chosen', 'code_sent', 'picked_up'].includes(p.giftStatus),
+    ['arrived_pvz', 'pickup_day_chosen', 'code_sent', 'ready_for_pickup', 'picked_up'].includes(
+      p.giftStatus,
+    ),
   ).length;
   const pickedUpCount = activeMain.filter((p) => p.giftStatus === 'picked_up').length;
+  const canPickUpNowCount = activeMain.filter(
+    (p) => p.giftStatus === 'code_sent' || p.giftStatus === 'ready_for_pickup',
+  ).length;
+  const waitingCodeInPvzList = activeMain.filter(
+    (p) => p.giftStatus === 'arrived_pvz' || p.giftStatus === 'pickup_day_chosen',
+  );
+  const waitingCodeInPvzCount = waitingCodeInPvzList.length;
+  const inSafeWaitingUnlockCount = waitingCodeInPvzList.filter((p) =>
+    Boolean(p.waveCodeSubmittedAt),
+  ).length;
+  const waitingPhotoOrDayCount = waitingCodeInPvzCount - inSafeWaitingUnlockCount;
+  const inTransitCount = activeMain.filter((p) => p.giftStatus === 'ordered').length;
+  const notOrderedCount = activeMain.filter(
+    (p) => p.giftStatus === 'pending' || (p.giftStatus === 'issue' && !p.orderMarketplace),
+  ).length;
+  const issueWithOrderCount = activeMain.filter(
+    (p) => p.giftStatus === 'issue' && Boolean(p.orderMarketplace),
+  ).length;
+
+  const pickedPct =
+    activeMain.length > 0 ? Math.round((pickedUpCount / activeMain.length) * 100) : 0;
+  const canPickUpOrDoneCount = pickedUpCount + canPickUpNowCount;
+  const canPickUpOrDonePct =
+    activeMain.length > 0 ? Math.round((canPickUpOrDoneCount / activeMain.length) * 100) : 0;
+
+  const svetlyPickedUp = activeMain.filter(
+    (p) => p.district === 'svetly' && p.giftStatus === 'picked_up',
+  ).length;
+  const preobrazPickedUp = activeMain.filter(
+    (p) => p.district === 'preobrazhensky' && p.giftStatus === 'picked_up',
+  ).length;
+  const svetlyCanPickUp = activeMain.filter(
+    (p) =>
+      p.district === 'svetly' &&
+      (p.giftStatus === 'code_sent' || p.giftStatus === 'ready_for_pickup'),
+  ).length;
+  const preobrazCanPickUp = activeMain.filter(
+    (p) =>
+      p.district === 'preobrazhensky' &&
+      (p.giftStatus === 'code_sent' || p.giftStatus === 'ready_for_pickup'),
+  ).length;
+
   const anyPaired = DISTRICT_IDS.some((d) => Boolean(settings.districts?.[d]?.pairedAt));
 
   const waveStats = (() => {
@@ -234,6 +282,8 @@ export function OverviewPlaybook({
     }
     let fullyOrdered = 0;
     let fullyArrived = 0;
+    let fullyUnlocked = 0;
+    let fullyPickedUp = 0;
     for (const members of activeWaves.values()) {
       const okOrdered =
         members.length > 0 &&
@@ -250,11 +300,28 @@ export function OverviewPlaybook({
       const okArrived =
         members.length > 0 &&
         members.every((m) =>
-          ['arrived_pvz', 'pickup_day_chosen', 'code_sent', 'picked_up'].includes(m.giftStatus),
+          ['arrived_pvz', 'pickup_day_chosen', 'code_sent', 'ready_for_pickup', 'picked_up'].includes(
+            m.giftStatus,
+          ),
         );
       if (okArrived) fullyArrived += 1;
+
+      const okUnlocked =
+        members.length > 0 &&
+        members.every(
+          (m) =>
+            Boolean(m.waveUnlockedAt) ||
+            m.giftStatus === 'code_sent' ||
+            m.giftStatus === 'ready_for_pickup' ||
+            m.giftStatus === 'picked_up',
+        );
+      if (okUnlocked) fullyUnlocked += 1;
+
+      const okPickedUp =
+        members.length > 0 && members.every((m) => m.giftStatus === 'picked_up');
+      if (okPickedUp) fullyPickedUp += 1;
     }
-    return { total: activeWaves.size, fullyOrdered, fullyArrived };
+    return { total: activeWaves.size, fullyOrdered, fullyArrived, fullyUnlocked, fullyPickedUp };
   })();
 
   const toggleDistrictRegistration = async (d: DistrictId) => {
@@ -369,6 +436,215 @@ export function OverviewPlaybook({
             {hasAttentionItems ? 'Нажмите, чтобы посмотреть детали' : 'Список пуст — открыть'}
           </div>
         </button>
+      </section>
+
+      {/* Gift Pickup Funnel & Live Counters */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <PackageCheck className="w-4 h-4 text-emerald-600" />
+              <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                Счётчик выдачи подарков
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              {anyPaired
+                ? `Забрали ${pickedUpCount} из ${activeMain.length} (${pickedPct}%) · Уже можно забирать или забрали: ${canPickUpOrDoneCount} (${canPickUpOrDonePct}%)`
+                : 'Появится прогресс сразу после жеребьёвки и заказов'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('pickup')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+            >
+              Заказы и коды
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Stacked Progress Bar */}
+        {activeMain.length > 0 && (
+          <div
+            className="h-3 w-full rounded-full overflow-hidden bg-slate-100 flex"
+            aria-label="Распределение подарков по этапам"
+          >
+            {pickedUpCount > 0 && (
+              <div
+                style={{ width: `${(pickedUpCount / activeMain.length) * 100}%` }}
+                className="bg-emerald-500 transition-all"
+                title={`Уже забрали: ${pickedUpCount}`}
+              />
+            )}
+            {canPickUpNowCount > 0 && (
+              <div
+                style={{ width: `${(canPickUpNowCount / activeMain.length) * 100}%` }}
+                className="bg-sky-500 transition-all"
+                title={`Можно забирать (код открыт): ${canPickUpNowCount}`}
+              />
+            )}
+            {waitingCodeInPvzCount > 0 && (
+              <div
+                style={{ width: `${(waitingCodeInPvzCount / activeMain.length) * 100}%` }}
+                className="bg-amber-400 transition-all"
+                title={`В ПВЗ — ждёт код / круг: ${waitingCodeInPvzCount}`}
+              />
+            )}
+            {inTransitCount > 0 && (
+              <div
+                style={{ width: `${(inTransitCount / activeMain.length) * 100}%` }}
+                className="bg-indigo-400 transition-all"
+                title={`Едет в ПВЗ: ${inTransitCount}`}
+              />
+            )}
+            {issueWithOrderCount > 0 && (
+              <div
+                style={{ width: `${(issueWithOrderCount / activeMain.length) * 100}%` }}
+                className="bg-rose-500 transition-all"
+                title={`Проблема с выдачей: ${issueWithOrderCount}`}
+              />
+            )}
+          </div>
+        )}
+
+        {/* 5-Stage Breakdown Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <button
+            type="button"
+            onClick={() => onNavigate('pickup')}
+            className="text-left p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/45 hover:bg-emerald-50/80 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-emerald-900">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                Уже забрали
+              </span>
+              <span className="text-[11px] font-bold text-emerald-700 tabular-nums">
+                {pickedPct}%
+              </span>
+            </div>
+            <div className="mt-1.5 text-2xl font-bold text-emerald-800 tabular-nums">
+              {pickedUpCount}
+            </div>
+            <div className="mt-1 text-[11px] text-emerald-800/80 tabular-nums">
+              Светлый: {svetlyPickedUp} · Преобр.: {preobrazPickedUp}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('pickup')}
+            className="text-left p-3.5 rounded-xl border border-sky-200 bg-sky-50/45 hover:bg-sky-50/80 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-sky-900">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-sky-500 shrink-0" />
+                Можно забирать
+              </span>
+              <QrCode className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+            </div>
+            <div className="mt-1.5 text-2xl font-bold text-sky-800 tabular-nums">
+              {canPickUpNowCount}
+            </div>
+            <div className="mt-1 text-[11px] text-sky-900/80 tabular-nums">
+              Код открыт · Св.: {svetlyCanPickUp} · Пр.: {preobrazCanPickUp}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('pairing')}
+            className="text-left p-3.5 rounded-xl border border-amber-200 bg-amber-50/45 hover:bg-amber-50/80 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-amber-950">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+                В ПВЗ (ждёт код)
+              </span>
+              <Gift className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            </div>
+            <div className="mt-1.5 text-2xl font-bold text-amber-800 tabular-nums">
+              {waitingCodeInPvzCount}
+            </div>
+            <div className="mt-1 text-[11px] text-amber-900/85 tabular-nums">
+              В сейфе: {inSafeWaitingUnlockCount} · Ждут скрин/день: {waitingPhotoOrDayCount}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('pickup')}
+            className="text-left p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/40 hover:bg-indigo-50/75 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-indigo-950">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-indigo-400 shrink-0" />
+                Едет в ПВЗ
+              </span>
+              <Truck className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+            </div>
+            <div className="mt-1.5 text-2xl font-bold text-indigo-900 tabular-nums">
+              {inTransitCount}
+            </div>
+            <div className="mt-1 text-[11px] text-indigo-900/80 tabular-nums">
+              Всего доехало в ПВЗ: {arrivedCount}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('participants')}
+            className="text-left p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 hover:bg-slate-100/80 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-700">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-slate-400 shrink-0" />
+                Не заказано
+              </span>
+              {issueWithOrderCount > 0 && (
+                <span className="text-[11px] font-semibold text-rose-600 tabular-nums">
+                  проблем: {issueWithOrderCount}
+                </span>
+              )}
+            </div>
+            <div className="mt-1.5 text-2xl font-bold text-slate-800 tabular-nums">
+              {notOrderedCount}
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
+              Осталось получить: {Math.max(0, activeMain.length - pickedUpCount)}
+            </div>
+          </button>
+        </div>
+
+        {/* Wave Progress Footer */}
+        {anyPaired && waveStats.total > 0 && (
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span>
+                Кругов всего: <strong className="text-slate-900">{waveStats.total}</strong>
+              </span>
+              <span>
+                Все в ПВЗ: <strong className="text-amber-700">{waveStats.fullyArrived}</strong>
+              </span>
+              <span>
+                Коды открыты: <strong className="text-sky-700">{waveStats.fullyUnlocked}</strong>
+              </span>
+              <span>
+                Все забрали: <strong className="text-emerald-700">{waveStats.fullyPickedUp}</strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('pairing')}
+              className="text-xs font-semibold text-orange-700 hover:underline"
+            >
+              Подробнее по кругам →
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Registration & Quick Actions Bar */}
