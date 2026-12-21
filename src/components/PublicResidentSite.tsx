@@ -98,10 +98,10 @@ const PVZ_ARRIVAL_START_MS = new Date('2026-12-12T10:00:00+07:00').getTime();
 const PVZ_ARRIVAL_LEGACY_END_MS = new Date('2026-12-21T21:00:00+07:00').getTime();
 const PVZ_ARRIVAL_ANCHOR_MS = new Date('2026-12-15T23:30:00+07:00').getTime();
 const PVZ_ARRIVAL_ANCHOR_COUNT = 39;
-const PVZ_ARRIVAL_END_MS = new Date('2026-12-25T21:00:00+07:00').getTime();
+const PVZ_ARRIVAL_END_MS = new Date('2026-12-23T21:00:00+07:00').getTime();
 const PICKUP_STAGE_SWITCH_MS = new Date('2026-12-19T18:00:00+07:00').getTime();
 const AUTO_EXCLUDE_FALLBACK_MS = new Date('2026-12-15T23:59:00+07:00').getTime();
-const EXCHANGE_END_MS = new Date('2026-12-27T21:00:00+07:00').getTime();
+const EXCHANGE_END_MS = new Date('2026-12-25T21:00:00+07:00').getTime();
 
 const VIRTUAL_POOL_BASE = 100;
 const KRAT_OFFSET_MS = 7 * 3600_000;
