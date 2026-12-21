@@ -78,6 +78,7 @@ import {
   saveSettings,
   setOrderedAtForTest,
   setParticipantEarlyRescueState,
+  setParticipantEmergencyPhone,
   setWaveGroupDatesAdmin,
   unlockWaveMembers,
   updateGiftOrderEta,
@@ -784,6 +785,25 @@ async function startServer() {
       (dSettings ? dSettings.pairedAt : settings.pairedAt) ||
       (row.is_test && row.assigned_recipient_id ? row.registered_at : null);
 
+    const waveHasEarlyRescue = Boolean(
+      row.wave_group_id &&
+        allRows.some(
+          (m) =>
+            m.wave_group_id === row.wave_group_id &&
+            !m.is_excluded &&
+            !m.is_reserve_santa &&
+            Boolean(m.early_rescue_state),
+        ),
+    );
+    const emergencyPhoneRequested = Boolean(
+      waveHasEarlyRescue &&
+        !row.emergency_phone &&
+        recRow &&
+        !recRow.is_excluded &&
+        !recRow.covered_by_reserve_id &&
+        (recRow.gift_status === 'ordered' || recRow.gift_status === 'not_ordered'),
+    );
+
     const payload: NeighborLookupResponse = {
       participant: {
         id: row.id,
@@ -844,6 +864,14 @@ async function startServer() {
         freshCodeRequestedAt: row.fresh_code_requested_at ?? null,
         santaThanksSent: (row.wave_reminded_mask ?? '').split(',').includes('santa_thanks_sent'),
         prePickupVerified: (row.wave_reminded_mask ?? '').split(',').includes('pvz_paid_ok'),
+        botBlockedAt: row.bot_blocked_at ?? null,
+        botBlockedChannel:
+          row.bot_blocked_channel === 'max' || row.bot_blocked_channel === 'telegram'
+            ? row.bot_blocked_channel
+            : null,
+        botBlockedReason: row.bot_blocked_reason ?? null,
+        emergencyPhone: row.emergency_phone ?? null,
+        emergencyPhoneRequested,
         isTest: Boolean(row.is_test),
       },
       recipient: recRow
@@ -2024,6 +2052,43 @@ async function startServer() {
       return;
     }
     res.json({ ok: true });
+  });
+
+  app.post('/api/public/emergency-phone', async (req, res) => {
+    const row = await authenticateResident(req, res);
+    if (!row) return;
+
+    if (row.is_excluded) {
+      res.status(403).json({ error: 'Ваше участие аннулировано организатором.' });
+      return;
+    }
+
+    const rawPhone = String(req.body?.phone ?? '').trim();
+    const digits = rawPhone.replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 15) {
+      res.status(400).json({ error: 'Укажите корректный номер телефона (минимум 10 цифр).' });
+      return;
+    }
+
+    let normalized = rawPhone.slice(0, 32);
+    if (digits.length === 11 && (digits.startsWith('7') || digits.startsWith('8'))) {
+      const d = digits.slice(1);
+      normalized = `+7 ${d.slice(0, 3)} ${d.slice(3, 6)}-${d.slice(6, 8)}-${d.slice(8, 10)}`;
+    } else if (digits.length === 10) {
+      normalized = `+7 ${digits.slice(0, 3)} ${digits.slice(3, 6)}-${digits.slice(6, 8)}-${digits.slice(8, 10)}`;
+    }
+
+    await setParticipantEmergencyPhone(row.id, normalized);
+
+    if (!row.is_test) {
+      const recRow = await resolveRecipientRowForSanta(row);
+      void notifyAdminTelegram(
+        `📱 Экстренный телефон (из ЛК) от ${row.nick}: ${normalized}` +
+          (recRow ? ` (подарок для ${recRow.nick})` : ''),
+      ).catch(() => {});
+    }
+
+    res.json({ ok: true, emergencyPhone: normalized });
   });
 
   // ---- ADMIN AUTH ENDPOINTS ----

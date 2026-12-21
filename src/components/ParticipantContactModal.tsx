@@ -138,6 +138,29 @@ export function ParticipantContactButtons({
           <span className="text-[11px] text-slate-400 whitespace-nowrap">нет бота</span>
         )
       )}
+
+      {participant.botBlockedAt && (
+        <span
+          title={
+            participant.botBlockedReason
+              ? `Бот ${participant.botBlockedChannel === 'max' ? 'MAX' : 'Telegram'} заблокирован: ${participant.botBlockedReason}`
+              : `Бот ${participant.botBlockedChannel === 'max' ? 'MAX' : 'Telegram'} заблокирован`
+          }
+          className="inline-flex items-center px-1.5 py-0.5 rounded-md border border-red-200 bg-red-50 text-red-700 text-[10px] font-bold whitespace-nowrap"
+        >
+          Бот заблокирован
+        </span>
+      )}
+
+      {participant.emergencyPhone && (
+        <a
+          href={`tel:${participant.emergencyPhone.replace(/[^\d+]/g, '')}`}
+          title="Экстренный телефон для организатора"
+          className="inline-flex items-center px-1.5 py-0.5 rounded-md border border-amber-200 bg-amber-50 text-amber-800 text-[10px] font-semibold whitespace-nowrap hover:bg-amber-100"
+        >
+          Экстр. тел.: {participant.emergencyPhone}
+        </a>
+      )}
     </div>
   );
 }

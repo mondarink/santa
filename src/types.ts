@@ -61,6 +61,10 @@ export interface Participant {
   pvzStorageDeadlineDate?: string | null;
   pvzStorageDeadlineSource?: 'exact' | 'estimated' | null;
   earlyRescueState?: string | null;
+  botBlockedAt?: string | null;
+  botBlockedChannel?: MessengerChannel | null;
+  botBlockedReason?: string | null;
+  emergencyPhone?: string | null;
   isTest?: boolean;
   isDemo?: boolean;
 }
@@ -319,6 +323,11 @@ export interface NeighborLookupResponse {
     pvzStorageDeadlineDate?: string | null;
     pvzStorageDeadlineSource?: 'exact' | 'estimated' | null;
     earlyRescueState?: string | null;
+    botBlockedAt?: string | null;
+    botBlockedChannel?: MessengerChannel | null;
+    botBlockedReason?: string | null;
+    emergencyPhone?: string | null;
+    emergencyPhoneRequested?: boolean;
     santaThanksSent?: boolean;
     prePickupVerified?: boolean;
     isTest?: boolean;

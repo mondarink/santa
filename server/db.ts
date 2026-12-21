@@ -82,6 +82,10 @@ export interface ParticipantRow {
   pvz_storage_deadline_date: string | null;
   pvz_storage_deadline_source: string | null;
   early_rescue_state: string | null;
+  bot_blocked_at: string | null;
+  bot_blocked_channel: string | null;
+  bot_blocked_reason: string | null;
+  emergency_phone: string | null;
   code_sent_at: string | null;
   picked_up_at: string | null;
   is_test: number | boolean;
@@ -204,6 +208,13 @@ function mapParticipant(row: ParticipantRow): Participant {
         ? row.pvz_storage_deadline_source
         : null,
     earlyRescueState: row.early_rescue_state ?? null,
+    botBlockedAt: row.bot_blocked_at ?? null,
+    botBlockedChannel:
+      row.bot_blocked_channel === 'max' || row.bot_blocked_channel === 'telegram'
+        ? row.bot_blocked_channel
+        : null,
+    botBlockedReason: row.bot_blocked_reason ?? null,
+    emergencyPhone: row.emergency_phone ?? null,
     isTest: Boolean(row.is_test),
     registeredAt: row.registered_at,
     isDemo: Boolean(row.is_demo),
@@ -423,6 +434,10 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS pvz_storage_deadline_date TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS pvz_storage_deadline_source TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS early_rescue_state TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS bot_blocked_at TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS bot_blocked_channel TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS bot_blocked_reason TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS emergency_phone TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS code_sent_at TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS picked_up_at TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS is_test INTEGER NOT NULL DEFAULT 0;
@@ -659,6 +674,10 @@ export async function initDatabase(): Promise<void> {
       'pvz_storage_deadline_date TEXT',
       'pvz_storage_deadline_source TEXT',
       'early_rescue_state TEXT',
+      'bot_blocked_at TEXT',
+      'bot_blocked_channel TEXT',
+      'bot_blocked_reason TEXT',
+      'emergency_phone TEXT',
       'code_sent_at TEXT',
       'picked_up_at TEXT',
       'is_test INTEGER NOT NULL DEFAULT 0',
@@ -1539,8 +1558,15 @@ export async function applyTransferredGiftState(params: {
   orderMarketplace: string | null;
   orderPvzAddress: string | null;
   coveredByReserveId: string | null;
+  pvzArrivedAt?: string | null;
+  pvzStorageDeadlineDate?: string | null;
+  pvzStorageDeadlineSource?: string | null;
 }): Promise<void> {
   const preserveWaveVote = params.giftStatus === 'arrived_pvz';
+  const hasPvzMeta =
+    params.pvzArrivedAt !== undefined ||
+    params.pvzStorageDeadlineDate !== undefined ||
+    params.pvzStorageDeadlineSource !== undefined;
   if (DB_ENGINE === 'postgres') {
     await getPg().query(
       `UPDATE participants
@@ -1548,6 +1574,9 @@ export async function applyTransferredGiftState(params: {
            order_marketplace = $2,
            order_pvz_address = $3,
            covered_by_reserve_id = $4,
+           pvz_arrived_at = CASE WHEN $7 THEN $8 ELSE pvz_arrived_at END,
+           pvz_storage_deadline_date = CASE WHEN $7 THEN $9 ELSE pvz_storage_deadline_date END,
+           pvz_storage_deadline_source = CASE WHEN $7 THEN $10 ELSE pvz_storage_deadline_source END,
            pickup_target_date = CASE WHEN $6 THEN wave_agreed_date ELSE NULL END,
            pickup_day_label = CASE WHEN $6 THEN pickup_day_label ELSE NULL END,
            pickup_code_text = NULL,
@@ -1571,10 +1600,15 @@ export async function applyTransferredGiftState(params: {
         params.coveredByReserveId,
         params.recipientId,
         preserveWaveVote,
+        hasPvzMeta,
+        params.pvzArrivedAt ?? null,
+        params.pvzStorageDeadlineDate ?? null,
+        params.pvzStorageDeadlineSource ?? null,
       ],
     );
   } else {
     const keepInt = preserveWaveVote ? 1 : 0;
+    const metaInt = hasPvzMeta ? 1 : 0;
     getSqlite()
       .prepare(
         `UPDATE participants
@@ -1582,6 +1616,9 @@ export async function applyTransferredGiftState(params: {
              order_marketplace = ?,
              order_pvz_address = ?,
              covered_by_reserve_id = ?,
+             pvz_arrived_at = CASE WHEN ? = 1 THEN ? ELSE pvz_arrived_at END,
+             pvz_storage_deadline_date = CASE WHEN ? = 1 THEN ? ELSE pvz_storage_deadline_date END,
+             pvz_storage_deadline_source = CASE WHEN ? = 1 THEN ? ELSE pvz_storage_deadline_source END,
              pickup_target_date = CASE WHEN ? = 1 THEN wave_agreed_date ELSE NULL END,
              pickup_day_label = CASE WHEN ? = 1 THEN pickup_day_label ELSE NULL END,
              pickup_code_text = NULL,
@@ -1605,6 +1642,12 @@ export async function applyTransferredGiftState(params: {
         params.orderMarketplace,
         params.orderPvzAddress,
         params.coveredByReserveId,
+        metaInt,
+        params.pvzArrivedAt ?? null,
+        metaInt,
+        params.pvzStorageDeadlineDate ?? null,
+        metaInt,
+        params.pvzStorageDeadlineSource ?? null,
         keepInt,
         keepInt,
         keepInt,
@@ -2846,6 +2889,70 @@ export async function bindParticipantChats(params: {
         )
         .run(params.maxChatId, params.maxDisplayName ?? null, params.id);
     }
+  }
+}
+
+export async function setParticipantBotBlocked(
+  id: string,
+  channel: MessengerChannel,
+  reason: string,
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const cleanReason = reason.trim().slice(0, 180);
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET bot_blocked_at = COALESCE(bot_blocked_at, $1),
+           bot_blocked_channel = $2,
+           bot_blocked_reason = $3
+       WHERE id = $4`,
+      [nowIso, channel, cleanReason, id],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET bot_blocked_at = COALESCE(bot_blocked_at, ?),
+             bot_blocked_channel = ?,
+             bot_blocked_reason = ?
+         WHERE id = ?`,
+      )
+      .run(nowIso, channel, cleanReason, id);
+  }
+}
+
+export async function clearParticipantBotBlocked(id: string): Promise<void> {
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET bot_blocked_at = NULL,
+           bot_blocked_channel = NULL,
+           bot_blocked_reason = NULL
+       WHERE id = $1 AND bot_blocked_at IS NOT NULL`,
+      [id],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET bot_blocked_at = NULL,
+             bot_blocked_channel = NULL,
+             bot_blocked_reason = NULL
+         WHERE id = ? AND bot_blocked_at IS NOT NULL`,
+      )
+      .run(id);
+  }
+}
+
+export async function setParticipantEmergencyPhone(
+  id: string,
+  phone: string | null,
+): Promise<void> {
+  const clean = phone ? phone.trim().slice(0, 32) : null;
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(`UPDATE participants SET emergency_phone = $1 WHERE id = $2`, [clean, id]);
+  } else {
+    getSqlite().prepare(`UPDATE participants SET emergency_phone = ? WHERE id = ?`).run(clean, id);
   }
 }
 

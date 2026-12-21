@@ -7,6 +7,7 @@ import { sendNotification as sendWebPushNotification } from 'web-push';
 import {
   appendWaveRemindedToken,
   clearFreshCodeRequestedAndSave,
+  clearParticipantBotBlocked,
   clearWaveGroupForSolo,
   createNotificationRecord,
   deletePushSubscriptionByEndpoint,
@@ -43,7 +44,9 @@ import {
   savePendingEscrowCode,
   saveTelegramUsernameChatId,
   setAwaitingBotInput,
+  setParticipantBotBlocked,
   setParticipantEarlyRescueState,
+  setParticipantEmergencyPhone,
   setParticipantWaveVote,
   setRecipientPickupDay,
   setSantaRemindedDay,
@@ -720,6 +723,49 @@ export interface SendTelegramTextDetailedResult {
   rawError?: string;
 }
 
+function isTelegramBotBlockError(status: number, rawError: string): boolean {
+  return status === 403 && /bot was blocked|user is deactivated|chat not found/i.test(rawError);
+}
+
+function isMaxBotBlockError(status: number, rawError: string): boolean {
+  return status === 403 && /chat\.denied|dialog\.suspended|blocked|forbidden/i.test(rawError);
+}
+
+async function markChatBlocked(
+  channel: 'telegram' | 'max',
+  chatId: string,
+  reason: string,
+): Promise<void> {
+  const rows =
+    channel === 'telegram'
+      ? await getParticipantsByTelegramChatId(chatId)
+      : await getParticipantsByMaxChatId(chatId);
+  for (const row of rows) {
+    if (!row.bot_blocked_at || row.bot_blocked_channel !== channel) {
+      await setParticipantBotBlocked(row.id, channel, reason);
+    }
+  }
+}
+
+async function clearChatBlocked(
+  channel: 'telegram' | 'max',
+  chatId: string,
+  forceAll = false,
+): Promise<void> {
+  const rows =
+    channel === 'telegram'
+      ? await getParticipantsByTelegramChatId(chatId)
+      : await getParticipantsByMaxChatId(chatId);
+  for (const row of rows) {
+    if (
+      row.bot_blocked_at &&
+      (forceAll || !row.bot_blocked_channel || row.bot_blocked_channel === channel)
+    ) {
+      await clearParticipantBotBlocked(row.id);
+    }
+  }
+}
+
 export async function sendTelegramTextDetailed(
   chatId: string,
   text: string,
@@ -752,6 +798,9 @@ export async function sendTelegramTextDetailed(
     );
     if (!res.ok) {
       console.error(`[Telegram Bot] sendMessage HTTP ${res.status}: ${res.text.slice(0, 200)}`);
+      if (isTelegramBotBlockError(res.status, res.text)) {
+        void markChatBlocked('telegram', chatId, `HTTP ${res.status}: ${res.text.slice(0, 140)}`).catch(() => {});
+      }
       return {
         ok: false,
         status: res.status,
@@ -759,6 +808,7 @@ export async function sendTelegramTextDetailed(
         rawError: res.text.slice(0, 300),
       };
     }
+    void clearChatBlocked('telegram', chatId).catch(() => {});
 
     let messageId: number | undefined;
     let hasWebPagePreview = false;
@@ -885,8 +935,12 @@ async function sendTelegramPhotoBuffer(
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
         console.error(`[Telegram Bot] sendPhoto HTTP ${res.status}: ${errText.slice(0, 250)}`);
+        if (isTelegramBotBlockError(res.status, errText)) {
+          void markChatBlocked('telegram', chatId, `HTTP ${res.status}: ${errText.slice(0, 140)}`).catch(() => {});
+        }
         return false;
       }
+      void clearChatBlocked('telegram', chatId).catch(() => {});
       return true;
     } catch (err) {
       console.error('[Telegram Bot] sendPhoto fetch error:', err);
@@ -938,9 +992,13 @@ async function sendTelegramPhotoBuffer(
         const status = idx >= 0 ? Number(stdout.slice(idx + 1).trim()) || 0 : 0;
         if (status < 200 || status >= 300) {
           console.error(`[Telegram Bot] sendPhoto HTTP ${status}: ${bodyText.slice(0, 250)}`);
+          if (isTelegramBotBlockError(status, bodyText)) {
+            void markChatBlocked('telegram', chatId, `HTTP ${status}: ${bodyText.slice(0, 140)}`).catch(() => {});
+          }
           resolve(false);
           return;
         }
+        void clearChatBlocked('telegram', chatId).catch(() => {});
         resolve(true);
       });
       child.stdin.write(`url = "${escapeCurlConfigValue(url)}"\nmax-time = "25"\n`);
@@ -1080,11 +1138,17 @@ async function sendMaxPhotoDataUrl(
         payload,
         15,
       );
-      if (res.ok) return true;
+      if (res.ok) {
+        void clearChatBlocked('max', chatOrUserId).catch(() => {});
+        return true;
+      }
       if (res.status === 400 && res.text.includes('attachment.not.ready') && attempt < delays.length - 1) {
         continue;
       }
       console.error(`[MAX Bot] sendPhoto HTTP ${res.status}: ${res.text.slice(0, 220)}`);
+      if (isMaxBotBlockError(res.status, res.text)) {
+        void markChatBlocked('max', chatOrUserId, `HTTP ${res.status}: ${res.text.slice(0, 140)}`).catch(() => {});
+      }
       return false;
     }
     return false;
@@ -1119,6 +1183,11 @@ export async function sendMaxText(
     );
     if (!res.ok) {
       console.error(`[MAX Bot] sendMessage HTTP ${res.status}: ${res.text.slice(0, 200)}`);
+      if (isMaxBotBlockError(res.status, res.text)) {
+        void markChatBlocked('max', chatOrUserId, `HTTP ${res.status}: ${res.text.slice(0, 140)}`).catch(() => {});
+      }
+    } else {
+      void clearChatBlocked('max', chatOrUserId).catch(() => {});
     }
     return res.ok;
   } catch (err) {
@@ -1580,6 +1649,15 @@ export async function notifyParticipant(params: {
     }),
   ]);
   if (pushTimer) clearTimeout(pushTimer);
+
+  if (deliveredTelegram || deliveredMax) {
+    if (row.bot_blocked_at) {
+      const successChannel = deliveredTelegram ? 'telegram' : 'max';
+      if (!row.bot_blocked_channel || row.bot_blocked_channel === successChannel) {
+        await clearParticipantBotBlocked(row.id).catch(() => {});
+      }
+    }
+  }
 
   return { deliveredTelegram, deliveredMax, deliveredPush };
 }
@@ -5395,6 +5473,58 @@ export async function triggerPvzEarlyRescue(
     }
   }
 
+  // Transparently notify the entire circle and request emergency phone from any delayed Santa(s)
+  const notifiedIds = new Set<string>([rec.id]);
+  if (santaC) notifiedIds.add(santaC.id);
+  const delayedSantasRequested: string[] = [];
+
+  if (rec.wave_group_id) {
+    const waveMembers = await getParticipantsByWaveGroupId(rec.wave_group_id);
+    const waveById = new Map(waveMembers.map((m) => [m.id, m]));
+    for (const member of waveMembers) {
+      if (member.is_excluded || member.is_reserve_santa) continue;
+      const outRec = member.assigned_recipient_id ? waveById.get(member.assigned_recipient_id) : undefined;
+      const isDelayedSender = Boolean(
+        outRec &&
+          !outRec.is_excluded &&
+          !outRec.covered_by_reserve_id &&
+          (outRec.gift_status === 'ordered' || outRec.gift_status === 'not_ordered'),
+      );
+
+      if (isDelayedSender && outRec) {
+        delayedSantasRequested.push(member.nick);
+        const needPhone = !member.emergency_phone;
+        const alreadySentBase = notifiedIds.has(member.id);
+        await notifyParticipant({
+          participantId: member.id,
+          title: needPhone
+            ? `📱 В вашем кругу досрочная выдача — оставьте экстренный телефон`
+            : `ℹ️ В вашем кругу запущена досрочная выдача`,
+          body:
+            (alreadySentBase ? '' : `У одного из участников вашего круга истекает срок хранения подарка (до ${deadlineShort}, осталось ${daysLeftText}). Чтобы посылка не уехала обратно на склад, система открывает досрочную выдачу.\n\n`) +
+            `Ваш подарок для ${outRec.nick} сейчас ещё в пути, поэтому мы предупреждаем всех участников круга о ситуации.` +
+            (needPhone
+              ? `\n\nЧтобы не было риска задержки или недоразумений, пожалуйста, оставьте свой номер телефона строго для организатора (соседям он НЕ показывается). Также можно указать его в личном кабинете на сайте santa.cuddle.su.`
+              : `\n\nВаш контакт для экстренной связи уже сохранён у организатора — спасибо! Как только посылка для ${outRec.nick} приедет в ПВЗ, сразу отправьте свежий скриншот QR / штрих-кода.`),
+          buttons: needPhone
+            ? [[{ text: '📱 Оставить телефон для связи', action: 'santa_send_emergency_phone' }]]
+            : MAIN_MENU_BUTTONS,
+        });
+        notifiedIds.add(member.id);
+      } else if (!notifiedIds.has(member.id)) {
+        await notifyParticipant({
+          participantId: member.id,
+          title: `ℹ️ В вашем кругу досрочная выдача (до ${deadlineShort})`,
+          body:
+            `У одного из подарков в вашем кругу истекает срок хранения (осталось ${daysLeftText}), поэтому система запустила досрочную выдачу, чтобы посылка не уехала обратно.\n\n` +
+            `Участник, чей подарок ещё едет в ПВЗ, предупреждён — организатор держит обмен на контроле и запрашивает экстренный контакт для связи.`,
+          buttons: MAIN_MENU_BUTTONS,
+        });
+        notifiedIds.add(member.id);
+      }
+    }
+  }
+
   if (!rec.is_test && !santaC?.is_test) {
     void notifyAdminTelegram(
       `🚨 АВТО-СПАСЕНИЕ ПВЗ (${daysLeftText}, до ${deadlineShort}): ${rec.nick}\n` +
@@ -5405,7 +5535,10 @@ export async function triggerPvzEarlyRescue(
             : mode === 'pledge_required'
               ? `подписка-обязательство (ждём посылку для ${recOutgoing?.nick})`
               : 'свой код уже сдан — прямая выдача'
-        }`,
+        }` +
+        (delayedSantasRequested.length > 0
+          ? `\n• Запрошен экстр. телефон у: ${delayedSantasRequested.join(', ')}`
+          : ''),
       ADMIN_CONTROL_BUTTONS,
     ).catch(() => {});
   }
@@ -5559,6 +5692,64 @@ export async function runPvzStorageMonitorTick(): Promise<void> {
       }
     }
   }
+
+  // 3) Check waves where a participant blocked the bot and still hasn't delivered while other gifts expire soon
+  const wavesMap = new Map<string, ParticipantRow[]>();
+  for (const r of allRows) {
+    if (r.is_test || r.is_excluded || r.is_reserve_santa || !r.wave_group_id) continue;
+    const list = wavesMap.get(r.wave_group_id) ?? [];
+    list.push(r);
+    wavesMap.set(r.wave_group_id, list);
+  }
+
+  for (const members of wavesMap.values()) {
+    if (members.length < 2) continue;
+    let minDaysLeft: number | null = null;
+    let minDeadlineDate = '';
+    for (const m of members) {
+      if (m.gift_status !== 'arrived_pvz' && m.gift_status !== 'pickup_day_chosen') continue;
+      if (m.pvz_storage_deadline_source !== 'exact' && !m.pvz_arrived_at) continue;
+      const d = getEffectivePvzDeadlineDate(m);
+      const dl = getDaysLeftUntilKrasnoyarskDate(d);
+      if (dl !== null && (minDaysLeft === null || dl < minDaysLeft)) {
+        minDaysLeft = dl;
+        minDeadlineDate = d;
+      }
+    }
+    if (minDaysLeft === null || minDaysLeft > 5 || !minDeadlineDate) continue;
+
+    for (const santa of members) {
+      if (!santa.bot_blocked_at || !santa.assigned_recipient_id) continue;
+      const target = byId.get(santa.assigned_recipient_id);
+      if (!target || target.is_excluded || target.covered_by_reserve_id) continue;
+      if (target.gift_status !== 'ordered' && target.gift_status !== 'not_ordered') continue;
+
+      const santaMask = parseRemindedMask(santa.wave_reminded_mask);
+      const channelLabel = santa.bot_blocked_channel === 'max' ? 'MAX' : 'Telegram';
+      const waveLabel = santa.wave_group_id ? `волна ${santa.wave_group_id.slice(-4)}` : 'волна';
+
+      if (minDaysLeft <= 3) {
+        const autoToken = `blocked_auto_excl:${minDeadlineDate}`;
+        if (!santaMask.has(autoToken)) {
+          await appendWaveRemindedToken(santa.id, autoToken);
+          const { excludeAndSpliceBatch } = await import('./automation.ts');
+          await excludeAndSpliceBatch([santa.id], 'auto', { reason: 'bot_blocked_storage' });
+        }
+        break;
+      } else {
+        const warnToken = `blocked_warn5:${minDeadlineDate}`;
+        if (!santaMask.has(warnToken)) {
+          await appendWaveRemindedToken(santa.id, warnToken);
+          void notifyAdminTelegram(
+            `🚫 РИСК ПОТЕРИ ПОДАРКА (${waveLabel}): ${santa.nick} заблокировал(а) бота (${channelLabel}), а подарок для ${target.nick} ещё в пути.\n` +
+              `До возврата посылок в кругу осталось ${formatDaysLeftRu(minDaysLeft)} (до ${formatShortRuDate(minDeadlineDate)}). ` +
+              `Если за ≤3 дн. бот не будет разблокирован и заказ не приедет — система автоматически исключит ${santa.nick} и перераспределит подарки внутри круга.`,
+            ADMIN_CONTROL_BUTTONS,
+          ).catch(() => {});
+        }
+      }
+    }
+  }
 }
 
 async function runPostPickupFollowupsTick(): Promise<void> {
@@ -5567,6 +5758,13 @@ async function runPostPickupFollowupsTick(): Promise<void> {
   if (hour < 10 || hour >= 21) return;
 
   const allRows = await getAllParticipantRows();
+  const byId = new Map(allRows.map((r) => [r.id, r]));
+  const santaByRecId = new Map<string, ParticipantRow>();
+  for (const r of allRows) {
+    if (!r.is_excluded && !r.is_reserve_santa && r.assigned_recipient_id) {
+      santaByRecId.set(r.assigned_recipient_id, r);
+    }
+  }
   const todayIso = getKrasnoyarskTodayIso();
   const nowMs = Date.now();
 
@@ -5581,12 +5779,42 @@ async function runPostPickupFollowupsTick(): Promise<void> {
         const elapsedHours = (nowMs - sentMs) / 3600_000;
         const sentDayIso = toKrasnoyarskIsoDate(sentIso);
         const day2Iso = addDaysToIso(sentDayIso, 2);
+        const day4Iso = addDaysToIso(sentDayIso, 4);
         const mask = parseRemindedMask(p.wave_reminded_mask);
         const recDist = normalizeDistrictId(p.district, Number(p.building));
         const mpLabel = formatMarketplaceLabel(p.order_marketplace);
         const shortPvz = getShortPvzLabel(p.order_pvz_address || 'ПВЗ по заказу', recDist);
+        const santa = p.covered_by_reserve_id
+          ? byId.get(p.covered_by_reserve_id)
+          : santaByRecId.get(p.id);
 
-        if (elapsedHours >= 48 && todayIso >= day2Iso) {
+        if (elapsedHours >= 96 && todayIso >= day4Iso) {
+          const token4 = `pickup_confirm_r4:${sentDayIso}`;
+          if (!mask.has(token4)) {
+            await appendWaveRemindedToken(p.id, token4);
+            const deadlineDate = getEffectivePvzDeadlineDate(p);
+            const daysLeft = getDaysLeftUntilKrasnoyarskDate(deadlineDate);
+            const deadlineHint =
+              daysLeft !== null
+                ? ` (хранение примерно до ${formatShortRuDate(deadlineDate)}, осталось ${formatDaysLeftRu(daysLeft)})`
+                : '';
+            await notifyParticipant({
+              participantId: p.id,
+              title: '⚠️ Подарок всё ещё ждёт вас в ПВЗ!',
+              body:
+                `Код выдачи открылся ${formatShortRuDate(sentDayIso)} (прошло 4 дня)${deadlineHint}, но отметки «Получен» пока нет.\n\n` +
+                `Пожалуйста, не тяните с походом в ${mpLabel} (${shortPvz}), чтобы подарок не уехал обратно на склад! Если уже забрали — отметьте кнопкой ниже, если нужен актуальный код — запросите свежий:`,
+              buttons: [
+                [{ text: '✅ Да, я забрал подарок!', action: 'rec_picked_up' }],
+                [{ text: '🔁 Нужен свежий код на сегодня', action: 'rec_bad_code' }],
+              ],
+            });
+            void notifyAdminTelegram(
+              `⏳ 4 дня без отметки о получении: ${p.nick} (Санта: ${santa?.nick || '—'}, ${mpLabel} · ${shortPvz}, код открыт ${formatShortRuDate(sentDayIso)}${deadlineHint}).`,
+              ADMIN_CONTROL_BUTTONS,
+            ).catch(() => {});
+          }
+        } else if (elapsedHours >= 48 && todayIso >= day2Iso) {
           const token2 = `pickup_confirm_r2:${sentDayIso}`;
           if (!mask.has(token2)) {
             await appendWaveRemindedToken(p.id, token2);
@@ -5600,6 +5828,21 @@ async function runPostPickupFollowupsTick(): Promise<void> {
               buttons: [
                 [{ text: '✅ Да, я забрал подарок!', action: 'rec_picked_up' }],
                 [{ text: '🔁 Нужен свежий код на сегодня', action: 'rec_bad_code' }],
+              ],
+            });
+          }
+          const santaCheckToken = `pickup_santa_check:${sentDayIso}`;
+          if (santa && !mask.has(santaCheckToken)) {
+            await appendWaveRemindedToken(p.id, santaCheckToken);
+            await notifyParticipant({
+              participantId: santa.id,
+              title: `📦 Проверьте статус в ${mpLabel}: ${p.nick} уже забрал(а) подарок?`,
+              body:
+                `Код выдачи для ${p.nick} (${shortPvz}) открылся ${formatShortRuDate(sentDayIso)}, но отметки о получении пока нет.\n\n` +
+                `Загляните, пожалуйста, в приложение ${mpLabel}: заказ уже «Получен» или всё ещё лежит в ПВЗ?`,
+              buttons: [
+                [{ text: '✅ В приложении «Получен»', action: 'santa_confirm_picked' }],
+                [{ text: '⏳ Ещё лежит в ПВЗ', action: 'santa_still_in_pvz' }],
               ],
             });
           }
@@ -7324,6 +7567,49 @@ async function handleBotAction(
     return;
   }
 
+  if (action === 'santa_transfer_ok') {
+    if (!me.is_test) {
+      const rec = await getRecipientForSanta(me);
+      void notifyAdminTelegram(
+        `✅ Перенос подарка подтверждён: ${me.nick} → ${rec?.nick || '—'} (подарок подходит).`,
+      ).catch(() => {});
+    }
+    await sendForMe(
+      'Отлично, спасибо! Продолжаем в обычном режиме — как только наступит время выдачи, бот пришлёт уведомление. 🎄',
+      MAIN_MENU_BUTTONS,
+    );
+    return;
+  }
+
+  if (action === 'santa_transfer_bad') {
+    const rec = await getRecipientForSanta(me);
+    if (!me.is_test) {
+      void notifyAdminTelegram(
+        `⚠️ Перенос подарка НЕ подходит: ${me.nick} → ${rec?.nick || '—'}. Пожалуйста, свяжитесь с ${me.nick} и помогите скорректировать.`,
+        ADMIN_CONTROL_BUTTONS,
+      ).catch(() => {});
+    }
+    await sendForMe(
+      'Поняли, сразу передали организатору! Он посмотрит пожелания и поможет скорректировать подарок или замену.',
+      MAIN_MENU_BUTTONS,
+    );
+    return;
+  }
+
+  if (action === 'santa_send_emergency_phone') {
+    for (const c of candidates) {
+      if (c.id !== me.id && c.awaiting_bot_input) {
+        await setAwaitingBotInput(c.id, null);
+      }
+    }
+    await setAwaitingBotInput(me.id, 'awaiting_emergency_phone');
+    await sendForMe(
+      '📱 Отправьте следующим сообщением ваш номер телефона (например, +7 999 123-45-67).\n\nОн нужен строго для экстренной связи организатора и НЕ показывается соседям.',
+      [[{ text: '❌ Отмена', action: 'santa_cancel_input' }]],
+    );
+    return;
+  }
+
   if (action === 'rec_rescue_pledge') {
     if (me.gift_status === 'code_sent' || me.gift_status === 'picked_up') {
       await sendForMe('Ваш код выдачи уже открыт!', MAIN_MENU_BUTTONS);
@@ -7576,13 +7862,16 @@ async function handleBotAction(
   if (action === 'santa_cancel_input') {
     const wasThanks = me.awaiting_bot_input === 'awaiting_santa_thanks';
     const wasStorage = me.awaiting_bot_input === 'awaiting_pvz_storage_date';
+    const wasPhone = me.awaiting_bot_input === 'awaiting_emergency_phone';
     await setAwaitingBotInput(me.id, null);
     await sendForMe(
       wasThanks
         ? 'Хорошо, можно отправить тёплые слова Санте позже из раздела «🎀 Мой подарок».'
         : wasStorage
           ? 'Хорошо, отменили ввод даты хранения.'
-          : 'Хорошо, отменили ввод кода.',
+          : wasPhone
+            ? 'Хорошо, отменили ввод телефона. Его можно оставить позже в личном кабинете на santa.cuddle.su.'
+            : 'Хорошо, отменили ввод кода.',
       MAIN_MENU_BUTTONS,
     );
     return;
@@ -7694,6 +7983,61 @@ async function handleBotAction(
         ? `Спасибо! Отметили, что получатель ${rec.nick} уже забрал(а) ваш подарок. 🎄\n(Если нажали случайно вместо своего подарка — напишите @mondarink, а ваш собственный подарок открывается в «🎀 Мой подарок».)`
         : res.error || 'Не удалось подтвердить.',
     );
+    return;
+  }
+
+  if (action === 'santa_still_in_pvz') {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) {
+      await sendForMe('Получатель не найден.', MAIN_MENU_BUTTONS);
+      return;
+    }
+    if (rec.gift_status === 'picked_up') {
+      await sendForMe('Подарок уже отмечен как полученный! 🎄', MAIN_MENU_BUTTONS);
+      return;
+    }
+    const todayIso = getKrasnoyarskTodayIso();
+    const recMask = parseRemindedMask(rec.wave_reminded_mask);
+    const nudgeToken = `santa_nudge_in_pvz:${todayIso}`;
+    const recDist = normalizeDistrictId(rec.district, Number(rec.building));
+    const mpLabel = formatMarketplaceLabel(rec.order_marketplace);
+    const shortPvz = getShortPvzLabel(rec.order_pvz_address || 'ПВЗ по заказу', recDist);
+    const deadlineDate = getEffectivePvzDeadlineDate(rec);
+    const daysLeft = getDaysLeftUntilKrasnoyarskDate(deadlineDate);
+    const deadlineLine =
+      daysLeft !== null
+        ? `\nСрок хранения в ПВЗ примерно до ${formatShortRuDate(deadlineDate)} (осталось ${formatDaysLeftRu(daysLeft)}).`
+        : '';
+
+    if (!recMask.has(nudgeToken)) {
+      await appendWaveRemindedToken(rec.id, nudgeToken);
+      await notifyParticipant({
+        participantId: rec.id,
+        title: '⏳ Ваш подарок всё ещё ждёт в ПВЗ — заберите его скорее!',
+        body:
+          `Ваш Тайный Санта проверил приложение ${mpLabel}: посылка в ${shortPvz} всё ещё не получена.${deadlineLine}\n\n` +
+          `Пожалуйста, зайдите в ПВЗ в ближайшее время, чтобы подарок не уехал обратно! Если забираете сегодня — сначала запросите свежий код кнопкой ниже. Если уже забрали — отметьте это:`,
+        buttons: [
+          [{ text: '🔁 Нужен свежий код на сегодня', action: 'rec_bad_code' }],
+          [{ text: '✅ Я уже забрал подарок!', action: 'rec_picked_up' }],
+        ],
+      });
+      if (!me.is_test && !rec.is_test) {
+        void notifyAdminTelegram(
+          `⏳ Санта подтвердил: подарок ещё лежит в ПВЗ — ${me.nick} → ${rec.nick} (${mpLabel} · ${shortPvz}). Напомнили получателю.`,
+          ADMIN_CONTROL_BUTTONS,
+        ).catch(() => {});
+      }
+      await sendForMe(
+        `Спасибо, что проверили! Отправили ${rec.nick} срочное напоминание забрать подарок и предупредили организатора.`,
+        MAIN_MENU_BUTTONS,
+      );
+    } else {
+      await sendForMe(
+        `Спасибо! Сегодня мы уже отправили ${rec.nick} напоминание забрать подарок и держим ситуацию на контроле.`,
+        MAIN_MENU_BUTTONS,
+      );
+    }
     return;
   }
 
@@ -8171,6 +8515,61 @@ async function handlePendingBotStorageDateInput(
   return true;
 }
 
+async function handlePendingBotEmergencyPhoneInput(
+  channel: 'telegram' | 'max',
+  chatId: string,
+  me: ParticipantRow,
+  text: string,
+): Promise<boolean> {
+  if (me.awaiting_bot_input !== 'awaiting_emergency_phone') return false;
+  const candidates =
+    channel === 'telegram'
+      ? await getParticipantsByTelegramChatId(chatId)
+      : await getParticipantsByMaxChatId(chatId);
+  const isMulti = candidates.length > 1 || Boolean(me.is_test);
+  const send = (outText: string, buttons?: ButtonRows) => {
+    const outBtns = buttons ?? MAIN_MENU_BUTTONS;
+    const finalBtns = isMulti ? prefixButtonsForParticipant(me.id, outBtns) : outBtns;
+    return channel === 'telegram'
+      ? sendTelegramText(chatId, outText, toTgKeyboard(finalBtns))
+      : sendMaxText(chatId, outText, finalBtns);
+  };
+
+  const digits = text.replace(/\D/g, '');
+  if (digits.length < 10 || digits.length > 15) {
+    await send(
+      'Не получилось распознать номер телефона 😅\nПришлите, пожалуйста, минимум 10 цифр (например, +7 999 123-45-67) или нажмите «Отмена»:',
+      [[{ text: '❌ Отмена', action: 'santa_cancel_input' }]],
+    );
+    return true;
+  }
+
+  let normalized = text.trim().slice(0, 32);
+  if (digits.length === 11 && (digits.startsWith('7') || digits.startsWith('8'))) {
+    const d = digits.slice(1);
+    normalized = `+7 ${d.slice(0, 3)} ${d.slice(3, 6)}-${d.slice(6, 8)}-${d.slice(8, 10)}`;
+  } else if (digits.length === 10) {
+    normalized = `+7 ${digits.slice(0, 3)} ${digits.slice(3, 6)}-${digits.slice(6, 8)}-${digits.slice(8, 10)}`;
+  }
+
+  await setParticipantEmergencyPhone(me.id, normalized);
+  await setAwaitingBotInput(me.id, null);
+
+  if (!me.is_test) {
+    const rec = await getRecipientForSanta(me);
+    void notifyAdminTelegram(
+      `📱 Экстренный телефон от ${me.nick}: ${normalized}` + (rec ? ` (подарок для ${rec.nick})` : ''),
+    ).catch(() => {});
+  }
+
+  await send(
+    `✅ Спасибо! Сохранили номер ${normalized} строго для организатора (соседи его не видят).\n` +
+      `Как только ваш заказ приедет в ПВЗ, обязательно отметьте это в боте или на сайте!`,
+    MAIN_MENU_BUTTONS,
+  );
+  return true;
+}
+
 // ============================================================================
 // TELEGRAM BOT FORWARDED OFFER IMPORT (/import)
 // ============================================================================
@@ -8569,6 +8968,9 @@ export function startTelegramPolling(): void {
                   });
                 }
               }
+              if (chatId) {
+                await clearChatBlocked('telegram', chatId, true).catch(() => {});
+              }
               if (chatId && cb.data) {
                 await handleBotAction('telegram', chatId, cb.data, cleanCbUname);
               }
@@ -8642,6 +9044,9 @@ export function startTelegramPolling(): void {
 
             const tgCandidates = await getParticipantsByTelegramChatId(chatId);
             const me = tgCandidates[0];
+            if (me) {
+              await clearChatBlocked('telegram', chatId, true).catch(() => {});
+            }
             if (me && tgFromUsername && me.telegram_username !== tgFromUsername) {
               for (const row of tgCandidates) {
                 if (row.telegram_username !== tgFromUsername) {
@@ -8822,6 +9227,14 @@ export function startTelegramPolling(): void {
             );
             if (!isCommand && awaitingStorageDate && text) {
               await handlePendingBotStorageDateInput('telegram', chatId, awaitingStorageDate, text);
+              continue;
+            }
+
+            const awaitingEmergencyPhone = tgCandidates.find(
+              (c) => c.awaiting_bot_input === 'awaiting_emergency_phone',
+            );
+            if (!isCommand && awaitingEmergencyPhone && text) {
+              await handlePendingBotEmergencyPhoneInput('telegram', chatId, awaitingEmergencyPhone, text);
               continue;
             }
 
@@ -9237,6 +9650,9 @@ export function startMaxPolling(): void {
                   await updateParticipantMessengerProfile(existing.id, { maxDisplayName: maxName });
                 }
               }
+              if (rawChatId) {
+                await clearChatBlocked('max', rawChatId, true).catch(() => {});
+              }
               if (rawChatId && upd.callback.payload) {
                 await handleBotAction('max', rawChatId, upd.callback.payload);
               }
@@ -9278,6 +9694,7 @@ export function startMaxPolling(): void {
               const maxStartedCandidates = await getParticipantsByMaxChatId(rawChatId);
               const existing = maxStartedCandidates[0];
               if (existing) {
+                await clearChatBlocked('max', rawChatId, true).catch(() => {});
                 if (maxName && existing.max_display_name !== maxName) {
                   await updateParticipantMessengerProfile(existing.id, { maxDisplayName: maxName });
                 }
@@ -9328,6 +9745,9 @@ export function startMaxPolling(): void {
               const lower = text.toLowerCase();
               const maxCandidates = await getParticipantsByMaxChatId(rawChatId);
               const me = maxCandidates[0];
+              if (me) {
+                await clearChatBlocked('max', rawChatId, true).catch(() => {});
+              }
               if (me && maxName) {
                 for (const row of maxCandidates) {
                   if (row.max_display_name !== maxName) {
@@ -9359,6 +9779,14 @@ export function startMaxPolling(): void {
               );
               if (!isCommand && awaitingMaxStorageDate && text) {
                 await handlePendingBotStorageDateInput('max', rawChatId, awaitingMaxStorageDate, text);
+                continue;
+              }
+
+              const awaitingMaxEmergencyPhone = maxCandidates.find(
+                (c) => c.awaiting_bot_input === 'awaiting_emergency_phone',
+              );
+              if (!isCommand && awaitingMaxEmergencyPhone && text) {
+                await handlePendingBotEmergencyPhoneInput('max', rawChatId, awaitingMaxEmergencyPhone, text);
                 continue;
               }
 

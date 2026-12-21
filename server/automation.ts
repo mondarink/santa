@@ -78,8 +78,9 @@ function needsGift(
 export async function excludeAndSpliceBatch(
   rawTargetIds: string[],
   mode: 'manual' | 'auto',
-  options?: { suppressAdminReport?: boolean },
+  options?: { suppressAdminReport?: boolean; reason?: 'default' | 'bot_blocked_storage' },
 ): Promise<SpliceResult> {
+  const isBlockedStorageReason = options?.reason === 'bot_blocked_storage';
   const allRows = await getAllParticipantRows();
   const byId = new Map(allRows.map((r) => [r.id, r]));
 
@@ -622,6 +623,9 @@ export async function excludeAndSpliceBatch(
           orderMarketplace: head.order_marketplace,
           orderPvzAddress: head.order_pvz_address,
           coveredByReserveId: null,
+          pvzArrivedAt: head.pvz_arrived_at,
+          pvzStorageDeadlineDate: head.pvz_storage_deadline_date,
+          pvzStorageDeadlineSource: head.pvz_storage_deadline_source,
         });
 
         giftTransferredTo.set(head.id, recipientB.nick);
@@ -644,26 +648,45 @@ export async function excludeAndSpliceBatch(
         );
         const recipientForbidden = extractForbiddenTerms(recipientB.interests, recipientB.wishes);
 
+        const deadlineSuffix = head.pvz_storage_deadline_date
+          ? ` (хранение до ${head.pvz_storage_deadline_date.slice(8, 10)}.${head.pvz_storage_deadline_date.slice(5, 7)})`
+          : '';
+
         pendingNotifications.push(() =>
           notifyParticipant({
             participantId: santaA.id,
-            title: `🔄 Важно по заказу: новый получатель — ${recipientB!.nick}`,
+            title: isBlockedStorageReason
+              ? `🔄 Заказ перенесён другому соседу — ${recipientB!.nick}`
+              : `🔄 Важно по заказу: новый получатель — ${recipientB!.nick}`,
             body:
               `Спасибо, что вовремя подготовили и заказали подарок — мы очень ценим вашу заботу!\n\n` +
               (headExcluded
-                ? `По правилам игры ваш прежний получатель (${head.nick}) не оформил подарок для своего соседа до срока и выбыл. Чтобы ваш заказ не пропал, а добросовестный участник, которого подвёл другой Санта, не остался без подарка, мы перенесли заказ новому получателю.\n\n`
+                ? isBlockedStorageReason
+                  ? `С вашим прежним получателем не удалось связаться (бот заблокирован, дата прибытия заказа не подтверждена), а до конца хранения в ПВЗ осталось мало времени. Чтобы ваш заказ не уехал обратно, мы автоматически передали его другому соседу из двора.\n\n`
+                  : `По правилам игры ваш прежний получатель (${head.nick}) не оформил подарок для своего соседа до срока и выбыл. Чтобы ваш заказ не пропал, а добросовестный участник, которого подвёл другой Санта, не остался без подарка, мы перенесли заказ новому получателю.\n\n`
                 : `После исключения неактивных участников в соседней волне один из добросовестных соседей остался без пары, и волны объединили, чтобы никто не остался без подарка. При пересборке круга ваш заказ закрепили за новым получателем.\n\n`) +
-              `Мы не выбирали наугад: система автоматически сверила анкеты по интересам, пожеланиям, отсутствию ограничений и близости ПВЗ, чтобы подарок максимально подошёл:\n` +
+              `Проверьте, пожалуйста, подойдёт ли уже заказанный подарок новому получателю:\n` +
               `• Новый получатель: ${recipientB!.nick} (${bHouse}, подъезд ${recipientB!.entrance})\n` +
-              `• Заказ (${mpLabel} · ${pvz}) остаётся без изменений — перезаказывать и отменять ничего не нужно, код выдачи пойдёт для ${recipientB!.nick}.\n\n` +
-              `🎄 Ваш собственный подарок от вашего Санты тоже в силе и приедет как положено. Спасибо за понимание и помощь!`,
-            buttons:
-              nextStatus === 'ordered'
+              `• Интересы: ${recipientB!.interests || '—'}\n` +
+              (recipientB!.wishes ? `• Пожелания: ${recipientB!.wishes}\n` : '') +
+              `• Заказ (${mpLabel} · ${pvz}${deadlineSuffix}) остаётся без изменений — ничего отменять не нужно!\n\n` +
+              `🎄 Ваш собственный подарок от вашего Санты тоже в силе и приедет как положено. Подтвердите кнопкой ниже:`,
+            buttons: isBlockedStorageReason
+              ? [
+                  [{ text: '✅ Подарок подойдёт', action: 'santa_transfer_ok' }],
+                  [{ text: '⚠️ Не подойдёт — нужен организатор', action: 'santa_transfer_bad' }],
+                  [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+                ]
+              : nextStatus === 'ordered'
                 ? [
                     [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
                     [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
                   ]
-                : [[{ text: '🎁 Кому я дарю', action: 'santa_target' }]],
+                : [
+                    [{ text: '✅ Подарок подойдёт', action: 'santa_transfer_ok' }],
+                    [{ text: '⚠️ Не подойдёт — нужен организатор', action: 'santa_transfer_bad' }],
+                    [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+                  ],
           }),
         );
 
@@ -683,17 +706,19 @@ export async function excludeAndSpliceBatch(
           return notifyParticipant({
             participantId: recipientB!.id,
             title: headExcluded
-              ? '🎁 Вам автоматически перенесён подарок!'
+              ? '🎁 Для вас уже готов подарок от нового Санты!'
               : '🔄 Волны объединены — ваш подарок закреплён за новым Сантой!',
             body:
               (headExcluded
-                ? `Ваш прежний Санта не оформил заказ и был исключён — но система сразу перенаправила вам уже заказанный подарок от соседа!\n\n`
+                ? isBlockedStorageReason
+                  ? `С вашим прежним Сантой не удалось связаться, поэтому, чтобы вы не остались без сюрприза, система сразу закрепила за вами уже подготовленный подарок от другого соседа!\n\n`
+                  : `Ваш прежний Санта не оформил заказ и был исключён — но система сразу перенаправила вам уже заказанный подарок от соседа!\n\n`
                 : `После пересборки неполных волн к вашему кругу присоединился новый участник, и ваш подарок теперь закреплён за другим Сантой (уже в пути, перезаказывать ничего не нужно).\n\n`) +
-              `• Доставка: ${mpLabel} · ${pvz}\n` +
+              `• Доставка: ${mpLabel} · ${pvz}${deadlineSuffix}\n` +
               `• Статус: ${statusLabel}\n\n` +
               (nextStatus === 'arrived_pvz'
                 ? inWaveNow
-                  ? 'Подарок уже в ПВЗ — ждём остальные подарки вашего круга для голосования за общий день!'
+                  ? 'Подарок уже в ПВЗ — скоро откроем выбор дня выдачи!'
                   : 'Подарок уже в ПВЗ — выберите удобный день получения:'
                 : 'Как только заказ прибудет в ПВЗ, вы выберете день и получите код выдачи.'),
             buttons:
@@ -834,6 +859,9 @@ export async function excludeAndSpliceBatch(
             orderMarketplace: x.order_marketplace,
             orderPvzAddress: x.order_pvz_address,
             coveredByReserveId: x.covered_by_reserve_id,
+            pvzArrivedAt: x.pvz_arrived_at,
+            pvzStorageDeadlineDate: x.pvz_storage_deadline_date,
+            pvzStorageDeadlineSource: x.pvz_storage_deadline_source,
           });
           giftTransferredTo.set(x.id, targetB.nick);
           transferredCount += 1;
@@ -864,11 +892,13 @@ export async function excludeAndSpliceBatch(
     const hadOrderedForTarget = Boolean(
       x.assigned_recipient_id && byId.get(x.assigned_recipient_id)?.order_marketplace,
     );
-    const issueNote = movedToNick
-      ? `${mode === 'auto' ? 'Авто-исключён' : 'Исключён'}: подарок перенесён → ${movedToNick}`
-      : hadOrderedForTarget
-        ? `${mode === 'auto' ? 'Авто-исключён' : 'Исключён'} (не передал код выдачи)`
-        : `${mode === 'auto' ? 'Авто-исключён' : 'Исключён'} (не заказал подарок)`;
+    const issueNote = isBlockedStorageReason
+      ? `Авто-исключён (бот заблокирован, заказ без даты приезда, осталось ≤3 дн. хранения)${movedToNick ? ` · перенос → ${movedToNick}` : ''}`
+      : movedToNick
+        ? `${mode === 'auto' ? 'Авто-исключён' : 'Исключён'}: подарок перенесён → ${movedToNick}`
+        : hadOrderedForTarget
+          ? `${mode === 'auto' ? 'Авто-исключён' : 'Исключён'} (не передал код выдачи)`
+          : `${mode === 'auto' ? 'Авто-исключён' : 'Исключён'} (не заказал подарок)`;
 
     await applyExcludedRecordState({
       id: xId,
@@ -883,9 +913,11 @@ export async function excludeAndSpliceBatch(
         title: '⛔ Участие в «Тайном Санте» аннулировано',
         body:
           `━━━━━━━━━━━━━━\n` +
-          (mode === 'auto'
-            ? `Истёк срок подтверждения заказа (${AUTO_EXCLUDE_DEADLINE_LABEL}), а кнопка «Я заказал» так и не была нажата.\n`
-            : `Организатор исключил вас из игры, так как заказ соседу не был отмечен до ${ORDER_DEADLINE_LABEL}.\n`) +
+          (isBlockedStorageReason
+            ? `Бот оказался заблокирован, а дата прибытия заказа не была подтверждена до критического срока хранения подарков в вашем круге (≤ 3 дн.).\n`
+            : mode === 'auto'
+              ? `Истёк срок подтверждения заказа (${AUTO_EXCLUDE_DEADLINE_LABEL}), а кнопка «Я заказал» так и не была нажата.\n`
+              : `Организатор исключил вас из игры, так как заказ соседу не был отмечен до ${ORDER_DEADLINE_LABEL}.\n`) +
           `━━━━━━━━━━━━━━\n\n` +
           (movedToNick
             ? 'Подарок, который должен был приехать к вам, автоматически передан другому участнику, получение для вас закрыто.'

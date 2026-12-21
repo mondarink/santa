@@ -706,6 +706,9 @@ export function PublicResidentSite({
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [rawQrModalOpen, setRawQrModalOpen] = useState(false);
+  const [emergencyPhoneInput, setEmergencyPhoneInput] = useState('');
+  const [emergencyPhoneSaving, setEmergencyPhoneSaving] = useState(false);
+  const [emergencyPhoneMsg, setEmergencyPhoneMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Browser Web Push state
   const [pushSubscribed, setPushSubscribed] = useState(false);
@@ -1097,6 +1100,39 @@ export function PublicResidentSite({
       }),
     });
     await performLookup(cabinet.participant.nick, cabinet.participant.pinCode);
+  };
+
+  const handleSaveEmergencyPhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cabinet) return;
+    setEmergencyPhoneSaving(true);
+    setEmergencyPhoneMsg(null);
+    try {
+      const res = await fetch('/api/public/emergency-phone', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nick: cabinet.participant.nick,
+          pinCode: cabinet.participant.pinCode,
+          phone: emergencyPhoneInput,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string; emergencyPhone?: string };
+      if (!res.ok) {
+        setEmergencyPhoneMsg({ ok: false, text: data.error || 'Не удалось сохранить номер.' });
+      } else {
+        setEmergencyPhoneMsg({
+          ok: true,
+          text: `Сохранили ${data.emergencyPhone} строго для организатора — спасибо!`,
+        });
+        setEmergencyPhoneInput('');
+        await performLookup(cabinet.participant.nick, cabinet.participant.pinCode, true);
+      }
+    } catch {
+      setEmergencyPhoneMsg({ ok: false, text: 'Ошибка сети. Попробуйте ещё раз.' });
+    } finally {
+      setEmergencyPhoneSaving(false);
+    }
   };
 
   const copyValue = async (val: string, key: string) => {
@@ -1892,6 +1928,99 @@ export function PublicResidentSite({
                       className="h-full bg-[#166544] origin-left rounded-full"
                     />
                   </div>
+
+                  {cabinet.participant.botBlockedAt && !cabinet.participant.isExcluded && (
+                    <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl space-y-2.5 text-xs text-red-900">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <div className="font-bold">
+                            Бот {cabinet.participant.botBlockedChannel === 'max' ? 'MAX' : 'Telegram'} заблокирован — уведомления не доходят!
+                          </div>
+                          <p className="text-red-800 leading-relaxed">
+                            Разблокируйте бота и укажите дату прибытия заказа (или отметьте, что он уже в ПВЗ). Если до окончания хранения подарков в вашем кругу останется 3 дня или меньше, а связи с вами не будет — система автоматически исключит вас из круга и перераспределит подарки между остальными участниками.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {cabinet.settings.telegramBotUsername && (
+                          <a
+                            href={`https://t.me/${cabinet.settings.telegramBotUsername}?start=${cabinet.participant.linkToken}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center px-3 py-1.5 rounded-lg bg-[#229ED9] text-white font-semibold hover:opacity-90"
+                          >
+                            Открыть Telegram-бота
+                          </a>
+                        )}
+                        {cabinet.settings.maxBotUsername && (
+                          <a
+                            href={`https://max.ru/${cabinet.settings.maxBotUsername}?start=${cabinet.participant.linkToken}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center px-3 py-1.5 rounded-lg bg-[#6D28D9] text-white font-semibold hover:opacity-90"
+                          >
+                            Открыть MAX-бота
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {cabinet.participant.emergencyPhoneRequested &&
+                    !cabinet.participant.emergencyPhone &&
+                    !cabinet.participant.isExcluded && (
+                      <form
+                        onSubmit={handleSaveEmergencyPhone}
+                        className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl space-y-2.5 text-xs text-amber-950"
+                      >
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                          <div className="space-y-1">
+                            <div className="font-bold">
+                              Оставьте экстренный телефон для организатора
+                            </div>
+                            <p className="text-amber-900 leading-relaxed">
+                              В вашем кругу скоро истекает срок хранения одного из подарков, поэтому запускается досрочная выдача. Поскольку ваш заказ ещё едет в ПВЗ, укажите номер телефона строго для связи с организатором (соседям он НЕ показывается).
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="tel"
+                            required
+                            value={emergencyPhoneInput}
+                            onChange={(e) => setEmergencyPhoneInput(e.target.value)}
+                            placeholder="+7 999 123-45-67"
+                            className="flex-1 px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                          />
+                          <button
+                            type="submit"
+                            disabled={emergencyPhoneSaving}
+                            className="px-3.5 py-2 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 disabled:opacity-60"
+                          >
+                            {emergencyPhoneSaving ? 'Сохраняем...' : 'Сохранить'}
+                          </button>
+                        </div>
+                        {emergencyPhoneMsg && (
+                          <div
+                            className={
+                              emergencyPhoneMsg.ok
+                                ? 'text-emerald-700 font-semibold'
+                                : 'text-red-700 font-semibold'
+                            }
+                          >
+                            {emergencyPhoneMsg.text}
+                          </div>
+                        )}
+                      </form>
+                    )}
+
+                  {cabinet.participant.emergencyPhone && !cabinet.participant.isExcluded && (
+                    <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] text-emerald-800 font-medium">
+                      Экстренный телефон для организатора сохранён: {cabinet.participant.emergencyPhone}
+                    </div>
+                  )}
                 </div>
               )}
 
