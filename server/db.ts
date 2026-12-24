@@ -86,6 +86,7 @@ export interface ParticipantRow {
   bot_blocked_channel: string | null;
   bot_blocked_reason: string | null;
   emergency_phone: string | null;
+  reordered_at: string | null;
   code_sent_at: string | null;
   picked_up_at: string | null;
   is_test: number | boolean;
@@ -215,6 +216,7 @@ function mapParticipant(row: ParticipantRow): Participant {
         : null,
     botBlockedReason: row.bot_blocked_reason ?? null,
     emergencyPhone: row.emergency_phone ?? null,
+    reorderedAt: row.reordered_at ?? null,
     isTest: Boolean(row.is_test),
     registeredAt: row.registered_at,
     isDemo: Boolean(row.is_demo),
@@ -438,6 +440,7 @@ export async function initDatabase(): Promise<void> {
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS bot_blocked_channel TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS bot_blocked_reason TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS emergency_phone TEXT;
+      ALTER TABLE participants ADD COLUMN IF NOT EXISTS reordered_at TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS code_sent_at TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS picked_up_at TEXT;
       ALTER TABLE participants ADD COLUMN IF NOT EXISTS is_test INTEGER NOT NULL DEFAULT 0;
@@ -678,6 +681,7 @@ export async function initDatabase(): Promise<void> {
       'bot_blocked_channel TEXT',
       'bot_blocked_reason TEXT',
       'emergency_phone TEXT',
+      'reordered_at TEXT',
       'code_sent_at TEXT',
       'picked_up_at TEXT',
       'is_test INTEGER NOT NULL DEFAULT 0',
@@ -2953,6 +2957,93 @@ export async function setParticipantEmergencyPhone(
     await getPg().query(`UPDATE participants SET emergency_phone = $1 WHERE id = $2`, [clean, id]);
   } else {
     getSqlite().prepare(`UPDATE participants SET emergency_phone = ? WHERE id = ?`).run(clean, id);
+  }
+}
+
+export async function applyGiftReorder(params: {
+  recipientId: string;
+  marketplace: MarketplaceType;
+  pvzAddress: string;
+  etaLabel: string;
+  etaEndDate?: string | null;
+}): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const existing = await getParticipantRowById(params.recipientId);
+  const keptMask = (existing?.wave_reminded_mask || '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(
+      (t) =>
+        t &&
+        !t.startsWith('pickup_confirm_') &&
+        !t.startsWith('pickup_santa_check:') &&
+        !t.startsWith('santa_nudge_in_pvz:') &&
+        !t.startsWith('pvz_warn5:') &&
+        !t.startsWith('pvz_rescue2:') &&
+        !t.startsWith('pledge_safety_release:') &&
+        !t.startsWith('reorder_eta_nudge:'),
+    )
+    .join(',');
+
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET gift_status = 'ordered',
+           order_marketplace = $1,
+           order_pvz_address = $2,
+           order_eta_label = $3,
+           ordered_at = $4,
+           reordered_at = $4,
+           pvz_arrived_at = NULL,
+           pvz_storage_deadline_date = NULL,
+           pvz_storage_deadline_source = NULL,
+           pickup_target_date = NULL,
+           pickup_day_label = NULL,
+           pickup_code_text = NULL,
+           pickup_qr_image = NULL,
+           code_sent_at = NULL,
+           wave_code_submitted_at = NULL,
+           wave_unlocked_at = NULL,
+           fresh_code_requested_at = NULL,
+           santa_reminded_day = NULL,
+           wave_reminded_mask = $5
+       WHERE id = $6`,
+      [params.marketplace, params.pvzAddress, params.etaLabel, nowIso, keptMask || null, params.recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET gift_status = 'ordered',
+             order_marketplace = ?,
+             order_pvz_address = ?,
+             order_eta_label = ?,
+             ordered_at = ?,
+             reordered_at = ?,
+             pvz_arrived_at = NULL,
+             pvz_storage_deadline_date = NULL,
+             pvz_storage_deadline_source = NULL,
+             pickup_target_date = NULL,
+             pickup_day_label = NULL,
+             pickup_code_text = NULL,
+             pickup_qr_image = NULL,
+             code_sent_at = NULL,
+             wave_code_submitted_at = NULL,
+             wave_unlocked_at = NULL,
+             fresh_code_requested_at = NULL,
+             santa_reminded_day = NULL,
+             wave_reminded_mask = ?
+         WHERE id = ?`,
+      )
+      .run(
+        params.marketplace,
+        params.pvzAddress,
+        params.etaLabel,
+        nowIso,
+        nowIso,
+        keptMask || null,
+        params.recipientId,
+      );
   }
 }
 

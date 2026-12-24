@@ -131,6 +131,7 @@ import {
   sendParticipantTgCardToAdmin,
   sendPhotoToAdminTelegram,
   sendTelegramText,
+  executeGiftReorder,
   sendTelegramTextDetailed,
   sendWebPushToParticipant,
   startMaxPolling,
@@ -872,6 +873,7 @@ async function startServer() {
         botBlockedReason: row.bot_blocked_reason ?? null,
         emergencyPhone: row.emergency_phone ?? null,
         emergencyPhoneRequested,
+        reorderedAt: row.reordered_at ?? null,
         isTest: Boolean(row.is_test),
       },
       recipient: recRow
@@ -3121,6 +3123,31 @@ async function startServer() {
       return;
     }
     res.json({ ok: true, mode: result.mode ?? null, state: await buildAdminState() });
+  });
+
+  app.post('/api/admin/participants/:id/reorder', requireAdmin, async (req, res) => {
+    const mpRaw = req.body?.marketplace;
+    const marketplace = mpRaw === 'wb' || mpRaw === 'ozon' ? mpRaw : undefined;
+    const pvzAddress =
+      typeof req.body?.pvzAddress === 'string' && req.body.pvzAddress.trim()
+        ? req.body.pvzAddress.trim()
+        : undefined;
+    const etaDays =
+      typeof req.body?.etaDays === 'number' && Number.isFinite(req.body.etaDays)
+        ? Math.max(0, Math.min(21, Math.round(req.body.etaDays)))
+        : 1;
+    const result = await executeGiftReorder({
+      recipientId: req.params.id,
+      marketplace,
+      pvzAddress,
+      etaDays,
+      actor: 'admin',
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось оформить перезаказ.' });
+      return;
+    }
+    res.json({ ok: true, state: await buildAdminState() });
   });
 
   app.patch('/api/admin/settings', requireAdmin, async (req, res) => {

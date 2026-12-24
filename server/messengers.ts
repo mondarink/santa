@@ -6,6 +6,7 @@ import path from 'node:path';
 import { sendNotification as sendWebPushNotification } from 'web-push';
 import {
   appendWaveRemindedToken,
+  applyGiftReorder,
   clearFreshCodeRequestedAndSave,
   clearParticipantBotBlocked,
   clearWaveGroupForSolo,
@@ -3237,6 +3238,7 @@ export async function processSantaArrivedPvz(params: {
   pvzAddress?: string;
   storageDeadlineDate?: string | null;
   storageDeadlineSource?: 'exact' | 'estimated' | null;
+  skipSantaPrompt?: boolean;
 }): Promise<{
   ok: boolean;
   error?: string;
@@ -3297,6 +3299,43 @@ export async function processSantaArrivedPvz(params: {
         [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
       ],
     });
+  }
+
+  if (freshRec.reordered_at) {
+    await notifyParticipant({
+      participantId: freshRec.id,
+      title: '📦 Ваш перезаказанный подарок приехал в ПВЗ!',
+      body:
+        `Пункт выдачи: ${mpLabel} · ${shortPvz} (09:00–21:00).\n\n` +
+        `Мы уже попросили вашего Санту отправить свежий скрин выдачи — как только он загрузит его, код откроется вам сразу! Если скрин задерживается, нажмите кнопку ниже:`,
+      buttons: [
+        [{ text: '🔑 Напомнить о скрине', action: 'rec_bad_code' }],
+        ...MAIN_MENU_BUTTONS,
+      ],
+    });
+    if (!params.skipSantaPrompt) {
+      await notifyParticipant({
+        participantId: santa.id,
+        title: `📦 Перезаказанный подарок для ${freshRec.nick} в ПВЗ!`,
+        body:
+          `Отправьте свежий сегодняшний скрин выдачи прямо сейчас (с 08:00 до 20:00) — он откроется для ${freshRec.nick} сразу, без ожидания круга.`,
+        buttons: [
+          [{ text: `🔑 Отправить скрин для ${freshRec.nick}`, action: 'santa_send_code' }],
+        ],
+      });
+    }
+    if (!santa.is_test && !freshRec.is_test) {
+      void notifyAdminTelegram(
+        `📦 Перезаказанный подарок в ПВЗ: ${santa.nick} → ${freshRec.nick} (${mpLabel} · ${shortPvz}). Санте отправлен запрос на свежий скрин — откроется получателю сразу.`,
+      ).catch(() => {});
+    }
+    return {
+      ok: true,
+      inWave: false,
+      mpLabel,
+      storageDeadlineDate: effectiveStorageDeadline,
+      santaHasOwedEarlyRescue,
+    };
   }
 
   if (freshRec.wave_group_id) {
@@ -3748,7 +3787,8 @@ export function buildTicketPickupCardForRecipient(
   const caption =
     `• ПВЗ: ${mpLabel} · ${shortPvz} (09:00–21:00)\n` +
     (codeText ? `• Код выдачи: ${codeText}\n` : '') +
-    `\n⏳ Код действует только сегодня! Если пойдёте в другой день — утром спокойно из дома нажмите «Нужен свежий код».\n` +
+    `\n💳 Если в ПВЗ скажут «товар не оплачен» — НЕ отказывайтесь! Скажите сотруднику: «Спишите с привязанной карты» (деньги у Санты на карте есть).\n` +
+    `⏳ Код действует только сегодня! Если пойдёте в другой день — утром из дома нажмите «Нужен свежий код».\n` +
     `После получения нажмите «✅ Я забрал подарок!»` +
     (overrides?.extraCaption || '');
 
@@ -3756,10 +3796,108 @@ export function buildTicketPickupCardForRecipient(
     [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
     ...(qrImage ? [[{ text: '📸 Открыть оригинал скрина', action: 'rec_raw_qr' }]] : []),
     [{ text: '🔁 Нужен свежий код (на другой день)', action: 'rec_bad_code' }],
-    [{ text: '⚠️ Код не работает / фейк', action: 'rec_fake_code' }],
+    [{ text: '🔄 Отказ / нужен перезаказ', action: 'rec_reorder_prompt' }],
   ];
 
   return { cardImageDataUrl, caption, buttons };
+}
+
+export async function executeGiftReorder(params: {
+  recipientId: string;
+  marketplace?: MarketplaceType;
+  pvzAddress?: string;
+  etaDays?: number;
+  etaLabel?: string;
+  actor?: 'santa' | 'admin';
+}): Promise<{ ok: boolean; error?: string; etaLabel?: string; pvzAddress?: string; marketplace?: MarketplaceType }> {
+  const rec = await getParticipantRowById(params.recipientId);
+  if (!rec) return { ok: false, error: 'Получатель не найден.' };
+  if (rec.is_excluded) return { ok: false, error: 'Участник исключён.' };
+  if (rec.gift_status === 'picked_up') {
+    return { ok: false, error: 'Подарок уже отмечен как полученный.' };
+  }
+
+  const prevMpLabel = formatMarketplaceLabel(rec.order_marketplace);
+  const mp: MarketplaceType =
+    params.marketplace ||
+    (rec.order_marketplace === 'ozon' ? 'ozon' : 'wb');
+  const pvzAddress = (params.pvzAddress || rec.order_pvz_address || '').trim();
+  if (!pvzAddress) {
+    return { ok: false, error: 'Не указан адрес ПВЗ.' };
+  }
+
+  const todayIso = getKrasnoyarskTodayIso();
+  const safeDays = typeof params.etaDays === 'number' && params.etaDays >= 0 && params.etaDays <= 21
+    ? params.etaDays
+    : 1;
+  const targetDateIso = addDaysToIso(todayIso, safeDays);
+  const etaLabel =
+    params.etaLabel?.trim() ||
+    (safeDays === 1
+      ? `Завтра, ${formatShortRuDate(targetDateIso)}`
+      : safeDays === 2
+        ? `Послезавтра, ${formatShortRuDate(targetDateIso)}`
+        : formatShortRuDate(targetDateIso));
+
+  const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
+  const newMpLabel = formatMarketplaceLabel(mp);
+  const shortPvz = getShortPvzLabel(pvzAddress, recDistrict);
+
+  await applyGiftReorder({
+    recipientId: rec.id,
+    marketplace: mp,
+    pvzAddress,
+    etaLabel,
+    etaEndDate: targetDateIso,
+  });
+
+  await notifyParticipant({
+    participantId: rec.id,
+    title: '🔄 Ваш подарок перезаказали!',
+    body:
+      `Предыдущий заказ (${prevMpLabel}) не удалось получить, но для вас оформляют новый:\n` +
+      `• ПВЗ: ${newMpLabel} · ${shortPvz}\n` +
+      `• Примерная доставка: ${etaLabel}\n\n` +
+      `Спокойно ждите уведомления — как только посылка приедет в ПВЗ, Санта сразу отправит свежий скрин выдачи, и он откроется вам без ожидания круга!`,
+    buttons: MAIN_MENU_BUTTONS,
+  });
+
+  const santa = await getActiveSantaForRecipient(rec);
+  if (params.actor === 'admin' && santa) {
+    await notifyParticipant({
+      participantId: santa.id,
+      title: `🔄 Инструкция по перезаказу для ${rec.nick}`,
+      body:
+        `Организатор отметил перезаказ подарка для ${rec.nick}:\n` +
+        `• ПВЗ: ${newMpLabel} · ${shortPvz}\n` +
+        `• Ожидаемая доставка: ${etaLabel}\n\n` +
+        `Что нужно сделать:\n` +
+        `1. Если новый заказ ещё не оформлен — закажите подарок на указанный ПВЗ (с привязанной картой).\n` +
+        `2. Как только посылка приедет в ПВЗ — нажмите кнопку «📦 Подарок приехал в ПВЗ» ниже.\n` +
+        `3. Сразу после этого отправьте свежий сегодняшний скрин выдачи — он откроется ${rec.nick} мгновенно, а коды остальных участников круга останутся открытыми.`,
+      buttons: [
+        [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
+        [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+      ],
+    });
+  }
+
+  if (!rec.is_test) {
+    const actorLine =
+      params.actor === 'admin'
+        ? 'Оформлено из админки (инструкция отправлена Санте, уведомление получателю).'
+        : 'Оформлено Сантой в боте (уведомление отправлено получателю).';
+    void notifyAdminTelegram(
+      `🔄 Перезаказ подарка\n` +
+        `• Кто перезаказывает (Санта): ${santa?.nick || 'не назначен'}\n` +
+        `• Кому (Получатель): ${rec.nick}\n` +
+        `• ПВЗ: ${newMpLabel} · ${shortPvz}\n` +
+        `• Ожидается: ${etaLabel}\n` +
+        `• ${actorLine} Остальные коды круга не затронуты.`,
+    ).catch(() => {});
+  }
+
+  return { ok: true, etaLabel, pvzAddress, marketplace: mp };
 }
 
 export async function sendCuddlePromoIfEligible(participantId: string): Promise<boolean> {
@@ -4062,6 +4200,34 @@ export async function processSantaSendCode(params: {
       void notifyAdminTelegram(
         `🚨 Досрочная выдача ПВЗ: ${santa.nick} → ${rec.nick}\n• Код открыт вне волны (статус защиты: ${rec.early_rescue_state}).`,
         ADMIN_CONTROL_BUTTONS,
+      ).catch(() => {});
+    }
+    return { ok: true, mode: 'direct_sent' };
+  }
+
+  // Case C: Reordered gift -> open new code immediately without re-locking or affecting anyone else in the wave
+  if (rec.reordered_at && !rec.wave_unlocked_at && rec.gift_status !== 'code_sent') {
+    await releaseSingleRescueMember({ recipientId: rec.id, unlockedAt: nowIso });
+    await clearFreshCodeRequestedAndSave({
+      recipientId: rec.id,
+      codeText: cleanCode,
+      qrImage: cleanQr,
+    });
+    const reorderTicket = buildTicketPickupCardForRecipient(rec, {
+      codeText: cleanCode,
+      qrImageDataUrl: cleanQr,
+      extraCaption: '\n\n(Новый код для перезаказанного подарка — остальные участники круга не затронуты!)',
+    });
+    await notifyParticipant({
+      participantId: rec.id,
+      title: '🔑 Новый код выдачи перезаказанного подарка!',
+      body: reorderTicket.caption,
+      qrImageDataUrl: reorderTicket.cardImageDataUrl,
+      buttons: reorderTicket.buttons,
+    });
+    if (!santa.is_test && !rec.is_test) {
+      void notifyAdminTelegram(
+        `🔓 Код по перезаказу открыт: ${santa.nick} → ${rec.nick}.`,
       ).catch(() => {});
     }
     return { ok: true, mode: 'direct_sent' };
@@ -6456,12 +6622,13 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
 
   if (rec.gift_status === 'arrived_pvz') {
     const isUrgentRescueSend =
+      Boolean(rec.reordered_at) ||
       me.early_rescue_state === 'mutual_escrow' ||
       me.early_rescue_state === 'active_owed' ||
       (rec.early_rescue_state &&
         ['mutual_escrow', 'pledge_required', 'active_owed', 'completed'].includes(rec.early_rescue_state));
     const recWave = await buildWaveSummaryForParticipant(rec);
-    if (recWave) {
+    if (recWave && !rec.reordered_at) {
       const remainingCount = Math.max(0, recWave.totalMembers - recWave.arrivedCount);
       const etaHint = recWave.latestEtaLabel
         ? ` · примерно ждём до ${recWave.latestEtaLabel}${
@@ -6500,6 +6667,7 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
             { text: '📆 Указать «Забрать до»', action: 'santa_edit_storage' },
             { text: '📍 Исправить ПВЗ', action: 'santa_change_pvz' },
           ],
+          [{ text: '🔄 Перезаказал(а) подарок', action: 'santa_reorder' }],
           ...MAIN_MENU_BUTTONS,
         ],
       };
@@ -6613,6 +6781,7 @@ async function renderSantaTargetView(me: ParticipantRow): Promise<{
       buttons: [
         [{ text: `📦 ${rec.nick} уже забрал(а) заказ`, action: 'santa_confirm_picked' }],
         [{ text: `🔑 Отправить новый код для ${rec.nick}`, action: 'santa_send_code' }],
+        [{ text: '🔄 Перезаказал(а) подарок', action: 'santa_reorder' }],
       ],
     };
   }
@@ -7127,13 +7296,152 @@ async function handleBotAction(
     const rec = await getRecipientForSanta(me);
     const mpLabel = formatMarketplaceLabel(rec?.order_marketplace);
     await sendForMe(
-      `⚠️ Что делать, если заказ для ${rec?.nick || 'соседа'} сейчас с «оплатой при получении» или не оплачен:\n\n` +
-        `1. Откройте приложение ${mpLabel} и оплатите этот заказ онлайн прямо сейчас — иначе при получении на ПВЗ у соседа попросят оплату.\n` +
-        `2. Если оплатить в приложении не получается (нет кнопки оплаты) — нажмите «🆘 Сообщить организатору», и @mondarink поможет решить до выдачи.`,
+      `💳 Если заказ для ${rec?.nick || 'соседа'} сейчас с «оплатой при получении»:\n\n` +
+        `1. Если на привязанной карте уже есть деньги — ничего отменять не нужно! Получателю достаточно сказать сотруднику ПВЗ: «Спишите с привязанной карты».\n` +
+        `2. Если удобнее оплатить заранее — откройте приложение ${mpLabel} и оплатите заказ онлайн.`,
       [
-        [{ text: '✅ Оплатил(а) — перейти к выбору дня', action: 'wave_check_ok' }],
-        [{ text: '🆘 Сообщить организатору', action: 'santa_unpaid_report' }],
+        [{ text: '✅ Понятно — перейти к выбору дня', action: 'wave_check_ok' }],
         [{ text: '↩️ Назад', action: 'santa_my_gift' }],
+      ],
+    );
+    return;
+  }
+
+  if (action === 'rec_reorder_prompt') {
+    await sendForMe(
+      `💳 Если в ПВЗ сказали «товар не оплачен» — НЕ отказывайтесь!\n` +
+        `Попробуйте сказать сотруднику: «Спишите с привязанной карты» (деньги у Санты на карте есть).\n\n` +
+        `Если вы уже отказались от заказа и нужен перезаказ — нажмите кнопку ниже, мы сразу передадим Санте:`,
+      [
+        [{ text: '🔄 Да, отказался — нужен перезаказ', action: 'rec_reorder_confirm' }],
+        [{ text: '↩️ Отмена', action: 'santa_my_gift' }],
+      ],
+    );
+    return;
+  }
+
+  if (action === 'rec_reorder_confirm') {
+    const santa = await getActiveSantaForRecipient(me);
+    if (santa) {
+      await notifyParticipant({
+        participantId: santa.id,
+        title: `🔄 ${me.nick} не смог(ла) забрать подарок (нужен перезаказ)`,
+        body:
+          `Получатель ${me.nick} отметил(а), что произошёл отказ на ПВЗ.\n\n` +
+          `Оформите новый заказ (если на карте есть деньги — при новом заборе получатель сможет попросить списать с привязанной карты). Как только закажете — нажмите кнопку ниже, укажите ПВЗ и когда примерно приедет:`,
+        buttons: [[{ text: '🔄 Перезаказал(а) подарок', action: 'santa_reorder' }]],
+      });
+    }
+    if (!me.is_test) {
+      void notifyAdminTelegram(
+        `🔄 Отказ на ПВЗ: ${me.nick} запросил(а) перезаказ у Санты (${santa?.nick || '—'}).`,
+      ).catch(() => {});
+    }
+    await sendForMe(
+      'Передали вашему Санте! Как только он оформит новый заказ, сюда придёт новая дата доставки и статус.',
+      MAIN_MENU_BUTTONS,
+    );
+    return;
+  }
+
+  if (action === 'santa_reorder') {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) {
+      await sendForMe('Получатель не найден.', MAIN_MENU_BUTTONS);
+      return;
+    }
+    if (rec.gift_status === 'picked_up') {
+      await sendForMe('Подарок уже отмечен как полученный!', MAIN_MENU_BUTTONS);
+      return;
+    }
+    const recDist = normalizeDistrictId(rec.district, Number(rec.building));
+    const mpLbl = formatMarketplaceLabel(rec.order_marketplace);
+    const shortPvz = rec.order_pvz_address ? getShortPvzLabel(rec.order_pvz_address, recDist) : '';
+    const btns: ButtonRows = [];
+    if (rec.order_marketplace && rec.order_pvz_address) {
+      btns.push([{ text: `✅ Тот же ПВЗ: ${mpLbl} · ${shortPvz}`, action: 'sr_p:s' }]);
+    }
+    btns.push([
+      { text: '🛒 Другой ПВЗ WB', action: 'sr_m:wb' },
+      { text: '🛒 Другой ПВЗ Ozon', action: 'sr_m:oz' },
+    ]);
+    btns.push([{ text: '↩️ Отмена', action: 'santa_target' }]);
+    await sendForMe(
+      `🔄 Перезаказ подарка для ${rec.nick}.\n\nКуда едет новый заказ?`,
+      btns,
+    );
+    return;
+  }
+
+  if (action === 'sr_m:wb' || action === 'sr_m:oz') {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) return;
+    const mp: MarketplaceType = action === 'sr_m:wb' ? 'wb' : 'ozon';
+    const mpShort = mp === 'wb' ? 'wb' : 'oz';
+    const recDist = normalizeDistrictId(rec.district, Number(rec.building));
+    const addrs = getAllowedPvzAddresses(mp, recDist);
+    const btns: ButtonRows = addrs.map((addr, idx) => [
+      { text: `📍 ${getShortPvzLabel(addr, recDist)}`, action: `sr_v:${mpShort}:${idx}` },
+    ]);
+    btns.push([{ text: '↩️ Назад', action: 'santa_reorder' }]);
+    await sendForMe(`Выберите новый ПВЗ ${formatMarketplaceLabel(mp)}:`, btns);
+    return;
+  }
+
+  if (action === 'sr_p:s' || action.startsWith('sr_v:')) {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) return;
+    const tail = action === 'sr_p:s' ? 's' : action.slice(5); // e.g. 'wb:0' or 'oz:1'
+    const todayIso = getKrasnoyarskTodayIso();
+    await sendForMe(
+      '📅 Когда примерно приедет новый заказ?',
+      [
+        [{ text: `Завтра (${formatShortRuDate(addDaysToIso(todayIso, 1))})`, action: `sr_e:${tail}:1` }],
+        [{ text: `Послезавтра (${formatShortRuDate(addDaysToIso(todayIso, 2))})`, action: `sr_e:${tail}:2` }],
+        [
+          { text: `Через 3 дня (${formatShortRuDate(addDaysToIso(todayIso, 3))})`, action: `sr_e:${tail}:3` },
+          { text: `Через 4 дня (${formatShortRuDate(addDaysToIso(todayIso, 4))})`, action: `sr_e:${tail}:4` },
+        ],
+        [{ text: '↩️ Назад', action: 'santa_reorder' }],
+      ],
+    );
+    return;
+  }
+
+  if (action.startsWith('sr_e:')) {
+    const rec = await getRecipientForSanta(me);
+    if (!rec) return;
+    const parts = action.split(':'); // ['sr_e', 's', '1'] or ['sr_e', 'wb', '0', '2']
+    const days = Number(parts[parts.length - 1]) || 1;
+    let mp: MarketplaceType | undefined;
+    let pvzAddress: string | undefined;
+    if (parts[1] !== 's') {
+      mp = parts[1] === 'oz' ? 'ozon' : 'wb';
+      const idx = Number(parts[2]) || 0;
+      const recDist = normalizeDistrictId(rec.district, Number(rec.building));
+      const addrs = getAllowedPvzAddresses(mp, recDist);
+      pvzAddress = addrs[idx] || addrs[0];
+    }
+    const res = await executeGiftReorder({
+      recipientId: rec.id,
+      marketplace: mp,
+      pvzAddress,
+      etaDays: days,
+      actor: 'santa',
+    });
+    if (!res.ok) {
+      await sendForMe(res.error || 'Не удалось оформить перезаказ.', MAIN_MENU_BUTTONS);
+      return;
+    }
+    const recDist = normalizeDistrictId(rec.district, Number(rec.building));
+    await sendForMe(
+      `✅ Перезаказ оформлен!\n` +
+        `• ПВЗ: ${formatMarketplaceLabel(res.marketplace)} · ${getShortPvzLabel(res.pvzAddress || '', recDist)}\n` +
+        `• Примерная доставка: ${res.etaLabel}\n\n` +
+        `Получателю ${rec.nick} отправили уведомление. Когда посылка приедет в ПВЗ — нажмите «📦 Подарок приехал в ПВЗ», а потом отправьте свежий скрин (остальной круг не затрагивается!).`,
+      [
+        [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
+        ...MAIN_MENU_BUTTONS,
       ],
     );
     return;
@@ -7803,14 +8111,23 @@ async function handleBotAction(
       await sendForMe('Этот подарок уже получен!');
       return;
     }
-    const res = await processSantaArrivedPvz({ santaId: me.id });
+    const res = await processSantaArrivedPvz({ santaId: me.id, skipSantaPrompt: true });
     if (!res.ok) {
       await sendForMe(res.error || 'Не удалось обновить статус.');
       return;
     }
     const mpLbl = res.mpLabel || 'WB/Ozon';
     const estDate = res.storageDeadlineDate ? formatShortRuDate(res.storageDeadlineDate) : '';
-    if (res.inWave && res.voteStarted) {
+    if (rec.reordered_at) {
+      await sendForMe(
+        `✅ Отметили прибытие перезаказанного подарка в ПВЗ!\n` +
+          `Получателю ${rec.nick} сообщили. Отправьте свежий сегодняшний скрин QR/штрих-кода прямо сейчас (с 08:00 до 20:00) — он откроется ${rec.nick} сразу, остальной круг не затрагивается!`,
+        [
+          [{ text: `🔑 Отправить скрин для ${rec.nick}`, action: 'santa_send_code' }],
+          [{ text: '📆 Указать «Забрать до»', action: 'santa_edit_storage' }],
+        ],
+      );
+    } else if (res.inWave && res.voteStarted) {
       await sendForMe(
         `✅ Отметили прибытие в ПВЗ — все подарки вашего круга (${res.waveTotal}/${res.waveTotal}) уже на месте!\n\n` +
           `📌 Что делать дальше:\n` +
@@ -7885,7 +8202,7 @@ async function handleBotAction(
     const santaIsMutualOrOwed =
       me.early_rescue_state === 'mutual_escrow' || me.early_rescue_state === 'active_owed';
     const allowRescueSend =
-      (recIsEarlyRescue || santaIsMutualOrOwed) &&
+      (Boolean(rec.reordered_at) || recIsEarlyRescue || santaIsMutualOrOwed) &&
       (rec.gift_status === 'arrived_pvz' ||
         rec.gift_status === 'pickup_day_chosen' ||
         rec.gift_status === 'code_sent');
@@ -8181,7 +8498,11 @@ async function handleBotAction(
       await sendForMe('Подарок уже отмечен как полученный!');
       return;
     }
-    if (me.gift_status !== 'code_sent' && !me.wave_unlocked_at) {
+    if (
+      me.gift_status !== 'code_sent' &&
+      !me.wave_unlocked_at &&
+      !(me.reordered_at && me.gift_status === 'arrived_pvz')
+    ) {
       await sendForMe('Код выдачи ещё не открывался — сначала дождитесь открытия кодов вашей волны.');
       return;
     }
@@ -8207,7 +8528,8 @@ async function findImplicitCodeTargetSanta(
     const rec = await getRecipientForSanta(c);
     if (!rec || rec.is_excluded || rec.gift_status === 'picked_up') continue;
     const isUrgent = Boolean(
-      rec.fresh_code_requested_at ||
+      rec.reordered_at ||
+        rec.fresh_code_requested_at ||
         (rec.early_rescue_state &&
           ['mutual_escrow', 'pledge_required', 'active_owed', 'completed'].includes(
             rec.early_rescue_state,

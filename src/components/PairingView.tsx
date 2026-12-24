@@ -8,6 +8,7 @@ import {
   Eye,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   Shuffle,
@@ -124,6 +125,12 @@ export function PairingView({
   const [rescuingId, setRescuingId] = useState<string | null>(null);
   const [revertingId, setRevertingId] = useState<string | null>(null);
   const [requestingFreshId, setRequestingFreshId] = useState<string | null>(null);
+  const [reorderingId, setReorderingId] = useState<string | null>(null);
+  const [reorderTarget, setReorderTarget] = useState<{
+    recipient: Participant;
+    santa?: Participant;
+  } | null>(null);
+  const [reorderEtaDays, setReorderEtaDays] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
   const [waveNotice, setWaveNotice] = useState<string | null>(null);
   const [selectedSantaId, setSelectedSantaId] = useState<string | null>(null);
@@ -574,6 +581,49 @@ export function PairingView({
       setError('Ошибка соединения при запросе свежего кода.');
     } finally {
       setRequestingFreshId(null);
+    }
+  };
+
+  const handleReorder = async (
+    recipient: Participant,
+    etaDays: number,
+    santa?: Participant,
+  ) => {
+    setReorderingId(recipient.id);
+    setError(null);
+    setWaveNotice(null);
+    try {
+      const res = await fetch(
+        `/api/admin/participants/${encodeURIComponent(recipient.id)}/reorder`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ etaDays }),
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Не удалось оформить перезаказ.');
+        return;
+      }
+      onStateUpdated(data.state as AdminStateResponse);
+      setReorderTarget(null);
+      const etaText =
+        etaDays === 1
+          ? 'завтра'
+          : etaDays === 2
+            ? 'послезавтра'
+            : `через ${etaDays} дн.`;
+      setWaveNotice(
+        `Перезаказ для ${recipient.nick} оформлен (приедет ${etaText}). ${recipient.nick} и Санта ${santa?.nick || ''} уведомлены; коды остальных участников круга не затронуты.`,
+      );
+    } catch {
+      setError('Ошибка соединения при оформлении перезаказа.');
+    } finally {
+      setReorderingId(null);
     }
   };
 
@@ -1046,8 +1096,18 @@ export function PairingView({
 
                             {/* Line 2: Status, Dates, PVZ, Recipient Vote & Safe */}
                             <div className="space-y-1 text-xs">
-                              <div className={`font-semibold tabular-nums ${statusColorClass}`}>
-                                {visual.detailLabel}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className={`font-semibold tabular-nums ${statusColorClass}`}>
+                                  {visual.detailLabel}
+                                </span>
+                                {rec.reorderedAt &&
+                                  (rec.giftStatus === 'ordered' ||
+                                    rec.giftStatus === 'arrived_pvz') && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-sky-800 bg-sky-50 border border-sky-200 rounded-md whitespace-nowrap">
+                                      <RotateCcw className="w-2.5 h-2.5" />
+                                      Перезаказ: {santa.nick} → {rec.nick}
+                                    </span>
+                                  )}
                               </div>
 
                               {rec.orderMarketplace && (
@@ -1162,6 +1222,26 @@ export function PairingView({
                                         : rec.freshCodeRequestedAt
                                           ? 'Повторить запрос кода'
                                           : 'Запросить свежий код'}
+                                    </button>
+                                  )}
+
+                                {rec.giftStatus !== 'picked_up' &&
+                                  rec.giftStatus !== 'pending' &&
+                                  rec.giftStatus !== 'ordered' && (
+                                    <button
+                                      type="button"
+                                      disabled={reorderingId === rec.id}
+                                      onClick={() => {
+                                        setReorderEtaDays(1);
+                                        setReorderTarget({ recipient: rec, santa });
+                                      }}
+                                      title={`Перезаказ: Санта ${santa.nick} → получатель ${rec.nick}`}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-[11px] font-semibold text-sky-800 bg-sky-50 border border-sky-300 hover:bg-sky-100 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                                    >
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                      {reorderingId === rec.id
+                                        ? 'Перезаказ...'
+                                        : `Перезаказ (${rec.nick})`}
                                     </button>
                                   )}
 
@@ -1504,6 +1584,140 @@ export function PairingView({
         onClose={() => setInspectCodeTarget(null)}
         onUploaded={(nextState) => onStateUpdated(nextState)}
       />
+
+      {reorderTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          onClick={() => {
+            if (!reorderingId) setReorderTarget(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <RotateCcw className="w-4 h-4 text-sky-600" />
+                  Перезаказ подарка
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  Коды остальных участников круга останутся открытыми.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(reorderingId)}
+                onClick={() => setReorderTarget(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 disabled:opacity-50"
+                aria-label="Закрыть"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-xs text-slate-700">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Кто перезаказывает (Санта):</span>
+                <strong className="text-slate-900 text-right">
+                  {reorderTarget.santa
+                    ? `${reorderTarget.santa.nick} (${formatShortHouse(reorderTarget.santa.building, reorderTarget.santa.entrance)})`
+                    : 'Не назначен'}
+                </strong>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Кому перезаказ (Получатель):</span>
+                <strong className="text-slate-900 text-right">
+                  {reorderTarget.recipient.nick} (
+                  {formatShortHouse(
+                    reorderTarget.recipient.building,
+                    reorderTarget.recipient.entrance,
+                  )}
+                  )
+                </strong>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">ПВЗ (сохранится):</span>
+                <span className="font-semibold text-slate-800 text-right">
+                  {reorderTarget.recipient.orderMarketplace === 'ozon' ? 'Ozon' : 'WB'} ·{' '}
+                  {reorderTarget.recipient.orderPvzAddress || 'текущий'}
+                </span>
+              </div>
+            </div>
+
+            <div className="text-xs text-sky-900 bg-sky-50 border border-sky-200 rounded-xl p-3 space-y-1 leading-relaxed">
+              <div className="font-semibold text-sky-950">После нажатия уйдут сообщения:</div>
+              <ul className="list-disc pl-4 space-y-0.5 text-sky-800">
+                <li>
+                  <strong>Санте ({reorderTarget.santa?.nick || '—'}):</strong> пошаговая инструкция
+                  и кнопка «Подарок приехал в ПВЗ».
+                </li>
+                <li>
+                  <strong>Получателю ({reorderTarget.recipient.nick}):</strong> уведомление о
+                  перезаказе и новой дате доставки.
+                </li>
+                <li>
+                  <strong>Админу в Telegram:</strong> дубль, кто и кому перезаказал.
+                </li>
+              </ul>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-700">Когда приедет новый заказ?</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {[
+                  { days: 1, label: 'Завтра' },
+                  { days: 2, label: 'Послезавтра' },
+                  { days: 3, label: '+3 дня' },
+                  { days: 4, label: '+4 дня' },
+                ].map((opt) => (
+                  <button
+                    key={opt.days}
+                    type="button"
+                    onClick={() => setReorderEtaDays(opt.days)}
+                    className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                      reorderEtaDays === opt.days
+                        ? 'bg-sky-600 text-white border-sky-600'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={Boolean(reorderingId)}
+                onClick={() => setReorderTarget(null)}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg disabled:opacity-50"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(reorderingId)}
+                onClick={() =>
+                  void handleReorder(
+                    reorderTarget.recipient,
+                    reorderEtaDays,
+                    reorderTarget.santa,
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                {reorderingId
+                  ? 'Сохраняем...'
+                  : `Перезаказать для ${reorderTarget.recipient.nick}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

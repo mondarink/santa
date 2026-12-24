@@ -4436,23 +4436,47 @@ export function PublicResidentSite({
                                       </div>
                                     </div>
                                   ) : myStatus === 'ordered' ? (
-                                    <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
-                                      <Package className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
-                                      <div>
-                                        <div className="font-semibold text-[#181412]">
-                                          Подарок едет с{' '}
-                                          {formatMarketplace(cabinet.participant.orderMarketplace)}!
-                                          {cabinet.participant.orderEtaLabel &&
-                                          cabinet.participant.orderEtaLabel !== 'Пока не точно'
-                                            ? ` (примерно приедет: ${cabinet.participant.orderEtaLabel})`
-                                            : ''}
+                                    cabinet.participant.reorderedAt ? (
+                                      <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 flex items-start gap-2.5 text-xs text-sky-900">
+                                        <Package className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+                                        <div className="space-y-1">
+                                          <div className="font-bold text-sky-950">
+                                            Подарок перезаказан!
+                                            {cabinet.participant.orderEtaLabel &&
+                                            cabinet.participant.orderEtaLabel !== 'Пока не точно'
+                                              ? ` Ожидаемая доставка: ${cabinet.participant.orderEtaLabel}.`
+                                              : ''}
+                                          </div>
+                                          <p className="leading-relaxed text-sky-800">
+                                            Спокойно ждите уведомления — как только посылка приедет в
+                                            ПВЗ (
+                                            {formatMarketplace(cabinet.participant.orderMarketplace)}
+                                            {cabinet.participant.orderPvzAddress
+                                              ? ` · ${cabinet.participant.orderPvzAddress}`
+                                              : ''}
+                                            ), вы сможете запросить свежий скрин выдачи.
+                                          </p>
                                         </div>
-                                        <p className="mt-0.5">
-                                          Кнопки выбора дня откроются автоматически, как только
-                                          Санта отметит прибытие заказа в ПВЗ.
-                                        </p>
                                       </div>
-                                    </div>
+                                    ) : (
+                                      <div className="flex items-start gap-2.5 text-xs text-[#5E554F]">
+                                        <Package className="w-4 h-4 text-[#D63348] shrink-0 mt-0.5" />
+                                        <div>
+                                          <div className="font-semibold text-[#181412]">
+                                            Подарок едет с{' '}
+                                            {formatMarketplace(cabinet.participant.orderMarketplace)}!
+                                            {cabinet.participant.orderEtaLabel &&
+                                            cabinet.participant.orderEtaLabel !== 'Пока не точно'
+                                              ? ` (примерно приедет: ${cabinet.participant.orderEtaLabel})`
+                                              : ''}
+                                          </div>
+                                          <p className="mt-0.5">
+                                            Кнопки выбора дня откроются автоматически, как только
+                                            Санта отметит прибытие заказа в ПВЗ.
+                                          </p>
+                                        </div>
+                                      </div>
+                                    )
                                   ) : (myStatus === 'arrived_pvz' || myStatus === 'pickup_day_chosen') &&
                                     cabinet.participant.earlyRescueState === 'pledge_required' ? (
                                     <div className="p-4 rounded-2xl bg-[#FFF1F2] border border-[#FECDD3] space-y-3 text-xs text-[#181412]">
@@ -5137,6 +5161,15 @@ export function PublicResidentSite({
                                             </div>
                                             На WB и Ozon код меняется каждые сутки. Если пойдёте
                                             завтра — спокойно дома нажмите «Нужен свежий код».
+                                          </div>
+
+                                          {/* Linked Card Payment Hint */}
+                                          <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-[11px] text-sky-900 leading-relaxed">
+                                            <div className="font-extrabold text-sky-950">
+                                              Если скажут «товар не оплачен» — не отказывайтесь!
+                                            </div>
+                                            Попросите сотрудника ПВЗ: «Спишите с привязанной карты»
+                                            — деньги на карте есть.
                                           </div>
                                         </div>
                                       </div>

@@ -65,6 +65,7 @@ export interface Participant {
   botBlockedChannel?: MessengerChannel | null;
   botBlockedReason?: string | null;
   emergencyPhone?: string | null;
+  reorderedAt?: string | null;
   isTest?: boolean;
   isDemo?: boolean;
 }
@@ -328,6 +329,7 @@ export interface NeighborLookupResponse {
     botBlockedReason?: string | null;
     emergencyPhone?: string | null;
     emergencyPhoneRequested?: boolean;
+    reorderedAt?: string | null;
     santaThanksSent?: boolean;
     prePickupVerified?: boolean;
     isTest?: boolean;
