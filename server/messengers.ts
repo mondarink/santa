@@ -4108,6 +4108,13 @@ export async function processSantaSendCode(params: {
     const submittedCount = refreshedMembers.filter(hasParticipantCodeSubmitted).length;
 
     if (submittedCount < totalCount) {
+      const earlyReleased = await releaseReadyEarlyRescueMembers(rec.wave_group_id);
+      if (earlyReleased > 0) {
+        const refreshedRec = await getParticipantRowById(rec.id);
+        if (refreshedRec?.wave_unlocked_at || refreshedRec?.gift_status === 'code_sent') {
+          return { ok: true, mode: 'direct_sent' };
+        }
+      }
       // Progress notice to Santas of this wave's remaining recipients (even if cross-wave spliced) without revealing any code
       const allActive = (await getAllParticipantRows()).filter(
         (r) => !r.is_excluded && !r.is_reserve_santa,
@@ -5549,6 +5556,74 @@ export async function triggerPvzEarlyRescue(
   return { ok: true, mode };
 }
 
+async function releaseReadyEarlyRescueMembers(waveGroupId: string): Promise<number> {
+  const members = (await getParticipantsByWaveGroupId(waveGroupId)).filter(
+    (m) => !m.is_excluded && !m.is_reserve_santa,
+  );
+  if (members.length < 2) return 0;
+
+  const hasEarlyUnlockContext = members.some(
+    (m) =>
+      Boolean(m.early_rescue_state) ||
+      Boolean(m.wave_unlocked_at) ||
+      m.gift_status === 'code_sent' ||
+      m.gift_status === 'picked_up',
+  );
+  if (!hasEarlyUnlockContext) return 0;
+
+  const byId = new Map(members.map((m) => [m.id, m]));
+  const todayIso = getKrasnoyarskTodayIso();
+  const nowIso = new Date().toISOString();
+  let released = 0;
+
+  for (const m of members) {
+    if (m.wave_unlocked_at || m.gift_status === 'code_sent' || m.gift_status === 'picked_up') continue;
+    if (m.early_rescue_state === 'pledge_required' || m.early_rescue_state === 'mutual_escrow') continue;
+
+    const hasIncomingFresh = m.is_test
+      ? Boolean(m.wave_code_submitted_at)
+      : isCodeTimestampFreshToday(m.wave_code_submitted_at, todayIso);
+    if (!hasIncomingFresh) continue;
+
+    const outRec = m.assigned_recipient_id ? byId.get(m.assigned_recipient_id) : undefined;
+    const outgoingFulfilled = Boolean(
+      !outRec ||
+        outRec.is_excluded ||
+        outRec.covered_by_reserve_id ||
+        outRec.gift_status === 'picked_up' ||
+        outRec.gift_status === 'code_sent' ||
+        Boolean(outRec.wave_unlocked_at) ||
+        (outRec.is_test
+          ? Boolean(outRec.wave_code_submitted_at)
+          : isCodeTimestampFreshToday(outRec.wave_code_submitted_at, todayIso)),
+    );
+    if (!outgoingFulfilled) continue;
+
+    await releaseSingleRescueMember({ recipientId: m.id, unlockedAt: nowIso });
+    released += 1;
+    const freshM = (await getParticipantRowById(m.id)) ?? m;
+    const ticket = buildTicketPickupCardForRecipient(freshM, {
+      extraCaption:
+        '\n\n(Вы уже сдали код для своего получателя, и ваш Санта тоже загрузил код — ваш подарок открыт досрочно!)',
+    });
+    await notifyParticipant({
+      participantId: freshM.id,
+      title: '🔓 Ваш код выдачи открыт!',
+      body: ticket.caption,
+      qrImageDataUrl: ticket.cardImageDataUrl,
+      buttons: ticket.buttons,
+    });
+    if (!freshM.is_test) {
+      void notifyAdminTelegram(
+        `🔓 Досрочный код открыт (${formatWaveLabelForAdmin(waveGroupId)}): ${freshM.nick} (свою часть уже сдал(а), не держим в сейфе).`,
+        ADMIN_CONTROL_BUTTONS,
+      ).catch(() => {});
+    }
+  }
+
+  return released;
+}
+
 export async function runPvzStorageMonitorTick(): Promise<void> {
   const { hour } = getKrasnoyarskHourMinute();
   if (hour < 9 || hour >= QR_WINDOW_END_HOUR) return;
@@ -5712,8 +5787,9 @@ export async function runPvzStorageMonitorTick(): Promise<void> {
     wavesMap.set(r.wave_group_id, list);
   }
 
-  for (const members of wavesMap.values()) {
+  for (const [waveId, members] of wavesMap.entries()) {
     if (members.length < 2) continue;
+    await releaseReadyEarlyRescueMembers(waveId);
     let minDaysLeft: number | null = null;
     let minDeadlineDate = '';
     for (const m of members) {
