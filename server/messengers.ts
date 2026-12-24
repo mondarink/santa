@@ -4014,7 +4014,10 @@ export async function processSantaSendCode(params: {
 
     if (rec.early_rescue_state === 'pledge_required') {
       const daysLeft = getDaysLeftUntilKrasnoyarskDate(getEffectivePvzDeadlineDate(rec));
-      if (daysLeft !== null && daysLeft > 0) {
+      const { hour: krHour } = getKrasnoyarskHourMinute();
+      const shouldWaitForPledge =
+        daysLeft !== null && (daysLeft > 2 || (daysLeft > 0 && krHour < 12));
+      if (shouldWaitForPledge) {
         await savePendingEscrowCode({
           recipientId: rec.id,
           codeText: cleanCode,
@@ -4026,14 +4029,14 @@ export async function processSantaSendCode(params: {
           title: '🔐 Код вашего срочного подарка уже загружен — подтвердите обязательство!',
           body:
             `Срок хранения вашего подарка в ПВЗ скоро закончится, и ваш Санта уже отправил код.\n\n` +
-            `Нажмите кнопку ниже, чтобы подтвердить, что обязательно выдадите код вашему получателю, как только его заказ доедет — сразу после нажатия ваш код откроется!`,
+            `Нажмите кнопку ниже, чтобы подтвердить, что обязательно выдадите код вашему получателю, как только его заказ доедет — сразу после нажатия ваш код откроется (иначе при сроке ≤2 дн. он откроется автоматически в 12:00 с контролем обязательства).`,
           buttons: [
             [{ text: '✅ Обязуюсь выдать код по приезду', action: 'rec_rescue_pledge' }],
           ],
         });
         return { ok: true, mode: 'escrow_pending', submittedCount: 1, totalCount: 2 };
       }
-      // Last day safety net: release immediately with active_owed flag
+      // Deadline / 12:00 safety net: release immediately with active_owed flag
       await setParticipantEarlyRescueState(rec.id, 'active_owed');
     }
 
@@ -5456,7 +5459,7 @@ export async function triggerPvzEarlyRescue(
       title: `🚨 Нужно срочно забрать подарок (до ${deadlineShort}, осталось ${daysLeftText})`,
       body:
         `Ваш подарок в ${mpLabel} (${shortPvz}) скоро истекает по сроку хранения! Чтобы он не уехал обратно, мы откроем его вам досрочно до окончания волны.\n\n` +
-        `Ваш подарок для ${recOutgoing.nick} сейчас ещё едет в ПВЗ. Нажмите кнопку ниже, чтобы подтвердить честный обмен: вы получите свой код сразу, как его отправит ваш Санта, и обязуетесь сразу выдать код для ${recOutgoing.nick}, когда его заказ приедет!`,
+        `Ваш подарок для ${recOutgoing.nick} сейчас ещё едет в ПВЗ. Нажмите кнопку ниже, чтобы подтвердить честный обмен: вы получите свой код сразу, как его отправит ваш Санта, и обязуетесь сразу выдать код для ${recOutgoing.nick}, когда его заказ приедет! Если не подтвердить до 12:00, код откроется автоматически с контролем обязательства.`,
       buttons: [
         [{ text: '✅ Обязуюсь выдать код по приезду посылки', action: 'rec_rescue_pledge' }],
       ],
@@ -5619,11 +5622,11 @@ export async function runPvzStorageMonitorTick(): Promise<void> {
     const daysLeft = getDaysLeftUntilKrasnoyarskDate(deadlineDate);
     const recMask = parseRemindedMask(rec.wave_reminded_mask);
 
-    // Last-day automatic safety release if Santa submitted code while recipient didn't tap pledge
+    // 12:00 (when <=2 days left) or last-day automatic safety release if Santa submitted code while recipient didn't tap pledge
     if (
       rec.early_rescue_state === 'pledge_required' &&
       daysLeft !== null &&
-      daysLeft <= 0 &&
+      (daysLeft <= 0 || (daysLeft <= 2 && hour >= 12)) &&
       rec.wave_code_submitted_at &&
       !rec.wave_unlocked_at
     ) {
@@ -5632,18 +5635,25 @@ export async function runPvzStorageMonitorTick(): Promise<void> {
         await appendWaveRemindedToken(rec.id, safetyToken);
         await setParticipantEarlyRescueState(rec.id, 'active_owed');
         await releaseSingleRescueMember({ recipientId: rec.id, unlockedAt: new Date().toISOString() });
+        const releaseReasonText =
+          daysLeft <= 0
+            ? `Сегодня истекает срок хранения в ПВЗ (${formatShortRuDate(deadlineDate)})`
+            : `До конца хранения в ПВЗ осталось ${formatDaysLeftRu(daysLeft)} (до ${formatShortRuDate(deadlineDate)}) и уже 12:00`;
         const safetyTicket = buildTicketPickupCardForRecipient(rec, {
-          extraCaption: `\n\nСегодня истекает срок хранения в ПВЗ (${formatShortRuDate(deadlineDate)}), поэтому код выдачи открыт автоматически — не забудьте потом отправить код вашему получателю!`,
+          extraCaption: `\n\n${releaseReasonText}, поэтому код выдачи открыт автоматически — не забудьте потом отправить код вашему получателю!`,
         });
         await notifyParticipant({
           participantId: rec.id,
-          title: '🚨 ПОСЛЕДНИЙ ДЕНЬ ХРАНЕНИЯ В ПВЗ — забирайте подарок сегодня!',
+          title:
+            daysLeft <= 0
+              ? '🚨 ПОСЛЕДНИЙ ДЕНЬ ХРАНЕНИЯ В ПВЗ — забирайте подарок сегодня!'
+              : `🚨 Срок хранения заканчивается (${formatDaysLeftRu(daysLeft)}) — код выдачи открыт!`,
           body: safetyTicket.caption,
           qrImageDataUrl: safetyTicket.cardImageDataUrl,
           buttons: safetyTicket.buttons,
         });
         void notifyAdminTelegram(
-          `🚨 АВТО-СБРОС СЕЙФА В ПОСЛЕДНИЙ ДЕНЬ: ${rec.nick} (код открыт, чтобы посылка не уехала, обязательство на контроле).`,
+          `🚨 АВТО-СБРОС СЕЙФА (${daysLeft <= 0 ? 'последний день' : `12:00, ост. ${formatDaysLeftRu(daysLeft)}`}): ${rec.nick} (код открыт, чтобы посылка не уехала, обязательство на контроле).`,
           ADMIN_CONTROL_BUTTONS,
         ).catch(() => {});
       }
