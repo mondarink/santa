@@ -132,6 +132,7 @@ import {
   sendPhotoToAdminTelegram,
   sendTelegramText,
   executeGiftReorder,
+  sendQuickAdminNudge,
   sendTelegramTextDetailed,
   sendWebPushToParticipant,
   startMaxPolling,
@@ -3148,6 +3149,29 @@ async function startServer() {
       return;
     }
     res.json({ ok: true, state: await buildAdminState() });
+  });
+
+  app.post('/api/admin/participants/:id/quick-nudge', requireAdmin, async (req, res) => {
+    const templateKey =
+      typeof req.body?.templateKey === 'string' ? req.body.templateKey.trim() : 'custom';
+    const title = typeof req.body?.title === 'string' ? req.body.title : '';
+    const body = typeof req.body?.body === 'string' ? req.body.body : '';
+    const result = await sendQuickAdminNudge({
+      participantId: req.params.id,
+      templateKey,
+      title,
+      body,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось отправить уведомление.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      deliveredTelegram: Boolean(result.deliveredTelegram),
+      deliveredMax: Boolean(result.deliveredMax),
+      deliveredPush: Number(result.deliveredPush || 0),
+    });
   });
 
   app.patch('/api/admin/settings', requireAdmin, async (req, res) => {

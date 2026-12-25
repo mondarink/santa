@@ -3863,6 +3863,12 @@ export async function executeGiftReorder(params: {
   });
 
   const santa = await getActiveSantaForRecipient(rec);
+  let switchedFromMutualEscrow = false;
+  if (santa && santa.early_rescue_state === 'mutual_escrow') {
+    await setParticipantEarlyRescueState(santa.id, 'pledge_required');
+    switchedFromMutualEscrow = true;
+  }
+
   if (params.actor === 'admin' && santa) {
     await notifyParticipant({
       participantId: santa.id,
@@ -3874,7 +3880,10 @@ export async function executeGiftReorder(params: {
         `Что нужно сделать:\n` +
         `1. Если новый заказ ещё не оформлен — закажите подарок на указанный ПВЗ (с привязанной картой).\n` +
         `2. Как только посылка приедет в ПВЗ — нажмите кнопку «📦 Подарок приехал в ПВЗ» ниже.\n` +
-        `3. Сразу после этого отправьте свежий сегодняшний скрин выдачи — он откроется ${rec.nick} мгновенно, а коды остальных участников круга останутся открытыми.`,
+        `3. Сразу после этого отправьте свежий сегодняшний скрин выдачи — он откроется ${rec.nick} мгновенно, а коды остальных участников круга останутся открытыми.` +
+        (switchedFromMutualEscrow
+          ? `\n\nВаш собственный подарок переведён на досрочную выдачу по обязательству (не нужно ждать приезда перезаказа).`
+          : ''),
       buttons: [
         [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
         [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
@@ -3893,11 +3902,85 @@ export async function executeGiftReorder(params: {
         `• Кому (Получатель): ${rec.nick}\n` +
         `• ПВЗ: ${newMpLabel} · ${shortPvz}\n` +
         `• Ожидается: ${etaLabel}\n` +
+        (switchedFromMutualEscrow
+          ? `• Взаимный сейф у ${santa?.nick} переведён в обязательство (pledge_required), чтобы подарок не застрял.\n`
+          : '') +
         `• ${actorLine} Остальные коды круга не затронуты.`,
     ).catch(() => {});
   }
 
   return { ok: true, etaLabel, pvzAddress, marketplace: mp };
+}
+
+export async function sendQuickAdminNudge(params: {
+  participantId: string;
+  templateKey: string;
+  title: string;
+  body: string;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  deliveredTelegram?: boolean;
+  deliveredMax?: boolean;
+  deliveredPush?: number;
+}> {
+  const row = await getParticipantRowById(params.participantId);
+  if (!row) return { ok: false, error: 'Участник не найден.' };
+  const cleanTitle = params.title.trim().slice(0, 140);
+  const cleanBody = params.body.trim().slice(0, 1800);
+  if (!cleanBody) return { ok: false, error: 'Текст уведомления пуст.' };
+
+  let buttons: ButtonRows = MAIN_MENU_BUTTONS;
+  if (
+    params.templateKey === 'santa_send_code' ||
+    params.templateKey === 'santa_owed_code'
+  ) {
+    buttons = [
+      [{ text: '🔑 Отправить свежий скрин', action: 'santa_send_code' }],
+      [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+    ];
+  } else if (
+    params.templateKey === 'santa_eta_delay' ||
+    params.templateKey === 'santa_reorder_remind'
+  ) {
+    buttons = [
+      [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
+      [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+    ];
+  } else if (params.templateKey === 'santa_phone') {
+    buttons = [
+      [{ text: '📱 Оставить телефон для связи', action: 'santa_send_emergency_phone' }],
+      ...MAIN_MENU_BUTTONS,
+    ];
+  } else if (params.templateKey === 'rec_pickup_urgent') {
+    buttons = [
+      [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+      [{ text: '🔁 Нужен свежий код', action: 'rec_bad_code' }],
+    ];
+  } else if (params.templateKey === 'rec_mark_picked_up') {
+    buttons = [
+      [{ text: '✅ Я забрал подарок!', action: 'rec_picked_up' }],
+      ...MAIN_MENU_BUTTONS,
+    ];
+  } else if (params.templateKey === 'rec_pledge') {
+    buttons = [
+      [{ text: '✅ Обязуюсь выдать код по приезду', action: 'rec_rescue_pledge' }],
+    ];
+  }
+
+  const res = await notifyParticipant({
+    participantId: row.id,
+    title: cleanTitle || '📩 Сообщение от организатора',
+    body: cleanBody,
+    buttons,
+  });
+
+  return {
+    ok: true,
+    deliveredTelegram: res.deliveredTelegram,
+    deliveredMax: res.deliveredMax,
+    deliveredPush: res.deliveredPush,
+  };
 }
 
 export async function sendCuddlePromoIfEligible(participantId: string): Promise<boolean> {

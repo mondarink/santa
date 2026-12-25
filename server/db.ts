@@ -901,6 +901,56 @@ async function backfillLegacyPvzArrivalTimestamps(): Promise<void> {
       )
       .run();
   }
+
+  // Repair reordered-in-transit gifts that were accidentally flipped to pickup_day_chosen
+  // and switch any Santa stuck in mutual_escrow on a reordered-in-transit outgoing gift to pledge_required
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      `UPDATE participants
+       SET gift_status = 'ordered',
+           pickup_target_date = NULL,
+           pickup_day_label = NULL,
+           issue_note = NULL,
+           santa_reminded_day = NULL
+       WHERE reordered_at IS NOT NULL
+         AND pvz_arrived_at IS NULL
+         AND gift_status = 'pickup_day_chosen'`,
+    );
+    await getPg().query(
+      `UPDATE participants AS s
+       SET early_rescue_state = 'pledge_required'
+       FROM participants AS r
+       WHERE s.assigned_recipient_id = r.id
+         AND s.early_rescue_state = 'mutual_escrow'
+         AND r.reordered_at IS NOT NULL
+         AND r.pvz_arrived_at IS NULL`,
+    );
+  } else {
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET gift_status = 'ordered',
+             pickup_target_date = NULL,
+             pickup_day_label = NULL,
+             issue_note = NULL,
+             santa_reminded_day = NULL
+         WHERE reordered_at IS NOT NULL
+           AND pvz_arrived_at IS NULL
+           AND gift_status = 'pickup_day_chosen'`,
+      )
+      .run();
+    getSqlite()
+      .prepare(
+        `UPDATE participants
+         SET early_rescue_state = 'pledge_required'
+         WHERE early_rescue_state = 'mutual_escrow'
+           AND assigned_recipient_id IN (
+             SELECT id FROM participants
+             WHERE reordered_at IS NOT NULL AND pvz_arrived_at IS NULL
+           )`,
+      )
+      .run();
+  }
 }
 
 export async function getSettings(): Promise<EventSettings> {
@@ -2451,7 +2501,11 @@ export async function savePendingEscrowCode(params: {
            pickup_qr_image = COALESCE($2, pickup_qr_image),
            wave_code_submitted_at = $3,
            fresh_code_requested_at = NULL,
-           gift_status = CASE WHEN gift_status IN ('pending', 'ordered', 'arrived_pvz') THEN 'pickup_day_chosen' ELSE gift_status END
+           gift_status = CASE
+             WHEN gift_status = 'ordered' AND reordered_at IS NOT NULL AND pvz_arrived_at IS NULL THEN gift_status
+             WHEN gift_status IN ('pending', 'ordered', 'arrived_pvz') THEN 'pickup_day_chosen'
+             ELSE gift_status
+           END
        WHERE id = $4`,
       [params.codeText, params.qrImage, params.submittedAt, params.recipientId],
     );
@@ -2463,7 +2517,11 @@ export async function savePendingEscrowCode(params: {
              pickup_qr_image = COALESCE(?, pickup_qr_image),
              wave_code_submitted_at = ?,
              fresh_code_requested_at = NULL,
-             gift_status = CASE WHEN gift_status IN ('pending', 'ordered', 'arrived_pvz') THEN 'pickup_day_chosen' ELSE gift_status END
+             gift_status = CASE
+               WHEN gift_status = 'ordered' AND reordered_at IS NOT NULL AND pvz_arrived_at IS NULL THEN gift_status
+               WHEN gift_status IN ('pending', 'ordered', 'arrived_pvz') THEN 'pickup_day_chosen'
+               ELSE gift_status
+             END
          WHERE id = ?`,
       )
       .run(params.codeText, params.qrImage, params.submittedAt, params.recipientId);
@@ -2519,7 +2577,11 @@ export async function resetWaveEscrowForTomorrow(params: {
            pickup_target_date = $1,
            pickup_day_label = $2,
            santa_reminded_day = NULL,
-           gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'pickup_day_chosen' END
+           gift_status = CASE
+             WHEN gift_status = 'picked_up' THEN 'picked_up'
+             WHEN gift_status IN ('pending', 'ordered') AND reordered_at IS NOT NULL AND pvz_arrived_at IS NULL THEN gift_status
+             ELSE 'pickup_day_chosen'
+           END
        WHERE id = ANY($3)`,
       [params.newTargetDate, params.newDayLabel, params.memberIds],
     );
@@ -2536,7 +2598,11 @@ export async function resetWaveEscrowForTomorrow(params: {
            pickup_target_date = ?,
            pickup_day_label = ?,
            santa_reminded_day = NULL,
-           gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'pickup_day_chosen' END
+           gift_status = CASE
+             WHEN gift_status = 'picked_up' THEN 'picked_up'
+             WHEN gift_status IN ('pending', 'ordered') AND reordered_at IS NOT NULL AND pvz_arrived_at IS NULL THEN gift_status
+             ELSE 'pickup_day_chosen'
+           END
        WHERE id = ?`,
     );
     for (const id of params.memberIds) {
@@ -2723,7 +2789,11 @@ export async function resetNightUnlockedWaveToToday(params: {
            pickup_target_date = $1,
            pickup_day_label = $2,
            santa_reminded_day = NULL,
-           gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'pickup_day_chosen' END
+           gift_status = CASE
+             WHEN gift_status = 'picked_up' THEN 'picked_up'
+             WHEN gift_status IN ('pending', 'ordered') AND reordered_at IS NOT NULL AND pvz_arrived_at IS NULL THEN gift_status
+             ELSE 'pickup_day_chosen'
+           END
        WHERE id = ANY($3)`,
       [params.todayIso, params.todayLabel, params.memberIds],
     );
@@ -2740,7 +2810,11 @@ export async function resetNightUnlockedWaveToToday(params: {
            pickup_target_date = ?,
            pickup_day_label = ?,
            santa_reminded_day = NULL,
-           gift_status = CASE WHEN gift_status = 'picked_up' THEN 'picked_up' ELSE 'pickup_day_chosen' END
+           gift_status = CASE
+             WHEN gift_status = 'picked_up' THEN 'picked_up'
+             WHEN gift_status IN ('pending', 'ordered') AND reordered_at IS NOT NULL AND pvz_arrived_at IS NULL THEN gift_status
+             ELSE 'pickup_day_chosen'
+           END
        WHERE id = ?`,
     );
     for (const id of params.memberIds) {
@@ -3006,6 +3080,7 @@ export async function applyGiftReorder(params: {
            wave_unlocked_at = NULL,
            fresh_code_requested_at = NULL,
            santa_reminded_day = NULL,
+           issue_note = NULL,
            wave_reminded_mask = $5
        WHERE id = $6`,
       [params.marketplace, params.pvzAddress, params.etaLabel, nowIso, keptMask || null, params.recipientId],
@@ -3032,6 +3107,7 @@ export async function applyGiftReorder(params: {
              wave_unlocked_at = NULL,
              fresh_code_requested_at = NULL,
              santa_reminded_day = NULL,
+             issue_note = NULL,
              wave_reminded_mask = ?
          WHERE id = ?`,
       )

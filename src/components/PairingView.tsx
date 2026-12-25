@@ -10,6 +10,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
   ShieldAlert,
   Shuffle,
   Unlock,
@@ -111,6 +112,102 @@ function getEarlyRescueLabel(state: Participant['earlyRescueState']): string | n
   return 'Досрочный закрыт';
 }
 
+type QuickNudgeTemplate = {
+  key: string;
+  label: string;
+  title: string;
+  body: string;
+};
+
+function buildQuickNudgeTemplates(
+  role: 'santa' | 'recipient',
+  santa: Participant,
+  rec: Participant,
+): QuickNudgeTemplate[] {
+  const mpLabel = rec.orderMarketplace === 'ozon' ? 'Ozon' : 'Wildberries';
+  const pvzText = rec.orderPvzAddress ? `${mpLabel} · ${rec.orderPvzAddress}` : mpLabel;
+  const deadlineIso = rec.pvzStorageDeadlineDate;
+  const daysLeft = deadlineIso ? getDaysLeftUntilKrasnoyarskDate(deadlineIso) : null;
+  const deadlineHint = deadlineIso
+    ? ` (хранение до ${formatShortRuDate(deadlineIso)}${daysLeft !== null ? `, ост. ${daysLeft} дн.` : ''})`
+    : '';
+  const etaHint = rec.orderEtaLabel ? ` (ожидалась ${rec.orderEtaLabel})` : '';
+
+  if (role === 'santa') {
+    return [
+      {
+        key: 'santa_send_code',
+        label: 'Скрин QR/кода',
+        title: `🔑 Нужен свежий скрин выдачи для ${rec.nick}`,
+        body:
+          `Привет! Подарок для ${rec.nick} уже в ПВЗ (${pvzText})${deadlineHint}.\n\n` +
+          `Пожалуйста, откройте ${mpLabel} и отправьте свежий сегодняшний скриншот QR / штрих-кода кнопкой ниже — чтобы посылка не уехала обратно!`,
+      },
+      {
+        key: 'santa_owed_code',
+        label: 'Долг по коду',
+        title: `🔔 Напоминание: нужен код для ${rec.nick}`,
+        body:
+          `Вы уже забрали свой подарок досрочно. Пожалуйста, отправьте свежий сегодняшний скриншот QR / штрих-кода для ${rec.nick} (${pvzText})${deadlineHint}, чтобы закрыть обмен в вашем кругу!`,
+      },
+      {
+        key: 'santa_eta_delay',
+        label: 'Посылка в пути?',
+        title: `📦 Проверка доставки подарка для ${rec.nick}`,
+        body:
+          `Привет! Подскажите, пожалуйста, приехала ли уже посылка для ${rec.nick} на ${pvzText}${etaHint}?\n\n` +
+          `Если заказ уже в ПВЗ — нажмите «📦 Подарок приехал в ПВЗ» ниже. Если задерживается, просто ответьте в чат организатору.`,
+      },
+      {
+        key: 'santa_reorder_remind',
+        label: 'Про перезаказ',
+        title: `🔄 Напоминание по перезаказу для ${rec.nick}`,
+        body:
+          `Как только перезаказанный подарок для ${rec.nick} (${pvzText}${etaHint}) приедет в ПВЗ — нажмите кнопку «📦 Подарок приехал в ПВЗ» ниже, и затем отправьте свежий скрин (он откроется получателю сразу).`,
+      },
+      {
+        key: 'santa_phone',
+        label: 'Экстр. телефон',
+        title: '📱 Оставьте номер для экстренной связи',
+        body:
+          `Чтобы обмен в вашем кругу прошёл без задержек, оставьте, пожалуйста, ваш номер телефона строго для организатора (соседям он НЕ показывается). Нажмите кнопку ниже:`,
+      },
+    ];
+  }
+
+  return [
+    {
+      key: 'rec_pickup_urgent',
+      label: 'Заберите подарок',
+      title: '⏳ Не забудьте забрать подарок из ПВЗ!',
+      body:
+        `Ваш подарок ждёт вас в ПВЗ (${pvzText})${deadlineHint}.\n\n` +
+        `Если в ПВЗ скажут «товар не оплачен» — не отказывайтесь! Попросите сотрудника: «Спишите с привязанной карты». После получения нажмите «✅ Я забрал подарок!»`,
+    },
+    {
+      key: 'rec_mark_picked_up',
+      label: 'Отметьте получение',
+      title: '✅ Вы уже забрали подарок?',
+      body:
+        `Мы отправляли вам код выдачи для ПВЗ (${pvzText}). Если вы уже получили подарок — пожалуйста, нажмите кнопку «✅ Я забрал подарок!» ниже, чтобы закрыть ваш круг.`,
+    },
+    {
+      key: 'rec_pledge',
+      label: 'Подтвердить обязательство',
+      title: '🔐 Подтвердите обязательство для выдачи кода',
+      body:
+        `Чтобы открыть ваш срочный подарок в ПВЗ (${pvzText})${deadlineHint} без ожидания волны, нажмите кнопку ниже — вы подтвердите, что обязательно выдадите код вашему получателю по приезду его посылки.`,
+    },
+    {
+      key: 'rec_reorder_wait',
+      label: 'Перезаказ в пути',
+      title: '🔄 Ваш перезаказанный подарок в пути',
+      body:
+        `Ваш новый заказ едет на ${pvzText}${etaHint}. Спокойно ждите уведомления — как только посылка приедет, Санта сразу отправит свежий скрин выдачи, и он откроется вам без ожидания круга.`,
+    },
+  ];
+}
+
 export function PairingView({
   settings,
   participants,
@@ -131,6 +228,15 @@ export function PairingView({
     santa?: Participant;
   } | null>(null);
   const [reorderEtaDays, setReorderEtaDays] = useState<number>(1);
+  const [nudgeTarget, setNudgeTarget] = useState<{
+    santa: Participant;
+    recipient: Participant;
+  } | null>(null);
+  const [nudgeRole, setNudgeRole] = useState<'santa' | 'recipient'>('santa');
+  const [nudgeTemplateKey, setNudgeTemplateKey] = useState<string>('santa_send_code');
+  const [nudgeTitle, setNudgeTitle] = useState<string>('');
+  const [nudgeBody, setNudgeBody] = useState<string>('');
+  const [nudgeSending, setNudgeSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [waveNotice, setWaveNotice] = useState<string | null>(null);
   const [selectedSantaId, setSelectedSantaId] = useState<string | null>(null);
@@ -624,6 +730,99 @@ export function PairingView({
       setError('Ошибка соединения при оформлении перезаказа.');
     } finally {
       setReorderingId(null);
+    }
+  };
+
+  const openQuickNudgeModal = (santa: Participant, rec: Participant) => {
+    const defaultRole: 'santa' | 'recipient' =
+      rec.giftStatus === 'code_sent'
+        ? 'recipient'
+        : rec.earlyRescueState === 'pledge_required'
+          ? 'recipient'
+          : 'santa';
+    const templates = buildQuickNudgeTemplates(defaultRole, santa, rec);
+    let preferredKey = templates[0].key;
+    if (defaultRole === 'santa') {
+      if (rec.reorderedAt && rec.giftStatus === 'ordered') {
+        preferredKey = 'santa_reorder_remind';
+      } else if (rec.giftStatus === 'ordered' || rec.giftStatus === 'pending') {
+        preferredKey = 'santa_eta_delay';
+      } else if (santa.earlyRescueState === 'active_owed') {
+        preferredKey = 'santa_owed_code';
+      } else {
+        preferredKey = 'santa_send_code';
+      }
+    } else if (rec.earlyRescueState === 'pledge_required') {
+      preferredKey = 'rec_pledge';
+    } else if (rec.giftStatus === 'code_sent') {
+      preferredKey = 'rec_pickup_urgent';
+    }
+    const chosen = templates.find((t) => t.key === preferredKey) ?? templates[0];
+    setNudgeTarget({ santa, recipient: rec });
+    setNudgeRole(defaultRole);
+    setNudgeTemplateKey(chosen.key);
+    setNudgeTitle(chosen.title);
+    setNudgeBody(chosen.body);
+  };
+
+  const switchNudgeRole = (role: 'santa' | 'recipient') => {
+    if (!nudgeTarget) return;
+    const templates = buildQuickNudgeTemplates(role, nudgeTarget.santa, nudgeTarget.recipient);
+    const first = templates[0];
+    setNudgeRole(role);
+    setNudgeTemplateKey(first.key);
+    setNudgeTitle(first.title);
+    setNudgeBody(first.body);
+  };
+
+  const applyNudgeTemplate = (tpl: QuickNudgeTemplate) => {
+    setNudgeTemplateKey(tpl.key);
+    setNudgeTitle(tpl.title);
+    setNudgeBody(tpl.body);
+  };
+
+  const handleSendQuickNudge = async () => {
+    if (!nudgeTarget) return;
+    const targetPerson = nudgeRole === 'santa' ? nudgeTarget.santa : nudgeTarget.recipient;
+    setNudgeSending(true);
+    setError(null);
+    setWaveNotice(null);
+    try {
+      const res = await fetch(
+        `/api/admin/participants/${encodeURIComponent(targetPerson.id)}/quick-nudge`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            templateKey: nudgeTemplateKey,
+            title: nudgeTitle,
+            body: nudgeBody,
+          }),
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Не удалось отправить уведомление.');
+        return;
+      }
+      const channels = [
+        data.deliveredTelegram ? 'TG' : null,
+        data.deliveredMax ? 'MAX' : null,
+        data.deliveredPush > 0 ? 'Push' : null,
+      ].filter(Boolean);
+      setNudgeTarget(null);
+      setWaveNotice(
+        channels.length > 0
+          ? `Уведомление отправлено ${targetPerson.nick} (${channels.join(' + ')}).`
+          : `Уведомление сохранено для ${targetPerson.nick} (в личный кабинет; бот не привязан или заблокирован).`,
+      );
+    } catch {
+      setError('Ошибка соединения при отправке уведомления.');
+    } finally {
+      setNudgeSending(false);
     }
   };
 
@@ -1267,6 +1466,16 @@ export function PairingView({
 
                                 <button
                                   type="button"
+                                  onClick={() => openQuickNudgeModal(santa, rec)}
+                                  title={`Отправить готовое уведомление Санте (${santa.nick}) или получателю (${rec.nick})`}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                                >
+                                  <Send className="w-3.5 h-3.5" />
+                                  Напомнить
+                                </button>
+
+                                <button
+                                  type="button"
                                   onClick={() => onToggleExcluded(santa.id, true)}
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-[11px] font-semibold text-red-700 bg-red-50/70 hover:bg-red-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
                                 >
@@ -1718,6 +1927,156 @@ export function PairingView({
           </div>
         </div>
       )}
+
+      {nudgeTarget && (() => {
+        const templates = buildQuickNudgeTemplates(
+          nudgeRole,
+          nudgeTarget.santa,
+          nudgeTarget.recipient,
+        );
+        const activePerson = nudgeRole === 'santa' ? nudgeTarget.santa : nudgeTarget.recipient;
+        const channels = [
+          activePerson.telegramConnected ? 'TG' : null,
+          activePerson.maxConnected ? 'MAX' : null,
+        ].filter(Boolean);
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+            onClick={() => {
+              if (!nudgeSending) setNudgeTarget(null);
+            }}
+          >
+            <div
+              className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-xl p-5 space-y-4 max-h-[90vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <Send className="w-4 h-4 text-indigo-600" />
+                    Готовое уведомление в бот
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Пара: <strong>{nudgeTarget.santa.nick}</strong> →{' '}
+                    <strong>{nudgeTarget.recipient.nick}</strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={nudgeSending}
+                  onClick={() => setNudgeTarget(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 disabled:opacity-50"
+                  aria-label="Закрыть"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => switchNudgeRole('santa')}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg border text-left transition-colors ${
+                    nudgeRole === 'santa'
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="text-[10px] opacity-80">Санте (кто дарит)</div>
+                  <div className="truncate">{nudgeTarget.santa.nick}</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchNudgeRole('recipient')}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg border text-left transition-colors ${
+                    nudgeRole === 'recipient'
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="text-[10px] opacity-80">Получателю (кто ждёт)</div>
+                  <div className="truncate">{nudgeTarget.recipient.nick}</div>
+                </button>
+              </div>
+
+              <div className="text-xs flex flex-wrap items-center gap-2 text-slate-600">
+                <span>Куда уйдёт:</span>
+                {channels.length > 0 ? (
+                  <span className="font-semibold text-emerald-700">{channels.join(' + ')}</span>
+                ) : (
+                  <span className="font-semibold text-red-700">бот не привязан (только ЛК)</span>
+                )}
+                {activePerson.botBlockedAt && (
+                  <span className="text-red-700 font-semibold">· бот заблокирован!</span>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-slate-700">Выберите шаблон:</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {templates.map((tpl) => (
+                    <button
+                      key={tpl.key}
+                      type="button"
+                      onClick={() => applyNudgeTemplate(tpl)}
+                      className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border transition-colors ${
+                        nudgeTemplateKey === tpl.key
+                          ? 'bg-indigo-50 text-indigo-800 border-indigo-400'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {tpl.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600">Заголовок</span>
+                  <input
+                    type="text"
+                    value={nudgeTitle}
+                    onChange={(e) => setNudgeTitle(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Текст (можно подправить)
+                  </span>
+                  <textarea
+                    rows={4}
+                    value={nudgeBody}
+                    onChange={(e) => setNudgeBody(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400 leading-relaxed"
+                  />
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={nudgeSending}
+                  onClick={() => setNudgeTarget(null)}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg disabled:opacity-50"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  disabled={nudgeSending || !nudgeBody.trim()}
+                  onClick={() => void handleSendQuickNudge()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {nudgeSending ? 'Отправка...' : `Отправить ${activePerson.nick}`}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
