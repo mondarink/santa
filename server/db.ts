@@ -25,6 +25,8 @@ import {
   DEFAULT_AUTO_EXCLUDE_ISO,
   type DistrictId,
   getDaysLeftUntilKrasnoyarskDate,
+  getKrasnoyarskTodayIso,
+  inferOrderEtaEndDate,
   normalizeDistrictId,
 } from '../src/lib/houses.ts';
 
@@ -768,7 +770,59 @@ async function sanitizeDirtyPickupCodeTexts(): Promise<void> {
 
 async function backfillLegacyPvzArrivalTimestamps(): Promise<void> {
   const nowIso = new Date().toISOString();
+  // FIRST: Repair reordered-in-transit gifts (including rows poisoned by the old arrival backfill
+  // loop below with an estimated deadline from before the reorder or while ETA is still in the future)
+  const krTodayForRepair = getKrasnoyarskTodayIso();
   if (DB_ENGINE === 'postgres') {
+    const reorderRes = await getPg().query<{
+      id: string;
+      reordered_at: string | null;
+      pvz_arrived_at: string | null;
+      pvz_storage_deadline_source: string | null;
+      order_eta_label: string | null;
+    }>(
+      `SELECT id, reordered_at, pvz_arrived_at, pvz_storage_deadline_source, order_eta_label
+       FROM participants
+       WHERE reordered_at IS NOT NULL
+         AND gift_status IN ('arrived_pvz', 'pickup_day_chosen')
+         AND wave_code_submitted_at IS NULL
+         AND code_sent_at IS NULL
+         AND picked_up_at IS NULL`,
+    );
+    for (const r of reorderRes.rows) {
+      const etaEnd = inferOrderEtaEndDate(r.order_eta_label);
+      const isPoisonedByBackfill =
+        !r.pvz_arrived_at ||
+        (r.pvz_storage_deadline_source === 'estimated' &&
+          Boolean(
+            (r.reordered_at && r.pvz_arrived_at < r.reordered_at) ||
+              (etaEnd && etaEnd > krTodayForRepair),
+          ));
+      if (!isPoisonedByBackfill) continue;
+      await getPg().query(
+        `UPDATE participants
+         SET gift_status = 'ordered',
+             pvz_arrived_at = NULL,
+             pvz_storage_deadline_date = NULL,
+             pvz_storage_deadline_source = NULL,
+             pickup_target_date = NULL,
+             pickup_day_label = NULL,
+             issue_note = NULL,
+             santa_reminded_day = NULL
+         WHERE id = $1`,
+        [r.id],
+      );
+    }
+    await getPg().query(
+      `UPDATE participants AS s
+       SET early_rescue_state = 'active_owed'
+       FROM participants AS r
+       WHERE s.assigned_recipient_id = r.id
+         AND s.early_rescue_state IN ('mutual_escrow', 'pledge_required')
+         AND r.reordered_at IS NOT NULL
+         AND r.pvz_arrived_at IS NULL`,
+    );
+
     const res = await getPg().query<{
       id: string;
       order_marketplace: string | null;
@@ -781,6 +835,7 @@ async function backfillLegacyPvzArrivalTimestamps(): Promise<void> {
       `SELECT id, order_marketplace, pvz_arrived_at, pvz_storage_deadline_date, early_rescue_state, wave_unlocked_at, wave_code_submitted_at
        FROM participants
        WHERE gift_status IN ('arrived_pvz', 'pickup_day_chosen', 'code_sent', 'picked_up')
+         AND (reordered_at IS NULL OR pvz_arrived_at IS NOT NULL)
          AND (pvz_arrived_at IS NULL OR pvz_storage_deadline_date IS NULL OR early_rescue_state IN ('pledge_required', 'mutual_escrow'))`,
     );
     for (const row of res.rows) {
@@ -818,11 +873,66 @@ async function backfillLegacyPvzArrivalTimestamps(): Promise<void> {
     }
   } else {
     const sdb = getSqlite();
+    const reorderRows = sdb
+      .prepare(
+        `SELECT id, reordered_at, pvz_arrived_at, pvz_storage_deadline_source, order_eta_label
+         FROM participants
+         WHERE reordered_at IS NOT NULL
+           AND gift_status IN ('arrived_pvz', 'pickup_day_chosen')
+           AND wave_code_submitted_at IS NULL
+           AND code_sent_at IS NULL
+           AND picked_up_at IS NULL`,
+      )
+      .all() as Array<{
+      id: string;
+      reordered_at: string | null;
+      pvz_arrived_at: string | null;
+      pvz_storage_deadline_source: string | null;
+      order_eta_label: string | null;
+    }>;
+    for (const r of reorderRows) {
+      const etaEnd = inferOrderEtaEndDate(r.order_eta_label);
+      const isPoisonedByBackfill =
+        !r.pvz_arrived_at ||
+        (r.pvz_storage_deadline_source === 'estimated' &&
+          Boolean(
+            (r.reordered_at && r.pvz_arrived_at < r.reordered_at) ||
+              (etaEnd && etaEnd > krTodayForRepair),
+          ));
+      if (!isPoisonedByBackfill) continue;
+      sdb
+        .prepare(
+          `UPDATE participants
+           SET gift_status = 'ordered',
+               pvz_arrived_at = NULL,
+               pvz_storage_deadline_date = NULL,
+               pvz_storage_deadline_source = NULL,
+               pickup_target_date = NULL,
+               pickup_day_label = NULL,
+               issue_note = NULL,
+               santa_reminded_day = NULL
+           WHERE id = ?`,
+        )
+        .run(r.id);
+    }
+    sdb
+      .prepare(
+        `UPDATE participants
+         SET early_rescue_state = 'active_owed'
+         WHERE early_rescue_state IN ('mutual_escrow', 'pledge_required')
+           AND assigned_recipient_id IN (
+             SELECT id FROM participants
+             WHERE reordered_at IS NOT NULL AND pvz_arrived_at IS NULL
+           )`,
+      )
+      .run();
+
     const rows = sdb
       .prepare(
         `SELECT id, order_marketplace, pvz_arrived_at, pvz_storage_deadline_date, early_rescue_state, wave_unlocked_at, wave_code_submitted_at
          FROM participants
          WHERE gift_status IN ('arrived_pvz', 'pickup_day_chosen', 'code_sent', 'picked_up')
+           AND (reordered_at IS NULL OR pvz_arrived_at IS NOT NULL)
            AND (pvz_arrived_at IS NULL OR pvz_storage_deadline_date IS NULL OR early_rescue_state IN ('pledge_required', 'mutual_escrow'))`,
       )
       .all() as Array<{
