@@ -133,6 +133,7 @@ import {
   sendTelegramText,
   executeGiftReorder,
   sendQuickAdminNudge,
+  updateOrderEtaFromAdmin,
   sendTelegramTextDetailed,
   sendWebPushToParticipant,
   startMaxPolling,
@@ -3171,6 +3172,29 @@ async function startServer() {
       deliveredTelegram: Boolean(result.deliveredTelegram),
       deliveredMax: Boolean(result.deliveredMax),
       deliveredPush: Number(result.deliveredPush || 0),
+    });
+  });
+
+  app.post('/api/admin/participants/:id/order-eta', requireAdmin, async (req, res) => {
+    const etaLabel = typeof req.body?.etaLabel === 'string' ? req.body.etaLabel : '';
+    const notifyRecipient = req.body?.notifyRecipient !== false;
+    const notifySanta = Boolean(req.body?.notifySanta);
+    const result = await updateOrderEtaFromAdmin({
+      recipientId: req.params.id,
+      etaLabel,
+      notifyRecipient,
+      notifySanta,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Не удалось обновить дату доставки.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      etaLabel: result.etaLabel,
+      recipientNotified: Boolean(result.recipientNotified),
+      santaNotified: Boolean(result.santaNotified),
+      state: await buildAdminState(),
     });
   });
 

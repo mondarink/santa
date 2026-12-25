@@ -918,10 +918,10 @@ async function backfillLegacyPvzArrivalTimestamps(): Promise<void> {
     );
     await getPg().query(
       `UPDATE participants AS s
-       SET early_rescue_state = 'pledge_required'
+       SET early_rescue_state = 'active_owed'
        FROM participants AS r
        WHERE s.assigned_recipient_id = r.id
-         AND s.early_rescue_state = 'mutual_escrow'
+         AND s.early_rescue_state IN ('mutual_escrow', 'pledge_required')
          AND r.reordered_at IS NOT NULL
          AND r.pvz_arrived_at IS NULL`,
     );
@@ -942,8 +942,8 @@ async function backfillLegacyPvzArrivalTimestamps(): Promise<void> {
     getSqlite()
       .prepare(
         `UPDATE participants
-         SET early_rescue_state = 'pledge_required'
-         WHERE early_rescue_state = 'mutual_escrow'
+         SET early_rescue_state = 'active_owed'
+         WHERE early_rescue_state IN ('mutual_escrow', 'pledge_required')
            AND assigned_recipient_id IN (
              SELECT id FROM participants
              WHERE reordered_at IS NOT NULL AND pvz_arrived_at IS NULL
@@ -1910,6 +1910,33 @@ export async function updateGiftOrderEta(
     getSqlite()
       .prepare('UPDATE participants SET order_eta_label = ? WHERE id = ?')
       .run(etaLabel, recipientId);
+  }
+}
+
+export async function updateGiftOrderEtaAndResetNudges(
+  recipientId: string,
+  etaLabel: string | null,
+): Promise<void> {
+  const existing = await getParticipantRowById(recipientId);
+  const keptMask = (existing?.wave_reminded_mask || '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(
+      (t) =>
+        t &&
+        !t.startsWith('last_eta_nudge:') &&
+        !t.startsWith('reorder_eta_nudge:'),
+    )
+    .join(',');
+  if (DB_ENGINE === 'postgres') {
+    await getPg().query(
+      'UPDATE participants SET order_eta_label = $1, wave_reminded_mask = $2 WHERE id = $3',
+      [etaLabel, keptMask || null, recipientId],
+    );
+  } else {
+    getSqlite()
+      .prepare('UPDATE participants SET order_eta_label = ?, wave_reminded_mask = ? WHERE id = ?')
+      .run(etaLabel, keptMask || null, recipientId);
   }
 }
 

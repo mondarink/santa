@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowRight,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronUp,
@@ -28,6 +29,7 @@ import {
   getDistrictMeta,
   getDistrictPvzSummary,
   getHouseName,
+  getKrasnoyarskTodayIso,
   inferOrderEtaEndDate,
 } from '../lib/houses';
 import {
@@ -237,6 +239,15 @@ export function PairingView({
   const [nudgeTitle, setNudgeTitle] = useState<string>('');
   const [nudgeBody, setNudgeBody] = useState<string>('');
   const [nudgeSending, setNudgeSending] = useState(false);
+  const [etaTarget, setEtaTarget] = useState<{
+    santa: Participant;
+    recipient: Participant;
+  } | null>(null);
+  const [etaDateIso, setEtaDateIso] = useState<string>('');
+  const [etaCustomLabel, setEtaCustomLabel] = useState<string>('');
+  const [etaNotifyRecipient, setEtaNotifyRecipient] = useState(true);
+  const [etaNotifySanta, setEtaNotifySanta] = useState(false);
+  const [etaSaving, setEtaSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [waveNotice, setWaveNotice] = useState<string | null>(null);
   const [selectedSantaId, setSelectedSantaId] = useState<string | null>(null);
@@ -823,6 +834,72 @@ export function PairingView({
       setError('Ошибка соединения при отправке уведомления.');
     } finally {
       setNudgeSending(false);
+    }
+  };
+
+  const addDaysIso = (baseIso: string, days: number): string => {
+    const t = Date.parse(`${baseIso}T00:00:00Z`);
+    if (!Number.isFinite(t)) return baseIso;
+    return new Date(t + days * 86400000).toISOString().slice(0, 10);
+  };
+
+  const openEtaModal = (santa: Participant, rec: Participant) => {
+    const todayIso = getKrasnoyarskTodayIso();
+    const inferred = inferOrderEtaEndDate(rec.orderEtaLabel);
+    const defaultIso = inferred && inferred >= todayIso ? inferred : addDaysIso(todayIso, 2);
+    setEtaTarget({ santa, recipient: rec });
+    setEtaDateIso(defaultIso);
+    setEtaCustomLabel(formatShortRuDate(defaultIso));
+    setEtaNotifyRecipient(true);
+    setEtaNotifySanta(false);
+  };
+
+  const handleSaveEta = async () => {
+    if (!etaTarget) return;
+    const label = etaCustomLabel.trim() || (etaDateIso ? formatShortRuDate(etaDateIso) : '');
+    if (!label) {
+      setError('Укажите новую дату доставки.');
+      return;
+    }
+    setEtaSaving(true);
+    setError(null);
+    setWaveNotice(null);
+    try {
+      const res = await fetch(
+        `/api/admin/participants/${encodeURIComponent(etaTarget.recipient.id)}/order-eta`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            etaLabel: label,
+            notifyRecipient: etaNotifyRecipient,
+            notifySanta: etaNotifySanta,
+          }),
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Не удалось обновить дату доставки.');
+        return;
+      }
+      onStateUpdated(data.state as AdminStateResponse);
+      const recName = etaTarget.recipient.nick;
+      setEtaTarget(null);
+      setWaveNotice(
+        `Срок доставки для ${recName} обновлён: ${data.etaLabel}` +
+          (etaNotifyRecipient
+            ? data.recipientNotified
+              ? ' (получатель уведомлён в бот).'
+              : ' (сохранено в ЛК получателя).'
+            : '.'),
+      );
+    } catch {
+      setError('Ошибка соединения при обновлении даты доставки.');
+    } finally {
+      setEtaSaving(false);
     }
   };
 
@@ -1464,6 +1541,21 @@ export function PairingView({
                                   </button>
                                 )}
 
+                                {(rec.giftStatus === 'ordered' ||
+                                  (Boolean(rec.reorderedAt) &&
+                                    !rec.pvzArrivedAt &&
+                                    rec.giftStatus !== 'picked_up')) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEtaModal(santa, rec)}
+                                    title={`Изменить дату доставки для ${rec.nick} и уведомить`}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-[11px] font-semibold text-sky-800 bg-sky-50 border border-sky-200 hover:bg-sky-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                                  >
+                                    <CalendarClock className="w-3.5 h-3.5" />
+                                    Дата доставки
+                                  </button>
+                                )}
+
                                 <button
                                   type="button"
                                   onClick={() => openQuickNudgeModal(santa, rec)}
@@ -2071,6 +2163,156 @@ export function PairingView({
                 >
                   <Send className="w-3.5 h-3.5" />
                   {nudgeSending ? 'Отправка...' : `Отправить ${activePerson.nick}`}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {etaTarget && (() => {
+        const todayIso = getKrasnoyarskTodayIso();
+        const presets = [
+          { days: 1, label: 'Завтра' },
+          { days: 2, label: 'Послезавтра' },
+          { days: 3, label: '+3 дня' },
+          { days: 4, label: '+4 дня' },
+          { days: 5, label: '+5 дней' },
+        ];
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+            onClick={() => {
+              if (!etaSaving) setEtaTarget(null);
+            }}
+          >
+            <div
+              className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-5 space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <CalendarClock className="w-4 h-4 text-sky-600" />
+                    Изменить дату доставки
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    <strong>{etaTarget.santa.nick}</strong> →{' '}
+                    <strong>{etaTarget.recipient.nick}</strong>
+                    {etaTarget.recipient.orderEtaLabel
+                      ? ` · было: ${etaTarget.recipient.orderEtaLabel}`
+                      : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={etaSaving}
+                  onClick={() => setEtaTarget(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 disabled:opacity-50"
+                  aria-label="Закрыть"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-700">Быстрый выбор даты:</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {presets.map((p) => {
+                    const iso = addDaysIso(todayIso, p.days);
+                    const active = etaDateIso === iso;
+                    return (
+                      <button
+                        key={p.days}
+                        type="button"
+                        onClick={() => {
+                          setEtaDateIso(iso);
+                          setEtaCustomLabel(formatShortRuDate(iso));
+                        }}
+                        className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border transition-colors ${
+                          active
+                            ? 'bg-sky-600 text-white border-sky-600'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {p.label} ({formatShortRuDate(iso)})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600">Точная дата</span>
+                  <input
+                    type="date"
+                    value={etaDateIso}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setEtaDateIso(val);
+                      if (val) setEtaCustomLabel(formatShortRuDate(val));
+                    }}
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-400"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Как показывать (можно править)
+                  </span>
+                  <input
+                    type="text"
+                    value={etaCustomLabel}
+                    onChange={(e) => setEtaCustomLabel(e.target.value)}
+                    placeholder="Например: 27 дек"
+                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-400"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={etaNotifyRecipient}
+                    onChange={(e) => setEtaNotifyRecipient(e.target.checked)}
+                    className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                  />
+                  <span>
+                    Уведомить получателя (<strong>{etaTarget.recipient.nick}</strong>) о новом
+                    сроке
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={etaNotifySanta}
+                    onChange={(e) => setEtaNotifySanta(e.target.checked)}
+                    className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                  />
+                  <span>
+                    Уведомить Санту (<strong>{etaTarget.santa.nick}</strong>)
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={etaSaving}
+                  onClick={() => setEtaTarget(null)}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg disabled:opacity-50"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  disabled={etaSaving || (!etaCustomLabel.trim() && !etaDateIso)}
+                  onClick={() => void handleSaveEta()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg disabled:opacity-50"
+                >
+                  <CalendarClock className="w-3.5 h-3.5" />
+                  {etaSaving ? 'Сохраняем...' : 'Сохранить дату'}
                 </button>
               </div>
             </div>

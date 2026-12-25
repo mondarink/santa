@@ -60,16 +60,26 @@ export function getGiftEdgeVisual(recipient: Participant): EdgeVisual {
     };
   }
 
-  if (recipient.giftStatus === 'ordered') {
+  if (
+    recipient.giftStatus === 'ordered' ||
+    (Boolean(recipient.reorderedAt) &&
+      !recipient.pvzArrivedAt &&
+      recipient.giftStatus !== 'picked_up')
+  ) {
+    const isReorder = Boolean(recipient.reorderedAt);
     return {
       kind: 'ordered',
       stroke: '#0284C7',
       dashed: false,
       strokeWidth: 2.2,
-      shortLabel: 'Едет',
-      detailLabel: recipient.orderEtaLabel
-        ? `Едет в ПВЗ · приедет ${recipient.orderEtaLabel}`
-        : 'Едет в ПВЗ',
+      shortLabel: isReorder ? 'Перезаказ' : 'Едет',
+      detailLabel: isReorder
+        ? recipient.orderEtaLabel
+          ? `Перезаказ в пути · приедет ${recipient.orderEtaLabel}`
+          : 'Перезаказ в пути'
+        : recipient.orderEtaLabel
+          ? `Едет в ПВЗ · приедет ${recipient.orderEtaLabel}`
+          : 'Едет в ПВЗ',
       labelTone: 'text-sky-700 border-sky-200 bg-sky-50/95',
       daysLeft: null,
       deadlineIso: null,

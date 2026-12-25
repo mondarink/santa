@@ -57,6 +57,7 @@ import {
   updateGiftOrderEta,
   updateGiftOrderPvzOnly,
   updateParticipantMessengerProfile,
+  updateGiftOrderEtaAndResetNudges,
   updatePvzStorageDeadline,
   upsertAffiliateOffer,
   wipeExpiredCodesAtNight,
@@ -3863,10 +3864,14 @@ export async function executeGiftReorder(params: {
   });
 
   const santa = await getActiveSantaForRecipient(rec);
-  let switchedFromMutualEscrow = false;
-  if (santa && santa.early_rescue_state === 'mutual_escrow') {
-    await setParticipantEarlyRescueState(santa.id, 'pledge_required');
-    switchedFromMutualEscrow = true;
+  let releasedSantaEarly = false;
+  if (
+    santa &&
+    (santa.early_rescue_state === 'mutual_escrow' ||
+      santa.early_rescue_state === 'pledge_required')
+  ) {
+    await setParticipantEarlyRescueState(santa.id, 'active_owed');
+    releasedSantaEarly = true;
   }
 
   if (params.actor === 'admin' && santa) {
@@ -3881,8 +3886,8 @@ export async function executeGiftReorder(params: {
         `1. Если новый заказ ещё не оформлен — закажите подарок на указанный ПВЗ (с привязанной картой).\n` +
         `2. Как только посылка приедет в ПВЗ — нажмите кнопку «📦 Подарок приехал в ПВЗ» ниже.\n` +
         `3. Сразу после этого отправьте свежий сегодняшний скрин выдачи — он откроется ${rec.nick} мгновенно, а коды остальных участников круга останутся открытыми.` +
-        (switchedFromMutualEscrow
-          ? `\n\nВаш собственный подарок переведён на досрочную выдачу по обязательству (не нужно ждать приезда перезаказа).`
+        (releasedSantaEarly
+          ? `\n\nВаш собственный подарок теперь можно забрать сразу — не нужно ждать, пока приедет перезаказ для ${rec.nick}!`
           : ''),
       buttons: [
         [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
@@ -3902,14 +3907,73 @@ export async function executeGiftReorder(params: {
         `• Кому (Получатель): ${rec.nick}\n` +
         `• ПВЗ: ${newMpLabel} · ${shortPvz}\n` +
         `• Ожидается: ${etaLabel}\n` +
-        (switchedFromMutualEscrow
-          ? `• Взаимный сейф у ${santa?.nick} переведён в обязательство (pledge_required), чтобы подарок не застрял.\n`
+        (releasedSantaEarly
+          ? `• ${santa?.nick} переведён(а) в active_owed — может забрать свой подарок сразу, не дожидаясь перезаказа.\n`
           : '') +
         `• ${actorLine} Остальные коды круга не затронуты.`,
     ).catch(() => {});
   }
 
   return { ok: true, etaLabel, pvzAddress, marketplace: mp };
+}
+
+export async function updateOrderEtaFromAdmin(params: {
+  recipientId: string;
+  etaLabel: string;
+  notifyRecipient?: boolean;
+  notifySanta?: boolean;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  etaLabel?: string;
+  recipientNotified?: boolean;
+  santaNotified?: boolean;
+}> {
+  const rec = await getParticipantRowById(params.recipientId);
+  if (!rec) return { ok: false, error: 'Получатель не найден.' };
+  const cleanEta = params.etaLabel.trim().slice(0, 80);
+  if (!cleanEta) return { ok: false, error: 'Укажите новую дату доставки.' };
+
+  await updateGiftOrderEtaAndResetNudges(rec.id, cleanEta);
+
+  const recDistrict = normalizeDistrictId(rec.district, Number(rec.building));
+  const mpLabel = formatMarketplaceLabel(rec.order_marketplace);
+  const shortPvz = getShortPvzLabel(rec.order_pvz_address || 'ПВЗ', recDistrict);
+
+  let recipientNotified = false;
+  if (params.notifyRecipient !== false) {
+    const r = await notifyParticipant({
+      participantId: rec.id,
+      title: '🚚 Обновлён срок доставки вашего подарка',
+      body:
+        `Ваш Тайный Санта сообщил, что доставка в ПВЗ (${mpLabel} · ${shortPvz}) сдвинулась.\n\n` +
+        `• Новая примерная дата прибытия: ${cleanEta}\n\n` +
+        `Спокойно ждите уведомления — как только посылка приедет в ПВЗ, мы сразу сообщим!`,
+      buttons: MAIN_MENU_BUTTONS,
+    });
+    recipientNotified = Boolean(r.deliveredTelegram || r.deliveredMax || (r.deliveredPush ?? 0) > 0);
+  }
+
+  let santaNotified = false;
+  if (params.notifySanta) {
+    const santa = await getActiveSantaForRecipient(rec);
+    if (santa) {
+      const s = await notifyParticipant({
+        participantId: santa.id,
+        title: `🚚 Обновлён срок доставки для ${rec.nick}`,
+        body:
+          `Мы отметили новую примерную дату доставки для ${rec.nick} (${mpLabel} · ${shortPvz}): ${cleanEta}.\n\n` +
+          `Как только посылка приедет — нажмите «📦 Подарок приехал в ПВЗ» ниже!`,
+        buttons: [
+          [{ text: '📦 Подарок приехал в ПВЗ', action: 'santa_arrived' }],
+          [{ text: '🎁 Кому я дарю', action: 'santa_target' }],
+        ],
+      });
+      santaNotified = Boolean(s.deliveredTelegram || s.deliveredMax || (s.deliveredPush ?? 0) > 0);
+    }
+  }
+
+  return { ok: true, etaLabel: cleanEta, recipientNotified, santaNotified };
 }
 
 export async function sendQuickAdminNudge(params: {
