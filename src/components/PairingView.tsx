@@ -223,6 +223,7 @@ export function PairingView({
   const [waveActionBusy, setWaveActionBusy] = useState<string | null>(null);
   const [rescuingId, setRescuingId] = useState<string | null>(null);
   const [revertingId, setRevertingId] = useState<string | null>(null);
+  const [markingPickedId, setMarkingPickedId] = useState<string | null>(null);
   const [requestingFreshId, setRequestingFreshId] = useState<string | null>(null);
   const [reorderingId, setReorderingId] = useState<string | null>(null);
   const [reorderTarget, setReorderTarget] = useState<{
@@ -670,6 +671,41 @@ export function PairingView({
       setError('Ошибка соединения при сбросе статуса получения.');
     } finally {
       setRevertingId(null);
+    }
+  };
+
+  const handleMarkPickedUp = async (recipient: Participant) => {
+    setMarkingPickedId(recipient.id);
+    setError(null);
+    setWaveNotice(null);
+    try {
+      const res = await fetch(
+        `/api/admin/participants/${encodeURIComponent(recipient.id)}/status`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            giftStatus: 'picked_up',
+            issueNote: null,
+          }),
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Не удалось отметить подарок как полученный.');
+        return;
+      }
+      onStateUpdated(data as AdminStateResponse);
+      setWaveNotice(
+        `Подарок для ${recipient.nick} отмечен как полученный (можно откатить кнопкой «Вернуть в ПВЗ»).`,
+      );
+    } catch {
+      setError('Ошибка соединения при отметке получения.');
+    } finally {
+      setMarkingPickedId(null);
     }
   };
 
@@ -1476,6 +1512,24 @@ export function PairingView({
                                     {revertingId === rec.id ? 'Возврат...' : 'Вернуть в ПВЗ'}
                                   </button>
                                 )}
+
+                                {(rec.giftStatus === 'code_sent' ||
+                                  rec.giftStatus === 'arrived_pvz' ||
+                                  rec.giftStatus === 'pickup_day_chosen') &&
+                                  !(Boolean(rec.reorderedAt) && !rec.pvzArrivedAt) && (
+                                    <button
+                                      type="button"
+                                      disabled={markingPickedId === rec.id}
+                                      onClick={() => void handleMarkPickedUp(rec)}
+                                      title={`Отметить, что ${rec.nick} уже забрал(а) подарок`}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                      {markingPickedId === rec.id
+                                        ? 'Сохраняем...'
+                                        : 'Отметить полученным'}
+                                    </button>
+                                  )}
 
                                 {(rec.giftStatus === 'arrived_pvz' ||
                                   rec.giftStatus === 'pickup_day_chosen' ||
